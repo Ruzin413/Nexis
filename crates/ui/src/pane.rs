@@ -27,6 +27,7 @@ use gpui::{
 use crate::controls::icon_button;
 use crate::habits::{self, habits};
 use crate::icons::icon;
+use crate::names::Named;
 use crate::shell::Kind;
 use crate::theme::{self, rgb};
 
@@ -259,6 +260,7 @@ impl Side {
         let is = self.seen() == id;
         div()
             .id(id.unwrap_or("chat"))
+            .named_as(gpui::Role::Tab, name.clone())
             .flex()
             .min_w_0()
             .items_center()

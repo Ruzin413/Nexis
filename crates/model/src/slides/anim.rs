@@ -70,6 +70,9 @@ pub struct Animation {
     pub repeat: u32,
     /// Every time it goes back again.
     pub back: bool,
+    /// It waits for a click on this shape, apart from the slide's other
+    /// effects. See [`Slide::trigger`].
+    pub trigger: Option<ShapeId>,
 }
 
 /// An [`Animation::repeat`] without an end.
@@ -91,6 +94,7 @@ impl Animation {
             delay: 0,
             repeat: 1000,
             back: false,
+            trigger: None,
         }
     }
 
@@ -125,34 +129,77 @@ pub struct Timed {
     pub to: u32,
 }
 
+/// Effects in steps. Without `own_start` the first one makes a step of its
+/// own, however it starts.
+fn steps<'a>(
+    effects: impl Iterator<Item = (usize, &'a Animation)>,
+    own_start: bool,
+) -> Vec<Vec<Timed>> {
+    let mut steps: Vec<Vec<Timed>> = Vec::new();
+    if own_start {
+        steps.push(Vec::new());
+    }
+    // When the effect before starts, and when all before have ended.
+    let (mut start, mut end) = (0u32, 0u32);
+    for (index, a) in effects {
+        match a.start {
+            _ if steps.is_empty() => steps.push(Vec::new()),
+            AnimationStart::OnClick => {
+                steps.push(Vec::new());
+                (start, end) = (0, 0);
+            }
+            AnimationStart::WithPrevious => {}
+            AnimationStart::AfterPrevious => start = end,
+        }
+        let from = start.saturating_add(a.delay);
+        let to = from.saturating_add(a.length());
+        end = end.max(to);
+        if let Some(step) = steps.last_mut() {
+            step.push(Timed { index, from, to });
+        }
+    }
+    steps
+}
+
 impl Slide {
+    /// The shape an effect waits for a click on. Once that is gone, the
+    /// effect is one of the slide's own again.
+    pub fn trigger(&self, a: &Animation) -> Option<ShapeId> {
+        a.trigger.filter(|id| self.find_shape(*id).is_some())
+    }
+
     /// The effects on shapes that are on the slide, in steps. The first
     /// step plays by itself when the slide comes up, and is empty when the
     /// first effect waits for a click; each further step takes a click.
     pub fn animation_steps(&self) -> Vec<Vec<Timed>> {
-        let mut steps: Vec<Vec<Timed>> = vec![Vec::new()];
-        // When the effect before starts, and when all before have ended.
-        let (mut start, mut end) = (0u32, 0u32);
-        for (index, a) in self.animations.iter().enumerate() {
+        let all = self.animations.iter().enumerate();
+        let main =
+            all.filter(|(_, a)| self.find_shape(a.shape).is_some() && self.trigger(a).is_none());
+        steps(main, true)
+    }
+
+    /// The shapes that play effects when clicked, each with its steps: one
+    /// for every click on it.
+    pub fn triggered_steps(&self) -> Vec<(ShapeId, Vec<Vec<Timed>>)> {
+        let mut groups: Vec<(ShapeId, Vec<(usize, &Animation)>)> = Vec::new();
+        let mut places: HashMap<ShapeId, usize> = HashMap::new();
+        for (i, a) in self.animations.iter().enumerate() {
+            let Some(trigger) = self.trigger(a) else {
+                continue;
+            };
             if self.find_shape(a.shape).is_none() {
                 continue;
             }
-            match a.start {
-                AnimationStart::OnClick => {
-                    steps.push(Vec::new());
-                    (start, end) = (0, 0);
-                }
-                AnimationStart::WithPrevious => {}
-                AnimationStart::AfterPrevious => start = end,
-            }
-            let from = start.saturating_add(a.delay);
-            let to = from.saturating_add(a.length());
-            end = end.max(to);
-            if let Some(step) = steps.last_mut() {
-                step.push(Timed { index, from, to });
-            }
+            let at = *places.entry(trigger).or_insert_with(|| {
+                groups.push((trigger, Vec::new()));
+                groups.len() - 1
+            });
+            groups[at].1.push((i, a));
         }
-        steps
+        groups
+            .into_iter()
+            .map(|(id, effects)| (id, steps(effects.into_iter(), false)))
+            .collect()
     }
 
     /// Points the animations at the shapes' new ids, after a copy.
@@ -161,6 +208,75 @@ impl Slide {
             if let Some(id) = new.get(&a.shape) {
                 a.shape = *id;
             }
+            if let Some(id) = a.trigger.as_mut()
+                && let Some(new) = new.get(id)
+            {
+                *id = *new;
+            }
         }
+    }
+}
+
+/// Puts the slide's own effects first, then those of each trigger together.
+pub fn sort_by_trigger(list: &mut [Animation]) {
+    let mut order: HashMap<Option<ShapeId>, usize> = HashMap::from([(None, 0)]);
+    for a in list.iter() {
+        let next = order.len();
+        order.entry(a.trigger).or_insert(next);
+    }
+    list.sort_by_key(|a| order[&a.trigger]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effects_with_a_trigger_have_steps_of_their_own() {
+        let (mut slide, ids) = {
+            let mut slide = Slide::new(LayoutId(1));
+            let ids: Vec<ShapeId> = (1..=3).map(ShapeId).collect();
+            for id in &ids {
+                let t = Transform::new(0, 0, 10, 10);
+                slide.shapes.push(Shape::geometry(*id, t, Geometry::Rect));
+            }
+            (slide, ids)
+        };
+        let effect = |shape: usize, start, trigger: Option<ShapeId>| Animation {
+            start,
+            trigger,
+            ..Animation::new(ids[shape], AnimationEffect::Fade, AnimationKind::Entrance)
+        };
+        use AnimationStart::{AfterPrevious, OnClick, WithPrevious};
+        let button = Some(ids[2]);
+        slide.animations = vec![
+            effect(1, WithPrevious, button),
+            effect(0, OnClick, None),
+            effect(0, AfterPrevious, button),
+            effect(1, OnClick, button),
+        ];
+        let places = |steps: &[Vec<Timed>]| -> Vec<Vec<(usize, u32)>> {
+            let step = |s: &Vec<Timed>| s.iter().map(|t| (t.index, t.from)).collect();
+            steps.iter().map(step).collect()
+        };
+        assert_eq!(places(&slide.animation_steps()), [vec![], vec![(1, 0)]]);
+        let own = slide.triggered_steps();
+        assert_eq!(own.len(), 1);
+        assert_eq!(own[0].0, ids[2]);
+        assert_eq!(places(&own[0].1), [vec![(0, 0), (2, 500)], vec![(3, 0)]]);
+        // Without the button they are the slide's own.
+        slide.shapes.pop();
+        assert!(slide.triggered_steps().is_empty());
+        assert_eq!(
+            places(&slide.animation_steps()),
+            [vec![(0, 0)], vec![(1, 0), (2, 500)], vec![(3, 0)]]
+        );
+        let mut list = slide.animations.clone();
+        sort_by_trigger(&mut list);
+        assert_eq!(list[0].trigger, None);
+        assert_eq!(
+            list[1..],
+            [&slide.animations[..1], &slide.animations[2..]].concat()
+        );
     }
 }

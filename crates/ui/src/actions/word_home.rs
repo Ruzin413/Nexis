@@ -17,6 +17,10 @@ pub enum HomeCommand {
     Case(TextCase),
     /// Above the line, or else below it.
     Raise(bool),
+    /// Lines around the paragraphs, or the selected cells.
+    Lines(TextLines),
+    /// The colour behind them.
+    Shading(Option<u32>),
     /// Takes all formats away.
     Clear,
     /// Shows spaces, tabs and the ends of paragraphs.
@@ -43,6 +47,19 @@ pub enum TextUnderline {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextLines {
+    Bottom,
+    Top,
+    Left,
+    Right,
+    None,
+    All,
+    Outside,
+    /// Between the paragraphs.
+    Inside,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextCase {
     Sentence,
     Lower,
@@ -59,4 +76,9 @@ pub struct HomeState {
     pub symbols: bool,
     /// Several paragraphs are selected that can change places.
     pub can_sort: bool,
+    /// Lines that all selected paragraphs have: top, left, bottom, right and
+    /// between them.
+    pub lines: [bool; 5],
+    /// The colour behind them.
+    pub shading: Option<u32>,
 }

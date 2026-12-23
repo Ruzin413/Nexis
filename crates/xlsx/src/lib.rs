@@ -13,24 +13,29 @@
 
 mod arrays;
 mod cell_links;
+mod chart_looks;
 mod drawings;
 mod formulas;
 mod links;
 mod notes;
 mod outline;
 mod page_setup;
+mod page_setup_theme;
 mod parts;
 mod pivots;
 mod protect;
 mod refs;
 mod rules;
+mod scenarios;
 mod shapes;
 mod sheet;
 mod sparks;
+mod spots;
 mod strings;
 mod styles;
 mod tab;
 mod tables;
+mod tables_data;
 mod tables_filter;
 mod threads;
 mod workbook;
@@ -40,9 +45,11 @@ mod xml;
 mod tests;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use ed_model::doc;
 use ed_model::sheet::{
-    BookProtection, CellLink, CellRange, DefinedName, Sheet, SheetState, Style, Workbook,
+    BookProtection, CellLink, CellRange, DefinedName, Scenarios, Sheet, SheetState, Style, Workbook,
 };
 use ed_model::sheet_ops::{SheetError, SheetOp};
 use ed_opc::{Package, Relationship, resolve_target};
@@ -115,6 +122,7 @@ struct OriginalSheet {
     part: Option<String>,
     filter: Option<CellRange>,
     links: Vec<CellLink>,
+    scenarios: Scenarios,
     tables: Vec<FileTable>,
     pivots: Vec<FilePivot>,
 }
@@ -136,7 +144,12 @@ pub struct XlsxFile {
     /// The names as the model got them.
     model_names: Vec<DefinedName>,
     protection: BookProtection,
+    /// The sheet that was open.
+    open: usize,
     pivot_caches: Vec<FileCache>,
+    /// `None` when the file has no theme.
+    design: Option<Arc<doc::Theme>>,
+    theme_part: Option<String>,
 }
 
 /// Reads a workbook.
@@ -180,13 +193,18 @@ pub fn open(bytes: &[u8]) -> Result<(Workbook, XlsxFile), Error> {
         None => SharedStrings::default(),
     };
     let mut palette = Palette::default();
-    if let Some(t) = part_text(&target_of("/theme")?, "theme")? {
+    let theme_part = target_of("/theme")?;
+    let mut design = None;
+    if let Some(t) = part_text(&theme_part, "theme")? {
         palette.theme = styles::theme_colors(t, "theme")?;
+        let read = page_setup_theme::read(t)?;
+        palette.faces = [read.major.latin.clone(), read.minor.latin.clone()];
+        design = Some(Arc::new(read));
     }
     let styles_part = target_of("/styles")?;
     let styles = match part_text(&styles_part, styles::PART)? {
         Some(t) => Styles::parse(t, &palette)?.0,
-        None => Styles::template(),
+        None => Styles::template(&palette),
     };
     let baseline_styles = styles.model();
 
@@ -244,10 +262,12 @@ pub fn open(bytes: &[u8]) -> Result<(Workbook, XlsxFile), Error> {
         sheet.tab.state = s.state;
         let filter = sheet.filter.as_ref().map(|f| f.range);
         let links = sheet.links.clone();
+        let scenarios = sheet.scenarios.clone();
         model_sheets.push(sheet);
         sheets.push(OriginalSheet {
             filter,
             links,
+            scenarios,
             tables: Vec::new(),
             pivots: Vec::new(),
             name: s.name.clone(),
@@ -263,6 +283,7 @@ pub fn open(bytes: &[u8]) -> Result<(Workbook, XlsxFile), Error> {
         manual_calc: info.manual_calc,
         names: workbook::model_names(&info.names, info.sheets.len()),
         theme: styles.palette.model_theme(),
+        design: design.clone(),
         cell_styles: styles.named(),
         protection: info.protection.clone(),
     };
@@ -279,6 +300,9 @@ pub fn open(bytes: &[u8]) -> Result<(Workbook, XlsxFile), Error> {
             workbook.names.extend(found);
         }
     }
+    if let Some(s) = workbook.sheets.get_mut(info.open).filter(|_| info.open > 0) {
+        s.spot.open = true;
+    }
     workbook.check_limits()?;
     let file = XlsxFile {
         model_names: workbook.names.clone(),
@@ -294,7 +318,10 @@ pub fn open(bytes: &[u8]) -> Result<(Workbook, XlsxFile), Error> {
         manual_calc: info.manual_calc,
         names: info.names,
         protection: info.protection,
+        open: info.open,
         pivot_caches,
+        design,
+        theme_part,
     };
     Ok((workbook, file))
 }
@@ -329,7 +356,20 @@ impl XlsxFile {
                 external: false,
             },
         )?;
-        let styles = Styles::template();
+        let usual = doc::Theme::default();
+        let theme_part = format!("/xl/{}", page_setup_theme::FILE);
+        let text = page_setup_theme::new(&usual);
+        package.set_part(&theme_part, page_setup_theme::CT, text)?;
+        package.add_relationship(
+            Some(&workbook_part),
+            Relationship {
+                id: "rId2".into(),
+                rel_type: format!("{REL_BASE}theme"),
+                target: page_setup_theme::FILE.into(),
+                external: false,
+            },
+        )?;
+        let styles = Styles::template(&Palette::of(&usual));
         Ok(XlsxFile {
             package,
             workbook_part,
@@ -344,7 +384,10 @@ impl XlsxFile {
             names: Vec::new(),
             model_names: Vec::new(),
             protection: BookProtection::default(),
+            open: 0,
             pivot_caches: Vec::new(),
+            design: None,
+            theme_part: Some(theme_part),
         })
     }
 
@@ -422,7 +465,12 @@ impl XlsxFile {
 
     fn write(&self, workbook: &Workbook, origins: &[Option<usize>]) -> Result<Vec<u8>, Error> {
         let mut package = self.package.clone();
-        let mut styles = StyleWriter::new(&self.styles, &self.baseline_styles, &workbook.styles)?;
+        let in_design = self.in_design(workbook)?;
+        let (file_styles, baseline) = match &in_design {
+            Some((styles, baseline)) => (styles, baseline),
+            None => (&self.styles, &self.baseline_styles),
+        };
+        let mut styles = StyleWriter::new(file_styles, baseline, &workbook.styles)?;
         let mut strings = StringWriter::new(&self.strings);
         let mut links = Links::default();
         let formulas = Formulas::new(workbook);
@@ -448,6 +496,7 @@ impl XlsxFile {
                     notes::write(&mut package, part, &model.comments, o + 1, &mut links)?;
                     drawings::write(&mut package, part, &model.drawings, &mut links)?;
                     page_setup::write_pictures(&mut package, part, model, &mut links)?;
+                    scenarios::write(&self.sheets[o].scenarios, &model.scenarios, &mut links);
                     let old = &self.sheets[o].links;
                     cell_links::write(&mut package, part, old, &model.links, &mut links)?;
                     with_pivots.push((part.clone(), &self.sheets[o].pivots, &model.pivots));
@@ -494,6 +543,7 @@ impl XlsxFile {
             drawings::write(&mut package, &name, &model.drawings, &mut links)?;
             page_setup::write_pictures(&mut package, &name, model, &mut links)?;
             cell_links::write(&mut package, &name, &[], &model.links, &mut links)?;
+            scenarios::write(&Default::default(), &model.scenarios, &mut links);
             let spelled = formulas.sheet(i);
             tables::write(&mut package, &name, &[], model, spelled, &mut links)?;
             with_pivots.push((name.clone(), &[], &model.pivots));
@@ -563,7 +613,12 @@ impl XlsxFile {
                 )?,
             }
         }
-        if let Some(text) = styles.finish()? {
+        let new_styles = styles.finish()?;
+        let new_styles = new_styles.or_else(|| {
+            let changed = file_styles.text() != self.styles.text();
+            changed.then(|| file_styles.text().to_owned())
+        });
+        if let Some(text) = new_styles {
             match &self.styles_part {
                 Some(part) if package.part(part).is_some() => {
                     replace(&mut package, part, STYLES_CT, text)?
@@ -590,6 +645,7 @@ impl XlsxFile {
                 )?,
             }
         }
+        self.write_design(&mut package, workbook)?;
 
         let removed: Vec<usize> = (0..self.sheets.len())
             .filter(|o| !origins.contains(&Some(*o)))
@@ -620,7 +676,11 @@ impl XlsxFile {
         let protection = (workbook.protection != self.protection).then_some(&workbook.protection);
 
         let marked = date_changed || calc_changed || protection.is_some();
-        if structure || recalc || marked || !filters.is_empty() {
+        let shown = |s: &Sheet| s.spot.open && s.tab.is_shown();
+        let open = workbook.sheets.iter().position(shown);
+        let as_before = |i: &usize| in_order && *i == self.open;
+        let open = open.filter(|i| !as_before(i));
+        if structure || recalc || marked || open.is_some() || !filters.is_empty() {
             let text = xml::utf8(
                 package
                     .part(&wb_part)
@@ -632,6 +692,7 @@ impl XlsxFile {
                 entries: &entries,
                 original_names: &names,
                 structure,
+                open,
                 recalc,
                 date1904: date_changed.then_some(workbook.date1904),
                 manual_calc: calc_changed.then_some(workbook.manual_calc),
@@ -660,6 +721,48 @@ impl XlsxFile {
             links::unlink(&mut package, &wb_part, &ids)?;
         }
         Ok(package.save()?)
+    }
+
+    /// The theme that the workbook got instead of that of the file.
+    fn new_design<'a>(&self, workbook: &'a Workbook) -> Option<&'a doc::Theme> {
+        let new = workbook.design.as_ref();
+        new.filter(|d| self.design.as_ref() != Some(*d))
+            .map(|d| &**d)
+    }
+
+    /// The styles of the file as they are in the workbook's new theme.
+    fn in_design(&self, workbook: &Workbook) -> Result<Option<(Styles, Vec<Style>)>, Error> {
+        let Some(new) = self.new_design(workbook) else {
+            return Ok(None);
+        };
+        let was = self.design.as_deref().cloned().unwrap_or_default();
+        let styles = self.styles.in_design(&was, new)?;
+        let baseline = styles.model();
+        Ok(Some((styles, baseline)))
+    }
+
+    /// Writes the theme, and its fonts where parts of texts name them.
+    fn write_design(&self, package: &mut Package, workbook: &Workbook) -> Result<(), Error> {
+        use page_setup_theme as theme;
+        let Some(new) = self.new_design(workbook) else {
+            return Ok(());
+        };
+        let was = self.design.as_deref().cloned().unwrap_or_default();
+        let old = self.theme_part.as_deref();
+        match old.and_then(|p| Some((p, package.part(p)?))) {
+            Some((part, bytes)) => {
+                let text = theme::patch(xml::utf8(bytes, part)?, &was, new)?;
+                replace(package, part, theme::CT, text)?;
+            }
+            None => self.add_part(package, theme::FILE, theme::CT, "theme", theme::new(new))?,
+        }
+        let strings = self.strings_part.as_deref();
+        if let Some((part, bytes)) = strings.and_then(|p| Some((p, package.part(p)?)))
+            && let Some(text) = theme::rename_faces(xml::utf8(bytes, part)?, &was, new)?
+        {
+            replace(package, part, STRINGS_CT, text)?;
+        }
+        Ok(())
     }
 
     fn context<'a>(&'a self, part: &'a str) -> sheet::Context<'a> {

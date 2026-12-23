@@ -21,14 +21,14 @@ fn picture(colors: [u32; 12], font: &'static str) -> AnyElement {
         .flex()
         .flex_col()
         .justify_between()
-        .child(
+        .child(crate::fonts::lettered(
+            font,
             div()
                 .text_size(px(14.))
                 .line_height(px(16.))
-                .font_family(font)
                 .text_color(rgb(colors[2]))
                 .child("Aa"),
-        )
+        ))
         .child(div().flex().children(accents))
         .into_any_element()
 }

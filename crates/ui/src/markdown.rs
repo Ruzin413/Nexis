@@ -485,28 +485,29 @@ fn tokens(source: &str, arriving: bool, links: bool) -> Vec<Token> {
                 signs(&mut out, &mut open, c, run, before, after, arriving);
             }
             '!' if links && rest[1..].starts_with('[') => {}
-            '[' if links => match {
+            '[' if links => {
                 if label_end < at {
                     label_end = source[at..].find("](").map_or(usize::MAX, |i| at + i);
                 }
-                (label_end - from < 2 * MAX_LINK)
+                let found = (label_end - from < 2 * MAX_LINK)
                     .then(|| link(rest))
-                    .flatten()
-            } {
-                Some((label, url, len)) => {
-                    flush(&mut plain, &mut out);
-                    out.push(Token::Link(
-                        build(tokens(label, false, false)),
-                        url.to_owned(),
-                    ));
-                    at = from + len;
+                    .flatten();
+                match found {
+                    Some((label, url, len)) => {
+                        flush(&mut plain, &mut out);
+                        out.push(Token::Link(
+                            build(tokens(label, false, false)),
+                            url.to_owned(),
+                        ));
+                        at = from + len;
+                    }
+                    None if arriving && let Some(label) = begun_link(rest) => {
+                        plain.push_str(label);
+                        at = source.len();
+                    }
+                    None => plain.push(c),
                 }
-                None if arriving && let Some(label) = begun_link(rest) => {
-                    plain.push_str(label);
-                    at = source.len();
-                }
-                None => plain.push(c),
-            },
+            }
             '<' if rest.len() >= 4 && rest.as_bytes()[..3].eq_ignore_ascii_case(b"<br") => {
                 match rest[3..]
                     .find('>')

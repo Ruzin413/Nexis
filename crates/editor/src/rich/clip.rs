@@ -17,7 +17,7 @@ use super::styles::char_props;
 /// and without its objects if it lacks a picture of them.
 fn fitting_text(r: &RichText, doc: &Doc) -> RichText {
     let has = |o: &Inline| match o {
-        Inline::Image(i) => doc.media.contains_key(&i.media),
+        Inline::Image(i) => i.keys().all(|k| doc.media.contains_key(k)),
         _ => true,
     };
     if !r.objects.iter().all(has) {

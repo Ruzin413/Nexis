@@ -10,6 +10,7 @@ pub enum SheetViewCommand {
     ZoomIn,
     ZoomOut,
     ZoomToSelection,
+    Split,
 }
 
 /// What the ribbon shows as on.
@@ -20,6 +21,7 @@ pub struct SheetViewState {
     pub formula_bar: bool,
     /// Percent.
     pub zoom: u16,
+    pub split: bool,
 }
 
 impl Default for SheetViewState {
@@ -29,6 +31,7 @@ impl Default for SheetViewState {
             headings: true,
             formula_bar: true,
             zoom: 100,
+            split: false,
         }
     }
 }

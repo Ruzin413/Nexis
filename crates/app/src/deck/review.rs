@@ -206,6 +206,8 @@ impl SlidesView {
             SlideReviewCommand::NewComment => {}
             SlideReviewCommand::Spelling => self.check_spelling(w, cx),
             SlideReviewCommand::Proofing => open_options(0, w, cx),
+            SlideReviewCommand::Thesaurus => self.open_thesaurus(w, cx),
+            SlideReviewCommand::Compare => self.toggle_compare_pane(w, cx),
             SlideReviewCommand::Language => self.ask_language(w, cx),
             SlideReviewCommand::DeleteComment => {
                 if let Some(id) = self.chosen_comment().map(Comment::id) {

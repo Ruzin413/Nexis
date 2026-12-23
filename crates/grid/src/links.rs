@@ -434,8 +434,7 @@ impl SheetView {
         // An address that waits on the clipboard is most likely the one.
         let web = match (&old, kind) {
             (Some(t), WEB) => t.clone(),
-            (None, _) => cx
-                .read_from_clipboard()
+            (None, _) => crate::clipboard::read(cx)
                 .and_then(|c| address_in(&c.text()?))
                 .filter(|a| !a.starts_with("mailto:"))
                 .unwrap_or_default(),

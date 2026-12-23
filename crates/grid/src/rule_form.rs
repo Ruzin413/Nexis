@@ -135,6 +135,7 @@ fn looks() -> [(&'static str, Look); 8] {
                     right: red,
                     top: red,
                     bottom: red,
+                    ..Borders::default()
                 }),
                 ..Look::default()
             },

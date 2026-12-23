@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::header::PicturePlace;
-use super::{CellRange, DefinedName, Workbook};
+use super::{CellRange, CellRef, DefinedName, Workbook};
 use crate::sheet_ops::{Axis, MAX_COLS, MAX_ROWS};
 
 /// The smallest and largest scale in percent.
@@ -391,6 +391,36 @@ pub struct Screen {
     pub zoom: u16,
     /// The file of a picture that fills the sheet behind the cells.
     pub background: Option<Arc<[u8]>>,
+    /// Frozen rows and columns go before it.
+    pub split: Option<Split>,
+}
+
+/// Bars across the window; each part they make scrolls on its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Split {
+    /// From the headings to the bars, in twentieths of a point; 0 for no bar.
+    pub x: u32,
+    pub y: u32,
+    /// The top left cells of the first part and of the last.
+    pub first: CellRef,
+    pub rest: CellRef,
+}
+
+/// Where the user was on a sheet when it was saved. To look around is no
+/// change of the workbook.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Spot {
+    pub active: CellRef,
+    /// The selected areas, the one with the active cell first; empty when
+    /// only that cell is selected.
+    pub areas: Vec<CellRange>,
+    /// The first cell that shows, after the frozen ones. A [`Split`] has its
+    /// own.
+    pub corner: CellRef,
+    /// The sheet that was open. When none says so it is the first one.
+    pub open: bool,
+    /// What is typed goes to every sheet that is selected, in Office.
+    pub selected: bool,
 }
 
 impl Default for Screen {
@@ -402,6 +432,7 @@ impl Default for Screen {
             formulas: false,
             zoom: 100,
             background: None,
+            split: None,
         }
     }
 }

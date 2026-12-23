@@ -100,8 +100,8 @@ mod tests {
         Data {
             formula: Some("[1]Elsewhere!$X$9:$X$11".into()),
             cells: v.iter().map(|v| Cell::Number(*v)).collect(),
-            format: None,
             levels: 1,
+            ..Data::default()
         }
     }
 

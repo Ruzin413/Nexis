@@ -141,6 +141,12 @@ pub(crate) fn fit_with_notes(pages: &mut Pages, y: f64, h: f64, notes: &[NoteLin
 }
 
 impl<S: Shaper> Core<S> {
+    /// Whether there are footnotes, and pages to have them at the bottom of.
+    fn has_feet(&self) -> bool {
+        let pages = &self.body_parts()[0].sheet.pages;
+        pages.height.is_finite() && self.has_notes(NoteKind::Footnote)
+    }
+
     pub(crate) fn has_notes(&self, kind: NoteKind) -> bool {
         self.note_refs.iter().any(|(id, _)| id.kind == kind)
     }
@@ -209,6 +215,9 @@ impl<S: Shaper> Core<S> {
 
     /// The footnotes paragraph `id` refers to: where, and their lines.
     pub(crate) fn feet(&mut self, id: BlockId, column: f32) -> Vec<(usize, NoteLines)> {
+        if self.story == Container::Body && !self.has_feet() {
+            return Vec::new();
+        }
         let Some(p) = self.doc.paragraph(id) else {
             return Vec::new();
         };
@@ -225,7 +234,7 @@ impl<S: Shaper> Core<S> {
     /// Lays out what is above the first visible line on its page and the
     /// one before, whose notes may be in view.
     pub(crate) fn settle_page(&mut self) {
-        if !self.has_notes(NoteKind::Footnote) {
+        if !self.has_feet() {
             return;
         }
         for _ in 0..2 {
@@ -341,7 +350,7 @@ impl<S: Shaper> Core<S> {
 
     /// The footnotes on `page`, those from the pages before it first.
     pub(crate) fn page_feet(&mut self, page: usize) -> Vec<NoteBox> {
-        if !self.has_notes(NoteKind::Footnote) {
+        if !self.has_feet() {
             return Vec::new();
         }
         let pages = self.strip_sheet(page).pages;
@@ -485,7 +494,7 @@ impl<S: Shaper> Core<S> {
         if none {
             return None;
         }
-        if !self.has_notes(NoteKind::Footnote) {
+        if !self.has_feet() {
             return None;
         }
         let foot = self.in_body(|c| c.page_foot(page)).foot;
@@ -655,6 +664,7 @@ impl<S: Shaper> DocEditor<S> {
 
     /// Edits the text of a note.
     pub fn go_to_note(&mut self, id: NoteId) -> bool {
+        self.set_page_view(super::PageView::Print);
         self.close_header();
         if !self.core.enter_note(id) {
             return false;

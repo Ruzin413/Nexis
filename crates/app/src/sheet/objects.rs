@@ -1,14 +1,19 @@
 //! Pictures, shapes and text boxes over the cells, as the ribbon asks for
 //! them.
 
-use ed_grid::{ObjectOrder, ObjectSort, SheetView, Stage};
-use ed_model::doc::{Align, Color, ThemeColor};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use ed_grid::{ObjectOrder, ObjectSort, SheetEvent, SheetView, Stage};
+use ed_model::doc::{Align, Color, Theme, ThemeColor};
 use ed_model::slide_ops::{AlignShapes, Axis};
-use ed_model::slides::{SlideError, TextAnchor};
+use ed_model::slides::{Fill, Outline, ShadowSetting, SlideError, TextAnchor};
 use ed_shapes::EndKind;
 use ed_slides::NewShape;
+use ed_slides::fancy::styles;
 use ed_ui::actions::{
-    ObjectAlign, ObjectKind, ObjectOrder as Order, SheetObject, SheetObjectCommand,
+    FancyPicture, ObjectAlign, ObjectKind, ObjectOrder as Order, SheetObject, SheetObjectCommand,
+    SlideFancyState,
 };
 use ed_ui::colors::Paint;
 use ed_ui::{CellVAlign, FormatCommand, FormatState, ParaAlign, SheetCommand, SheetFormat};
@@ -63,6 +68,13 @@ fn paint_of(color: Option<&Color>) -> Paint {
         None => Paint::Clear,
         Some(Color::Auto) => Paint::Rgb(0),
         Some(Color::Rgb(c)) => Paint::Rgb(*c),
+        Some(Color::Mixed { color, white, left }) => {
+            let part = (100 - left.clamp(&0, &100_000) / 1000) as i8;
+            Paint::Theme {
+                slot: color.slot() as u8,
+                tint: if *white { part } else { -part },
+            }
+        }
         Some(Color::Theme { color, tint, shade }) => Paint::Theme {
             slot: color.slot() as u8,
             tint: match (tint, shade) {
@@ -71,6 +83,43 @@ fn paint_of(color: Option<&Color>) -> Paint {
                 (None, None) => 0,
             },
         },
+    }
+}
+
+/// The pictures of Fancy Text, made anew when the colors of the workbook
+/// change.
+#[derive(Default)]
+pub(super) struct Letters(RefCell<Option<(Theme, Rc<Vec<FancyPicture>>)>>);
+
+impl Letters {
+    /// The looks to choose from, and that of the selected letters.
+    pub(super) fn state(&self, sheet: &SheetView) -> SlideFancyState {
+        let theme = sheet.book().object_theme();
+        let mut made = self.0.borrow_mut();
+        if made.as_ref().is_none_or(|m| m.0 != theme) {
+            let pictures = crate::deck::fancy::pictures(|c| theme.color_rgb(c));
+            *made = Some((theme.clone(), Rc::new(pictures)));
+        }
+        let styles = made.as_ref().map(|m| m.1.clone()).unwrap_or_default();
+        let Some(now) = sheet.letter_state() else {
+            return SlideFancyState {
+                styles,
+                ..SlideFancyState::default()
+            };
+        };
+        let known = |name: &str| ed_shapes::warp_names().find(|n| *n == name);
+        let line = now.look.outline.and_then(|l| l.fill);
+        SlideFancyState {
+            styles,
+            text: true,
+            bends: now.bends,
+            form: now.form.as_deref().and_then(known),
+            line: match &line {
+                Some(Fill::Solid(c)) => Some(theme.color_rgb(c)),
+                _ => None,
+            },
+            shadow: matches!(now.look.shadow, Some(ShadowSetting::On(_))),
+        }
     }
 }
 
@@ -89,7 +138,7 @@ pub(super) fn state(sheet: &SheetView) -> Option<SheetObject> {
         can_group: s.can_group,
         can_ungroup: s.can_ungroup,
         takes_text: s.takes_text,
-        diagram: false,
+        diagram: sheet.diagram().is_some(),
         fill: paint_of(s.fill.as_ref()),
         outline: paint_of(s.outline.as_ref()),
         weight: s.weight.map_or(0, |w| (w as f64 / EIGHTH).round() as u16),
@@ -216,7 +265,33 @@ pub(super) fn run(pane: &mut SheetPane, command: SheetObjectCommand, cx: &mut Co
             s.draw_next(NewShape::Form { preset, arrows }, cx);
         }
         C::Icon(name) => s.insert_icon(name, cx),
-        C::Diagram(_) | C::DiagramList => {}
+        C::Diagram(kind) => s.insert_diagram(kind, cx),
+        C::DiagramList => cx.emit(SheetEvent::Diagram { fresh: false }),
+        C::Fancy(i) => {
+            if let Some(style) = styles().get(i) {
+                s.insert_fancy(style, cx);
+            }
+        }
+        C::LetterStyle(i) => {
+            if let Some(style) = styles().get(i) {
+                s.restyle_letters(style, cx);
+            }
+        }
+        C::Bend(form) => s.bend_text(form, cx),
+        C::LetterLine(rgb) => s.change_letters(
+            |look| {
+                look.outline = rgb.map(|c| Outline {
+                    width: look.outline.as_ref().and_then(|l| l.width).or(Some(9_525)),
+                    fill: Some(Fill::Solid(Color::Rgb(c))),
+                    ..Outline::default()
+                });
+            },
+            cx,
+        ),
+        C::LetterShadow(on) => s.change_letters(
+            |look| look.shadow = on.then(|| ShadowSetting::On(Default::default())),
+            cx,
+        ),
         C::Order(how) => s.order_objects(
             match how {
                 Order::Forward => ObjectOrder::Forward,

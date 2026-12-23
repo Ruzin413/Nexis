@@ -6,7 +6,8 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use ed_model::sheet::{
-    Border, BorderLine, CellRef, CellValue, HAlign, Style as CellStyle, Turn, VAlign,
+    Border, BorderLine, CellRef, CellValue, HAlign, Script, Style as CellStyle, Turn,
+    UnderlineKind, VAlign,
 };
 use ed_model::sheet_ops::{Axis, MAX_COLS, MAX_ROWS};
 use gpui::{
@@ -29,6 +30,8 @@ use crate::objects_view::Placed;
 use crate::pages_view::PageEdge;
 use crate::ranges::lines;
 use crate::rules::with_look;
+use crate::split::{BAR, bar_place};
+use crate::table_lines::{put_text, whole_width};
 use crate::table_turn::Turned;
 use crate::view::{Button, Drag, HEADER_H, ROW_H, SheetView, Target, theme};
 
@@ -39,7 +42,9 @@ const FALLBACK_FONT: &str = "Carlito";
 pub(crate) const MAX_ROW_H: f32 = 546.0;
 const UI_FONT: &str = "Segoe UI";
 const HEADER_SIZE: f32 = 12.0;
-const PAD: f32 = 3.0;
+pub(crate) const PAD: f32 = 3.0;
+/// How much of a margin numbers may use of both together.
+pub(crate) const NUMBER_MARGIN: f32 = 4.0 / 3.0;
 
 /// Where the visible rows and columns are, from the last frame. Frozen ones
 /// come first, then the ones scrolled to; hidden ones are left out.
@@ -58,12 +63,22 @@ pub(crate) struct Layout {
     pub rows: Vec<(u32, f32, f32)>,
     /// Scrolled rows that fit completely.
     pub full_rows: u32,
-    /// How many of `cols` and `rows` are frozen.
+    /// How many of `cols` and `rows` are frozen, or before a bar that
+    /// divides the window.
     pub fixed: (usize, usize),
     /// Where the frozen columns and rows end.
     pub split: (f32, f32),
     /// The first scrolled column and row, counting hidden ones before it.
     pub from: (u32, u32),
+    /// The same for the `fixed` ones when a bar divides the window.
+    pub first: (u32, u32),
+    /// How thick the bars after `split` are; 0 for none.
+    pub bar: (f32, f32),
+    /// Whether the active part is left of the bar, and above it. Lines can
+    /// show in both parts.
+    pub in_first: (bool, bool),
+    /// The pages the cells are on, in the Page Layout view.
+    pub papers: Option<std::rc::Rc<crate::pages_paper_view::Papers>>,
 }
 
 /// A part of the grid that scrolls as one: all of it, or one of the parts
@@ -110,45 +125,92 @@ impl Layout {
 
     /// Room for the columns that scroll.
     pub fn cells_width(&self) -> f32 {
-        self.width() - self.split.0
+        match self.in_first.0 {
+            true => self.split.0 - self.header_w,
+            false => self.width() - self.split.0 - self.bar.0,
+        }
+    }
+
+    pub fn cells_height(&self) -> f32 {
+        match self.in_first.1 {
+            true => self.split.1 - self.header_h,
+            false => self.height() - self.split.1 - self.bar.1,
+        }
     }
 
     pub fn col_at(&self, x: f32) -> u32 {
-        self.cols
-            .iter()
-            .find(|c| x < c.1 + c.2)
-            .or(self.cols.last())
-            .map_or(0, |c| c.0)
+        let (first, rest) = self.cols.split_at(self.fixed.0);
+        line_at(if x < self.split.0 { first } else { rest }, x)
+            .or(line_at(&self.cols, x))
+            .unwrap_or(0)
     }
 
     pub fn row_at(&self, y: f32) -> u32 {
-        self.rows
-            .iter()
-            .find(|r| y < r.1 + r.2)
-            .or(self.rows.last())
-            .map_or(0, |r| r.0)
+        let (first, rest) = self.rows.split_at(self.fixed.1);
+        line_at(if y < self.split.1 { first } else { rest }, y)
+            .or(line_at(&self.rows, y))
+            .unwrap_or(0)
+    }
+
+    /// Whether the end of a column can be seen: a part may cut it off.
+    fn col_ends(&self, i: usize) -> bool {
+        i >= self.fixed.0 || self.cols[i].1 + self.cols[i].2 <= self.split.0
+    }
+
+    fn row_ends(&self, i: usize) -> bool {
+        i >= self.fixed.1 || self.rows[i].1 + self.rows[i].2 <= self.split.1
+    }
+
+    /// The columns with an end to see.
+    pub(crate) fn ends_of_cols(&self) -> impl Iterator<Item = &(u32, f32, f32)> {
+        let seen = self.cols.iter().enumerate();
+        seen.filter(|(i, _)| self.col_ends(*i)).map(|(_, c)| c)
+    }
+
+    pub(crate) fn ends_of_rows(&self) -> impl Iterator<Item = &(u32, f32, f32)> {
+        let seen = self.rows.iter().enumerate();
+        seen.filter(|(i, _)| self.row_ends(*i)).map(|(_, r)| r)
+    }
+
+    /// The bar at a point: the one between columns, the one between rows.
+    pub(crate) fn bar_at(&self, x: f32, y: f32) -> (bool, bool) {
+        let on = |v: f32, at: f32, wide: f32| wide > 0.0 && v >= at && v < at + wide;
+        (
+            on(x, self.split.0, self.bar.0),
+            on(y, self.split.1, self.bar.1),
+        )
+    }
+
+    /// The bars over all of the window.
+    pub(crate) fn bar_bounds(&self) -> (Option<Bounds<Pixels>>, Option<Bounds<Pixels>>) {
+        let across = self.abs(self.split.0, 0.0, self.bar.0, self.height());
+        let down = self.abs(0.0, self.split.1, self.width(), self.bar.1);
+        (
+            (self.bar.0 > 0.0).then_some(across),
+            (self.bar.1 > 0.0).then_some(down),
+        )
     }
 
     pub fn last_full_row(&self) -> u32 {
         let fits = |r: &&(u32, f32, f32)| r.1 + r.2 <= self.height();
-        let last = self.rows.iter().rev().find(fits);
-        last.or(self.rows.first()).map_or(0, |r| r.0)
+        let rows = &self.rows[self.fixed.1..];
+        let last = rows.iter().rev().find(fits);
+        last.or(rows.first()).map_or(0, |r| r.0)
     }
 
     pub fn last_full_col(&self) -> u32 {
         let fits = |c: &&(u32, f32, f32)| c.1 + c.2 <= self.width();
-        let last = self.cols.iter().rev().find(fits);
-        last.or(self.cols.first()).map_or(0, |c| c.0)
+        let cols = &self.cols[self.fixed.0..];
+        let last = cols.iter().rev().find(fits);
+        last.or(cols.first()).map_or(0, |c| c.0)
     }
 
     pub(crate) fn col(&self, col: u32) -> Option<(f32, f32)> {
-        let i = self.cols.binary_search_by_key(&col, |c| c.0).ok()?;
-        Some((self.cols[i].1, self.cols[i].2))
+        find_line(&self.cols, self.fixed.0, self.in_first.0, col)
     }
 
     pub(crate) fn row(&self, row: u32) -> Option<(f32, f32)> {
-        let i = self.rows.binary_search_by_key(&row, |r| r.0).ok()?;
-        Some((self.rows[i].1, self.rows[i].2))
+        find_line(&self.rows, self.fixed.1, self.in_first.1, row)
     }
 
     /// A visible cell's bounds in window coordinates.
@@ -198,16 +260,24 @@ impl Layout {
 
     /// The parts that scroll on their own, each with its clip.
     pub(crate) fn split_up(&self) -> Vec<(Layout, Bounds<Pixels>)> {
+        if let Some(papers) = &self.papers {
+            return self.page_panes(papers);
+        }
         let mut out = Vec::new();
         let (nc, nr) = self.fixed;
         let (sx, sy) = self.split;
         for (rows, top, bottom, row_from) in [
-            (&self.rows[..nr], self.header_h, sy, 0),
-            (&self.rows[nr..], sy, self.height(), self.from.1),
+            (&self.rows[..nr], self.header_h, sy, self.first.1),
+            (
+                &self.rows[nr..],
+                sy + self.bar.1,
+                self.height(),
+                self.from.1,
+            ),
         ] {
             for (cols, left, right, col_from) in [
-                (&self.cols[..nc], self.header_w, sx, 0),
-                (&self.cols[nc..], sx, self.width(), self.from.0),
+                (&self.cols[..nc], self.header_w, sx, self.first.0),
+                (&self.cols[nc..], sx + self.bar.0, self.width(), self.from.0),
             ] {
                 if rows.is_empty() || cols.is_empty() {
                     continue;
@@ -223,12 +293,37 @@ impl Layout {
                     header_w: self.header_w,
                     gutter: self.gutter,
                     full_rows: self.full_rows,
-                    split: self.split,
+                    split: (left, top),
+                    ..Layout::default()
                 };
                 out.push((l, self.abs(left, top, right - left, bottom - top)));
             }
         }
         out
+    }
+}
+
+/// The line of a part of the window at `v`, or the last one before it.
+fn line_at(lines: &[(u32, f32, f32)], v: f32) -> Option<u32> {
+    let i = lines.partition_point(|l| l.1 + l.2 <= v);
+    lines.get(i).or(lines.last()).map(|l| l.0)
+}
+
+/// Where a line is: in the active part when it shows in both.
+fn find_line(
+    lines: &[(u32, f32, f32)],
+    fixed: usize,
+    in_first: bool,
+    line: u32,
+) -> Option<(f32, f32)> {
+    let find = |part: &[(u32, f32, f32)]| {
+        let i = part.binary_search_by_key(&line, |l| l.0).ok()?;
+        Some((part[i].1, part[i].2))
+    };
+    let (first, rest) = lines.split_at(fixed);
+    match in_first {
+        true => find(first).or_else(|| find(rest)),
+        false => find(rest).or_else(|| find(first)),
     }
 }
 
@@ -273,18 +368,43 @@ pub(crate) struct CellFont {
     font: Font,
     /// Pixels.
     size: f32,
-    underline: bool,
+    underline: Option<UnderlineKind>,
     strike: bool,
+    script: Script,
 }
 
 impl CellFont {
+    /// The size its lines are high for: small letters take as much room as
+    /// others.
+    pub fn full(&self) -> f32 {
+        self.size / self.script.scale()
+    }
+
+    pub fn drawn(&self) -> f32 {
+        self.size
+    }
+
+    pub fn script(&self) -> Script {
+        self.script
+    }
+
+    /// An underline that the text system cannot draw.
+    pub fn special_underline(&self) -> Option<UnderlineKind> {
+        self.underline.filter(|k| *k != UnderlineKind::Single)
+    }
+
+    /// The font and its size in pixels.
+    pub fn parts(self) -> (Font, f32) {
+        (self.font, self.size)
+    }
+
     fn runs(&self, len: usize, c: Hsla) -> [TextRun; 1] {
         [TextRun {
             len,
             font: self.font.clone(),
             color: c,
             background_color: None,
-            underline: self.underline.then(|| UnderlineStyle {
+            underline: (self.underline == Some(UnderlineKind::Single)).then(|| UnderlineStyle {
                 thickness: px(1.),
                 ..Default::default()
             }),
@@ -336,7 +456,7 @@ impl CellFont {
     }
 
     fn line_h(&self) -> f32 {
-        line_height(self.size)
+        line_height(self.full())
     }
 
     fn zoomed(mut self, zoom: f32) -> Self {
@@ -346,7 +466,7 @@ impl CellFont {
 }
 
 /// How far a cell's indent moves its text, about three spaces a step.
-fn indent_px(style: &CellStyle) -> f32 {
+pub(crate) fn indent_px(style: &CellStyle) -> f32 {
     match style.h_align {
         HAlign::Left | HAlign::Right => style.indent as f32 * 9.0,
         _ => 0.0,
@@ -366,8 +486,8 @@ fn points_px(points: f64) -> f32 {
     (points.clamp(1.0, 409.0) * 96.0 / 72.0) as f32
 }
 
-/// The height Excel gives a row of Calibri at this size in pixels, 20 at 11
-/// points. Lines of a wrapped text are 2 pixels closer.
+/// The room one line of text takes in a cell, for Calibri as high as its row,
+/// 20 at 11 points. Lines of a wrapped text are 2 pixels closer.
 fn row_height(size: f32) -> f32 {
     ((size * 1.2207).round() + 2.0).min(MAX_ROW_H)
 }
@@ -578,16 +698,23 @@ impl SheetView {
     /// The font a cell is drawn in: its own, or the bundled one when it is
     /// not installed.
     pub(crate) fn cell_font(&self, window: &Window, style: &CellStyle) -> CellFont {
+        self.font_in(window.text_system(), style)
+    }
+
+    pub(crate) fn font_in(&self, system: &gpui::TextSystem, style: &CellStyle) -> CellFont {
         let (name, points) = self.book.font_of(style);
+        let own = crate::fonts::look(name, system);
         let fonts = self.fonts.get_or_init(|| {
-            let names = window.text_system().all_font_names();
+            let names = system.all_font_names();
             names.iter().map(|n| n.to_lowercase()).collect()
         });
         let known = fonts.contains(&name.to_lowercase());
-        let mut f = font(if known {
-            name.to_owned()
-        } else {
-            FALLBACK_FONT.to_owned()
+        let mut f = own.unwrap_or_else(|| {
+            font(if known {
+                name.to_owned()
+            } else {
+                FALLBACK_FONT.to_owned()
+            })
         });
         if style.bold {
             f = f.bold();
@@ -597,9 +724,10 @@ impl SheetView {
         }
         CellFont {
             font: f,
-            size: points_px(points),
-            underline: style.underline,
+            size: points_px(points) * style.script.scale(),
+            underline: style.underline.then_some(style.underline_kind),
             strike: style.strike,
+            script: style.script,
         }
     }
 
@@ -648,6 +776,12 @@ impl SheetView {
 
     /// The height of a row on the screen.
     pub(crate) fn row_h(&mut self, row: u32, window: &Window) -> f32 {
+        if self.on_paper() && self.paper_line(Axis::Rows, row).is_none() {
+            self.find_paper_row(row);
+        }
+        if let Some(h) = self.paper_line(Axis::Rows, row) {
+            return h;
+        }
         let zoom = self.zoom();
         zoomed(self.row_px(row, window), zoom)
     }
@@ -682,8 +816,8 @@ impl SheetView {
             return ROW_H;
         };
         let style_h = |id| {
-            let (_, points) = self.book.font_of(self.book.style(id));
-            row_height(points_px(points))
+            let (name, points) = self.book.font_of(self.book.style(id));
+            crate::fonts::row_px(name, points).min(MAX_ROW_H)
         };
         let empty = self.heights.empty.unwrap_or_else(|| {
             let ids: HashSet<_> = s.col_styles.values().copied().collect();
@@ -753,8 +887,10 @@ impl SheetView {
         sheet.map_or(row, |s| s.hidden_rows.next_free(row))
     }
 
-    fn compute_layout(&mut self, bounds: Bounds<Pixels>, window: &Window) -> Layout {
+    pub(crate) fn compute_layout(&mut self, bounds: Bounds<Pixels>, window: &Window) -> Layout {
         let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        self.follow_split();
+        let (bars, in_first) = (self.bars().unwrap_or_default(), self.in_first());
         let frozen = self.frozen();
         let headings = self.screen().is_none_or(|s| s.headings);
         let gutter = match headings {
@@ -764,6 +900,11 @@ impl SheetView {
         let dots = Dots {
             scale: window.scale_factor(),
         };
+        if self.on_paper()
+            && let Some(l) = self.paper_layout(bounds, dots, gutter)
+        {
+            return l;
+        }
         let (left_edge, top_edge) = (f32::from(bounds.left()), f32::from(bounds.top()));
         let header_h = if headings { HEADER_H + gutter.1 } else { 0.0 };
         let header_h = dots.edge(top_edge, header_h);
@@ -785,12 +926,41 @@ impl SheetView {
             y += rh;
             row = self.next_row(row + 1);
         }
-        let (fixed_rows, split_y) = (rows.len(), dots.edge(top_edge, y));
+        let bar = |on: f32, edge: f32| match on > 0.0 {
+            true => dots.edge(edge, BAR),
+            false => 0.0,
+        };
+        let thick = (bar(bars.0, 0.0), bar(bars.1, 0.0));
+        if bars.1 > 0.0 {
+            y = bar_place(header_h, h, bars.1);
+        }
+        let split_y = dots.edge(top_edge, y);
         if let Some(row) = self.reveal.take()
             && row >= frozen.rows
         {
-            self.reveal_row(row, h - split_y, window);
+            let room = match in_first.1 {
+                true => split_y - header_h,
+                false => h - split_y - thick.1,
+            };
+            self.in_active_part(|v| v.reveal_row(row, room, window));
         }
+        let mut first_row = 0;
+        if bars.1 > 0.0 {
+            let mut row = self.next_row(self.parts.first.row);
+            if row >= MAX_ROWS {
+                row = self.row_before(MAX_ROWS - 1).unwrap_or(0);
+            }
+            (self.parts.first.row, first_row) = (row, row);
+            let mut at = header_h;
+            while row < MAX_ROWS && (at < split_y || rows.is_empty()) {
+                let rh = self.row_h(row, window);
+                rows.push(on_y(row, at, rh));
+                at += rh;
+                row = self.next_row(row + 1);
+            }
+            y = split_y + thick.1;
+        }
+        let fixed_rows = rows.len();
         self.top = self.next_row(self.top.max(frozen.rows));
         if self.top >= MAX_ROWS {
             self.top = self.row_before(MAX_ROWS - 1).unwrap_or(0);
@@ -807,8 +977,14 @@ impl SheetView {
             y += rh;
             row = self.next_row(row + 1);
         }
-        let full = rows[fixed_rows..].iter().filter(|r| r.1 + r.2 <= h).count();
-        let digits = rows.last().map_or(1, |r| r.0 + 1).to_string().len() as f32;
+        let (seen, end) = match in_first.1 {
+            true => (&rows[..fixed_rows], split_y),
+            false => (&rows[fixed_rows..], h),
+        };
+        let full = seen.iter().filter(|r| r.1 + r.2 <= end).count();
+        let last = rows.last().map_or(0, |r| r.0);
+        let last = last.max(fixed_rows.checked_sub(1).map_or(0, |i| rows[i].0));
+        let digits = (last + 1).to_string().len() as f32;
         let header_w = match headings {
             true => (digits * 7.0 + 14.0).max(32.0) + gutter.0,
             false => 0.0,
@@ -829,7 +1005,27 @@ impl SheetView {
             x += cw;
             col = hidden_cols.next_free(col + 1);
         }
-        let (fixed_cols, split_x) = (cols.len(), dots.edge(left_edge, x));
+        if bars.0 > 0.0 {
+            x = bar_place(header_w, w, bars.0);
+        }
+        let split_x = dots.edge(left_edge, x);
+        let mut first_col = 0;
+        if bars.0 > 0.0 {
+            let mut col = hidden_cols.next_free(self.parts.first.col);
+            if col >= MAX_COLS {
+                col = hidden_cols.prev_free(MAX_COLS - 1).unwrap_or(0);
+            }
+            first_col = col;
+            let mut at = header_w;
+            while col < MAX_COLS && (at < split_x || cols.is_empty()) {
+                let cw = self.col_w(col);
+                cols.push(on_x(col, at, cw));
+                at += cw;
+                col = hidden_cols.next_free(col + 1);
+            }
+            x = split_x + thick.0;
+        }
+        let fixed_cols = cols.len();
         let mut left = hidden_cols.next_free(self.left.max(frozen.cols));
         if left >= MAX_COLS {
             left = hidden_cols.prev_free(MAX_COLS - 1).unwrap_or(0);
@@ -846,6 +1042,9 @@ impl SheetView {
             col = hidden_cols.next_free(col + 1);
         }
         self.left = left;
+        if bars.0 > 0.0 {
+            self.parts.first.col = first_col;
+        }
         Layout {
             bounds,
             dots,
@@ -858,10 +1057,14 @@ impl SheetView {
             fixed: (fixed_cols, fixed_rows),
             split: (split_x, split_y),
             from: (col_from, row_from),
+            first: (first_col, first_row),
+            bar: thick,
+            in_first,
+            papers: None,
         }
     }
 
-    fn pane(&mut self, l: Layout, clip: Bounds<Pixels>, window: &Window) -> Pane {
+    pub(crate) fn pane(&mut self, l: Layout, clip: Bounds<Pixels>, window: &Window) -> Pane {
         let view = Rect {
             top: l.rows[0].0,
             left: l.cols[0].0,
@@ -955,8 +1158,11 @@ impl SheetView {
         let l = self.compute_layout(bounds, window);
         let mut d = Vec::new();
         rect_quad(&mut d, bounds, color(theme::SURFACE), bounds);
-        self.background(&l, &mut d);
-        if l.cols.is_empty() || l.rows.is_empty() {
+        match l.papers.is_some() {
+            true => self.draw_papers(&l, window, &mut d),
+            false => self.background(&l, &mut d),
+        }
+        if l.papers.is_none() && (l.cols.is_empty() || l.rows.is_empty()) {
             self.layout = Some(l);
             return d;
         }
@@ -971,7 +1177,7 @@ impl SheetView {
         self.drawings.placed = placed;
         let line = color(theme::FREEZE_LINE);
         let hair = l.dots.hair();
-        if l.fixed.0 > 0 {
+        if l.fixed.0 > 0 && l.bar.0 == 0.0 {
             rect_quad(
                 &mut d,
                 l.abs(l.split.0 - hair, l.header_h, hair, l.height()),
@@ -979,7 +1185,7 @@ impl SheetView {
                 bounds,
             );
         }
-        if l.fixed.1 > 0 {
+        if l.fixed.1 > 0 && l.bar.1 == 0.0 {
             rect_quad(
                 &mut d,
                 l.abs(l.header_w, l.split.1 - hair, l.width(), hair),
@@ -988,17 +1194,28 @@ impl SheetView {
             );
         }
         self.buttons = self.find_buttons(&l);
-        self.draw_arrows(&l, &mut d);
+        match l.bar == (0.0, 0.0) {
+            true => self.draw_arrows(&l, l.cells_clip(), &mut d),
+            false => {
+                for (pane, clip) in l.split_up() {
+                    self.draw_arrows(&pane, clip, &mut d);
+                }
+            }
+        }
         self.draw_buttons(&l, &mut d);
         self.headers(&l, window, &mut d);
         self.draw_groups(&l, window, &mut d);
+        let (across, down) = l.bar_bounds();
+        for b in across.into_iter().chain(down) {
+            rect_quad(&mut d, b, color(theme::BORDER), bounds);
+        }
         self.cell_editor(&l, window, &mut d);
         self.draw_pen(&l, &mut d);
         self.layout = Some(l);
         d
     }
 
-    fn draw_drawings(&mut self, placed: &[Placed], d: &mut Vec<Draw>) {
+    pub(crate) fn draw_drawings(&mut self, placed: &[Placed], d: &mut Vec<Draw>) {
         for p in placed {
             let shown = self.shown(p);
             if self.is_object(p.index, &shown) {
@@ -1030,7 +1247,7 @@ impl SheetView {
         self.draw_handles(placed, d);
     }
 
-    fn pane_frame(&self, l: &Pane, window: &Window, d: &mut Vec<Draw>) {
+    pub(crate) fn pane_frame(&self, l: &Pane, window: &Window, d: &mut Vec<Draw>) {
         let clip = l.clip;
         let (bottom, right) = (l.height(), l.width());
         let sheet = self.sheet;
@@ -1050,7 +1267,7 @@ impl SheetView {
             for &(col, x, w) in &l.cols {
                 let at = CellRef { row, col };
                 if let Some(f) = self.fill_of(at) {
-                    rect_quad(d, l.abs(x, y, w, h), color(f), clip);
+                    self.cell_back(l, d, at, Area { x, y, w, h }, f);
                 }
             }
         }
@@ -1059,6 +1276,7 @@ impl SheetView {
             let Area { x, y, w, h } = m.area;
             let b = l.abs(x, y, w - hair, h - hair);
             rect_quad(d, b, color(fill_color.unwrap_or(theme::SURFACE)), clip);
+            self.pattern_in(l, d, m.r.top_left(), b);
         }
 
         // Selection tint, leaving the active cell clear.
@@ -1077,6 +1295,7 @@ impl SheetView {
                 let inner = Bounds::new(cb.origin, cb.size - size(px(hair), px(hair)));
                 let fill_color = self.fill_of(self.sel.active).unwrap_or(theme::SURFACE);
                 rect_quad(d, inner, color(fill_color), clip);
+                self.pattern_in(l, d, self.sel.active, inner);
             }
         }
         self.data_bars(l, d);
@@ -1161,6 +1380,24 @@ impl SheetView {
         if self.edit.is_some() {
             return out;
         }
+        if l.bar == (0.0, 0.0) {
+            self.cell_buttons(l, &mut out);
+        } else {
+            // A cell may show in more than one part.
+            for (pane, clip) in l.split_up() {
+                let mut here = Vec::new();
+                self.cell_buttons(&pane, &mut here);
+                here.retain(|(_, b)| clip.contains(&b.center()));
+                out.extend(here);
+            }
+        }
+        // What lies under a chart can be neither seen nor clicked.
+        out.retain(|(_, b)| self.drawing_at(b.center()).is_none());
+        self.group_buttons(l, &mut out);
+        out
+    }
+
+    fn cell_buttons(&self, l: &Layout, out: &mut Vec<(Button, Bounds<Pixels>)>) {
         let r = self.sel.rect();
         let one = self.others().is_empty();
         if one && !r.full_rows() && !r.full_cols() && !matches!(self.drag, Drag::Cells) {
@@ -1209,13 +1446,9 @@ impl SheetView {
                 }
             }
         }
-        self.table_corners(l, &mut out);
-        self.pivot_buttons(l, &mut out);
-        self.trace_buttons(l, &mut out);
-        // What lies under a chart can be neither seen nor clicked.
-        out.retain(|(_, b)| self.drawing_at(b.center()).is_none());
-        self.group_buttons(l, &mut out);
-        out
+        self.table_corners(l, out);
+        self.pivot_buttons(l, out);
+        self.trace_buttons(l, out);
     }
 
     fn draw_buttons(&self, l: &Layout, d: &mut Vec<Draw>) {
@@ -1281,6 +1514,35 @@ impl SheetView {
         let effect = self.book.effect(self.sheet, at);
         let look = effect.and_then(|e| e.look.fill_color);
         look.or(self.book.drawn_style(self.sheet, at).shown_fill())
+    }
+
+    /// The color behind a cell, or its pattern. With slanted text the cell
+    /// leans as well.
+    fn cell_back(&self, l: &Pane, d: &mut Vec<Draw>, at: CellRef, a: Area, fill: u32) {
+        let style = self.book.drawn_style(self.sheet, at);
+        let lean = crate::table_lines::lean(&style, a.h);
+        if let Some(lean) = lean.filter(|_| !l.covered.contains_key(&at)) {
+            let piece = crate::table_lines::leaning(a.x, a.y, a.w, a.h, lean);
+            crate::table_lines::put(d, &[piece], l.bounds.origin, color(fill), l.clip);
+            return;
+        }
+        let b = l.abs(a.x, a.y, a.w, a.h);
+        if !self.pattern_in(l, d, at, b) {
+            rect_quad(d, b, color(fill), l.clip);
+        }
+    }
+
+    fn pattern_in(&self, l: &Pane, d: &mut Vec<Draw>, at: CellRef, b: Bounds<Pixels>) -> bool {
+        let style = self.book.drawn_style(self.sheet, at);
+        if style.pattern.is_none() {
+            return false;
+        }
+        let effect = self.book.effect(self.sheet, at);
+        if effect.is_some_and(|e| e.look.fill_color.is_some()) {
+            return false;
+        }
+        let (origin, scale) = (l.bounds.origin, l.dots.scale);
+        self.tiles.put(d, &style, b, origin, scale, l.clip)
     }
 
     fn note_corners(&self, l: &Pane, d: &mut Vec<Draw>) {
@@ -1406,6 +1668,7 @@ impl SheetView {
     fn borders(&self, l: &Pane, d: &mut Vec<Draw>) {
         let clip = l.clip;
         let one = l.dots.line(1.0);
+        let mut leaning = Vec::new();
         // One edge: from `at` along the row or column, on the grid line that
         // ends at `on`.
         let mut edge = |across: bool, at: f32, len: f32, on: f32, b: Option<Border>| {
@@ -1446,6 +1709,19 @@ impl SheetView {
                 if w <= 0.0 || b == Default::default() {
                     continue;
                 }
+                let covered = l.covered.get(&at);
+                if covered.is_none() && (b.diagonal.is_some() || style.turn != Turn::Level) {
+                    let place = (x - one / 2.0, y - one / 2.0, w, h);
+                    if let Some(line) = b.diagonal {
+                        let c = line.border.color.unwrap_or_default();
+                        let lines = crate::table_lines::across(line, place, one);
+                        leaning.extend(lines.map(|line| (c, line)));
+                    }
+                    if let Some(lean) = crate::table_lines::lean(&style, h) {
+                        leaning.extend(crate::table_lines::slanted(&b, place, lean, one));
+                        continue;
+                    }
+                }
                 // Inside a merged cell there are no lines.
                 let m = match l.covered.get(&CellRef { row, col }) {
                     Some(&i) => l.merges[i].r,
@@ -1458,6 +1734,20 @@ impl SheetView {
                 let right = b.right.filter(|_| m.right == col);
                 edge(false, y - one, h + one, x + w, right);
             }
+        }
+        for m in &l.merges {
+            let at = m.r.top_left();
+            let effect = self.book.effect(self.sheet, at);
+            let style = self.book.drawn_style(self.sheet, at);
+            if let Some(line) = with_look(&style, effect.as_deref()).borders.diagonal {
+                let place = (m.area.x, m.area.y, m.area.w, m.area.h);
+                let c = line.border.color.unwrap_or_default();
+                let lines = crate::table_lines::across(line, place, one);
+                leaning.extend(lines.map(|line| (c, line)));
+            }
+        }
+        for (c, pieces) in leaning {
+            crate::table_lines::put(d, &pieces, l.bounds.origin, color(c), clip);
         }
     }
 
@@ -1496,7 +1786,7 @@ impl SheetView {
             } else {
                 pad
             };
-            let line_h = row_height(f.size);
+            let line_h = row_height(f.full());
             let y = v_offset(style.v_align, f32::from(b.size.height), line_h);
             d.push(Draw::Line(
                 Box::new(line),
@@ -1625,7 +1915,11 @@ impl SheetView {
             None => self.book.shown_with(self.sheet, at, effect),
         };
         let style = self.book.drawn_style(self.sheet, at);
-        let style = &*with_look(&style, effect);
+        let mut style = with_look(&style, effect);
+        if let Some(name) = self.font_tried(at) {
+            style.to_mut().font_name = Some(name.to_owned());
+        }
+        let style = &*style;
         let text_color = style.font_color.or(shown.color).unwrap_or(theme::TEXT);
         let zoom = self.zoom();
         let pad = PAD * zoom;
@@ -1677,6 +1971,15 @@ impl SheetView {
             d.push(Draw::List(list.into(), painter.clone(), origin, clip));
             return;
         }
+        // Lines under a text for sums reach to the end of the cell.
+        let whole = cf
+            .special_underline()
+            .filter(|k| whole_width(*k, shown.align == Align::Right, style.h_align))
+            .map(|_| {
+                let left = f32::from(l.bounds.origin.x) + x;
+                (left + pad, left + w - pad)
+            });
+        let (ink, one) = (color(text_color), l.dots.line(1.0));
         let wrapped = self.wrapped_text(at, style, w + indent, zoom);
         let formulas = self.screen().is_some_and(|s| s.formulas);
         if let Some((text, width)) = wrapped.filter(|_| !formulas) {
@@ -1694,13 +1997,8 @@ impl SheetView {
                         Align::Center => room / 2.0,
                         Align::Right => room,
                     };
-                let at = point(px(tx), px(top + i as f32 * line_h));
-                d.push(Draw::Line(
-                    Box::new(line),
-                    l.bounds.origin + at,
-                    cell_clip,
-                    line_h,
-                ));
+                let at = l.bounds.origin + point(px(tx), px(top + i as f32 * line_h));
+                put_text(d, &cf, line, ink, at, line_h, whole, one, cell_clip);
             }
             return;
         }
@@ -1719,15 +2017,18 @@ impl SheetView {
         let hashes = || "#".repeat(((avail / hash_w).floor() as usize).max(1));
         let is_number = shown.align == Align::Right;
         let mut line = shape_it(&shown.text.clone().unwrap_or_else(hashes));
-        if is_number && f32::from(line.width) > avail {
+        // Our digits are a little wider than those of Excel: a number may use
+        // most of the margins before it is too wide.
+        let room = avail + NUMBER_MARGIN * pad;
+        if is_number && f32::from(line.width) > room {
             let mut fitted = None;
             if let Some(v) = shown.general {
                 let per_char = f32::from(line.width) / line.text.len().max(1) as f32;
-                let mut n = ((avail / per_char.max(1.0)).floor() as usize).min(11);
+                let mut n = ((room / per_char.max(1.0)).ceil() as usize).min(11);
                 while n > 0 {
                     if let Some(t) = general_number(v, n) {
                         let shaped = shape_it(&t);
-                        if f32::from(shaped.width) <= avail {
+                        if f32::from(shaped.width) <= room {
                             fitted = Some(shaped);
                             break;
                         }
@@ -1745,22 +2046,20 @@ impl SheetView {
         {
             let (sign, number) = text.split_at(at);
             let number = shape_it(number);
-            let line_h = row_height(cf.size);
+            let line_h = row_height(cf.full());
             let top = y + v_offset(style.v_align, h, line_h);
             let right = x + w - pad - f32::from(number.width);
             for (line, tx) in [(shape_it(sign), x + pad + icon_w), (number, right)] {
-                d.push(Draw::Line(
-                    Box::new(line),
-                    l.bounds.origin + point(px(tx), px(top)),
-                    l.abs(x, y, w, h).intersect(&clip),
-                    line_h,
-                ));
+                let at = l.bounds.origin + point(px(tx), px(top));
+                let clip = l.abs(x, y, w, h).intersect(&clip);
+                put_text(d, &cf, line, ink, at, line_h, whole, one, clip);
             }
             return;
         }
         let tx = match align {
             _ if shown.gap.is_some() => x + w - pad - tw,
             Align::Left => x + pad + icon_w,
+            Align::Right if is_number => (x + w - pad - tw).max(x + pad / 3.0),
             Align::Right => x + w - pad - tw,
             Align::Center => x + (w - tw) / 2.0,
         };
@@ -1801,14 +2100,11 @@ impl SheetView {
                 from -= self.col_w(prev);
             }
         }
-        let line_h = row_height(cf.size);
+        let line_h = row_height(cf.full());
         let top = y + v_offset(style.v_align, h, line_h);
-        d.push(Draw::Line(
-            Box::new(line),
-            l.bounds.origin + point(px(tx), px(top)),
-            l.abs(from, y, to - from, h).intersect(&clip),
-            line_h,
-        ));
+        let at = l.bounds.origin + point(px(tx), px(top));
+        let clip = l.abs(from, y, to - from, h).intersect(&clip);
+        put_text(d, &cf, line, ink, at, line_h, whole, one, clip);
     }
 
     fn headers(&self, l: &Layout, window: &Window, d: &mut Vec<Draw>) {
@@ -1839,8 +2135,34 @@ impl SheetView {
             color(theme::RIBBON),
             all,
         );
-        for &(col, x, w) in &l.cols {
+        // The part of the headings beside a part of the window.
+        let beside = |i: usize, axis: Axis| {
+            if l.papers.is_some() {
+                // The first line can be half under the other headings.
+                return match axis {
+                    Axis::Cols => l.abs(l.header_w, 0.0, l.width(), l.header_h),
+                    Axis::Rows => l.abs(0.0, l.header_h, l.header_w, l.height()),
+                };
+            }
+            if l.bar == (0.0, 0.0) {
+                return all;
+            }
+            match axis {
+                Axis::Cols if i < l.fixed.0 => l.abs(0.0, 0.0, l.split.0, l.header_h),
+                Axis::Cols => {
+                    let from = l.split.0 + l.bar.0;
+                    l.abs(from, 0.0, l.width() - from, l.header_h)
+                }
+                Axis::Rows if i < l.fixed.1 => l.abs(0.0, 0.0, l.header_w, l.split.1),
+                Axis::Rows => {
+                    let from = l.split.1 + l.bar.1;
+                    l.abs(0.0, from, l.header_w, l.height() - from)
+                }
+            }
+        };
+        for (i, &(col, x, w)) in l.cols.iter().enumerate() {
             let on = cols_on(col);
+            let all = beside(i, Axis::Cols);
             let b = l.abs(x, 0.0, w, l.header_h);
             if on {
                 let shade = if sel.full_cols() {
@@ -1871,11 +2193,11 @@ impl SheetView {
             d.push(Draw::Text(
                 Box::new(line),
                 l.bounds.origin + point(px(tx), px(l.gutter.1 + 1.0)),
-                b,
+                b.intersect(&all),
             ));
         }
         for (i, &(col, x, _)) in l.cols.iter().enumerate() {
-            let next = i.checked_sub(1).map_or(0, |p| l.cols[p].0 + 1);
+            let next = i.checked_sub(1).map_or(l.first.0, |p| l.cols[p].0 + 1);
             // Hidden columns leave a mark; scrolled away ones do not.
             if col > next && (i != l.fixed.0 || l.from.0 < col) {
                 rect_quad(d, l.abs(x - 2.0, 0.0, 3.0, l.header_h), hidden_mark, all);
@@ -1894,8 +2216,9 @@ impl SheetView {
             color(theme::RIBBON),
             all,
         );
-        for &(row, y, h) in &l.rows {
+        for (i, &(row, y, h)) in l.rows.iter().enumerate() {
             let on = rows_on(row);
+            let all = beside(i, Axis::Rows);
             let b = l.abs(0.0, y, l.header_w, h);
             if on {
                 let shade = if sel.full_rows() {
@@ -1933,11 +2256,11 @@ impl SheetView {
                         px(tx),
                         px(y + (h - ROW_H) / if h < ROW_H { 2.0 } else { 1.0 }),
                     ),
-                b,
+                b.intersect(&all),
             ));
         }
         for (i, &(row, y, _)) in l.rows.iter().enumerate() {
-            let next = i.checked_sub(1).map_or(0, |p| l.rows[p].0 + 1);
+            let next = i.checked_sub(1).map_or(l.first.1, |p| l.rows[p].0 + 1);
             if row > next && (i != l.fixed.1 || l.from.1 < row) {
                 rect_quad(d, l.abs(0.0, y - 2.0, l.header_w, 3.0), hidden_mark, all);
             }
@@ -1966,7 +2289,7 @@ impl SheetView {
         let style = self.book.cell_style(self.sheet, at);
         let zoom = self.zoom();
         let f = self.cell_font(window, style).zoomed(zoom);
-        let line_h = row_height(f.size);
+        let line_h = row_height(f.full());
         let top = v_offset(style.v_align, f32::from(cb.size.height), line_h);
         let probe = f.shape(window, &e.line.text, theme::TEXT);
         let clip = l.cells_clip();
@@ -2169,6 +2492,8 @@ pub(crate) struct GridElement {
     pub drawings: Vec<(CursorStyle, Hitbox)>,
     /// Ends of pages in Page Break Preview.
     pub page_edges: Vec<(PageEdge, Hitbox)>,
+    /// The bars that divide the window.
+    pub bars: Vec<(CursorStyle, Hitbox)>,
 }
 
 impl Element for GridElement {
@@ -2190,14 +2515,12 @@ impl Element for GridElement {
         });
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let borders = self.view.read(cx).layout.as_ref().map_or(Vec::new(), |l| {
-            l.cols
-                .iter()
+            l.ends_of_cols()
                 .map(|&(_, x, w)| l.abs(x + w - 3.0, 0.0, 6.0, l.header_h))
                 .collect()
         });
         let row_borders = self.view.read(cx).layout.as_ref().map_or(Vec::new(), |l| {
-            l.rows
-                .iter()
+            l.ends_of_rows()
                 .map(|&(_, y, h)| l.abs(0.0, y + h - 2.0, l.header_w, 4.0))
                 .collect()
         });
@@ -2215,6 +2538,18 @@ impl Element for GridElement {
         let (edges, places): (Vec<_>, Vec<_>) = drawings.into_iter().unzip();
         self.drawings = edges.into_iter().zip(boxes(places)).collect();
         self.row_borders = boxes(row_borders);
+        let bars = self.view.read(cx).layout.as_ref().map(|l| l.bar_bounds());
+        let (across, down) = bars.unwrap_or_default();
+        let cross = across.zip(down).map(|(a, b)| a.intersect(&b));
+        for (bar, across, down) in [
+            (across, true, false),
+            (down, false, true),
+            (cross, true, true),
+        ] {
+            let style = crate::split::cursor(across, down);
+            let place = boxes(bar.into_iter().collect());
+            self.bars.extend(place.into_iter().map(|b| (style, b)));
+        }
         let ends = self.view.read(cx).page_edges();
         let (edges, places): (Vec<_>, Vec<_>) = ends.into_iter().unzip();
         self.page_edges = edges.into_iter().zip(boxes(places)).collect();
@@ -2264,6 +2599,12 @@ impl Element for GridElement {
         }
         for (edge, b) in &self.page_edges {
             window.set_cursor_style(edge.cursor(), b);
+        }
+        for (style, b) in &self.bars {
+            window.set_cursor_style(*style, b);
+        }
+        if let Drag::Split { across, down, .. } = v.drag {
+            window.set_cursor_style(crate::split::cursor(across, down), hitbox);
         }
         for (button, b) in &self.buttons {
             let style = match button {
@@ -2321,7 +2662,7 @@ impl Element for GridElement {
                 view.update(cx, |v, cx| match e.modifiers.control {
                     true if delta.y == px(0.) => {}
                     true => v.zoom_wheel(delta.y > px(0.), e.position, window, cx),
-                    false => v.scroll(delta, e.modifiers.shift, cx),
+                    false => v.scroll_at(e.position, delta, e.modifiers.shift, cx),
                 });
             }
         });

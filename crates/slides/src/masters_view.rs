@@ -167,7 +167,11 @@ impl<S: Shaper> MasterView<S> {
         if done {
             let deck = self.real.deck.pres.master_deck();
             let old = &shown.deck.pres;
-            let changed = |id: &SlideId| old.slide(*id) != deck.slide(*id);
+            // The name of a layout and what it hides are not on its page.
+            let changed = |id: &SlideId| {
+                let l = LayoutId(id.0);
+                old.slide(*id) != deck.slide(*id) || old.layouts.get(&l) != deck.layouts.get(&l)
+            };
             // The style of a master's text is not on its page.
             let restyled = |id: &SlideId| {
                 let m = MasterId(id.0);
@@ -303,6 +307,7 @@ impl<S: Shaper> MasterView<S> {
         let to = MasterPages {
             masters: vec![(id, m)],
             layouts: vec![(new, Some(page))],
+            ..MasterPages::default()
         };
         self.change(shown, "Insert layout", to, Some(SlideId(new.0)))
     }
@@ -328,6 +333,7 @@ impl<S: Shaper> MasterView<S> {
         let to = MasterPages {
             masters: vec![(id, m)],
             layouts: vec![(l, None)],
+            ..MasterPages::default()
         };
         self.change(shown, "Delete layout", to, Some(page))
     }
@@ -345,8 +351,8 @@ impl<S: Shaper> MasterView<S> {
         };
         change(&mut page.layout);
         let to = MasterPages {
-            masters: Vec::new(),
             layouts: vec![(id, Some(page))],
+            ..MasterPages::default()
         };
         self.change(shown, label, to, None)
     }
@@ -364,7 +370,7 @@ impl<S: Shaper> MasterView<S> {
             m.name = name.to_string();
             let to = MasterPages {
                 masters: vec![(id, m)],
-                layouts: Vec::new(),
+                ..MasterPages::default()
             };
             return self.change(shown, "Rename master", to, None);
         }

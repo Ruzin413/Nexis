@@ -152,16 +152,12 @@ fn everything_changed_comes_back() {
             formulas: true,
             zoom: 135,
             background: Some(Arc::from(&b"\xff\xd8\xff\xe0 photo"[..])),
+            ..Screen::default()
         };
         let bytes = saved(&source, |p, s| (*p, *s) = (new.clone(), screen.clone()));
         let (wb, _) = open(&bytes).unwrap();
         assert_eq!(wb.sheets[0].screen, screen);
-        let mut page = wb.sheets[0].page.clone();
-        for p in page.header.pictures.values_mut() {
-            assert_eq!(p.name, "a &amp; b");
-            p.name = "a & b".into();
-        }
-        assert_eq!(page, new);
+        assert_eq!(wb.sheets[0].page, new);
         // And back to nothing at all.
         let plain = saved(&bytes, |p, s| {
             (*p, *s) = (PageSetup::default(), Screen::default());

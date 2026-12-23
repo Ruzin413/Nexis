@@ -15,6 +15,7 @@ use super::core::Core;
 use super::edit::Plan;
 use super::objects::box_area;
 use super::objects_edit::units;
+use super::objects_effects;
 use super::objects_form::{gradient, shadow_offset, stroke};
 use super::objects_paint::rgb;
 use super::para::GlyphRun;
@@ -59,6 +60,27 @@ impl<S: Shaper> Core<S> {
         }
     }
 
+    /// Glow and reflection, which lie under everything else.
+    fn effects_below(
+        &self,
+        look: &LetterLook,
+        color: u32,
+        letters: &[Letter],
+        baseline: f32,
+        out: &mut Vec<Item>,
+    ) {
+        if look.glow.is_none() && look.reflection.is_none() {
+            return;
+        }
+        let all: Vec<PathCmd> = letters.iter().flat_map(|l| l.cmds.clone()).collect();
+        if let Some(r) = &look.reflection {
+            objects_effects::reflection(r, color, &all, baseline, out);
+        }
+        if let Some(g) = &look.glow {
+            objects_effects::glow(&self.doc, g, &all, out);
+        }
+    }
+
     fn outlines(&self, letters: &[Letter], out: &mut Vec<Item>) {
         for l in letters {
             if let Some(line) = l.look.as_ref().and_then(|e| line_of(e)) {
@@ -88,6 +110,7 @@ impl<S: Shaper> Core<S> {
                 }
             })
             .collect();
+        self.effects_below(look, color, &letters, origin.y, out);
         self.shadows(&letters, out);
         match &look.fill {
             Some(LetterFill::None) if !changed => {}

@@ -467,7 +467,7 @@ const FIELDS: [(&str, &str); 7] = [
 
 /// Codes as names in brackets, `&P` as `[Page]`. Other codes, of fonts and
 /// the like, stay as they are, and so nothing is lost.
-fn readable(code: &str) -> String {
+pub(crate) fn readable(code: &str) -> String {
     let mut out = String::with_capacity(code.len());
     let mut rest = code;
     while let Some(i) = rest.find('&') {
@@ -490,7 +490,7 @@ fn readable(code: &str) -> String {
     out
 }
 
-fn coded(text: &str) -> String {
+pub(crate) fn coded(text: &str) -> String {
     let mut out = text.to_owned();
     for (name, code) in FIELDS.iter().chain(&[("[Picture]", "&G")]) {
         out = out.replace(name, code);

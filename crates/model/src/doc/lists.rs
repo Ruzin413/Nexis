@@ -303,7 +303,7 @@ fn format_label(lvl: &Level, counters: &[Option<u32>; 9], levels: &[&Level]) -> 
 }
 
 /// Symbol-font bullets as the Unicode characters they draw.
-fn bullet_char(c: char) -> char {
+pub fn bullet_char(c: char) -> char {
     match c {
         '\u{F0B7}' => '•',
         '\u{F0A7}' => '▪',

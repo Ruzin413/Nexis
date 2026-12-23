@@ -11,7 +11,7 @@ const MAX_ORDER: usize = 500;
 
 /// Calls `f` with every pair of numbers at the same place in two ranges of
 /// the same size; pairs with anything else are left out.
-fn for_each_pair(
+pub(super) fn for_each_pair(
     ev: &Eval,
     a: &Expr,
     b: &Expr,

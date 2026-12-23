@@ -3,6 +3,7 @@
 //! presenter view with a key, for a PC with one screen.
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -18,6 +19,7 @@ use gpui::{
 };
 
 use super::change::{Stills, layers};
+use super::clips::Clips;
 use super::ink::{Ink, Tool};
 use super::moved::Moved;
 use super::play::{Effect, Moment, Play};
@@ -31,6 +33,7 @@ use crate::paint::Painter;
 use crate::view::AppShaper;
 
 mod controls;
+mod films;
 
 const DARK: u32 = 0x202020;
 const PALE: u32 = 0xE8E8E8;
@@ -52,6 +55,9 @@ pub struct Show {
     /// Runs by itself: neither clicks nor keys move it on.
     kiosk: bool,
     ink: Ink,
+    clips: Clips,
+    /// Looks after them while they play.
+    _clips: Option<Task<()>>,
     /// The show is practiced.
     clock: Option<Rehearsal>,
     rehearsed: Option<Rehearsed>,
@@ -86,13 +92,20 @@ pub fn open(pres: Presentation, start: Start, shaper: AppShaper, cx: &mut App) {
 }
 
 /// The show in a window like any other, to read it.
-pub fn read(pres: Presentation, from: usize, shaper: AppShaper, cx: &mut App) {
+pub fn read(
+    pres: Presentation,
+    from: usize,
+    beside: Option<PathBuf>,
+    shaper: AppShaper,
+    cx: &mut App,
+) {
     let start = Start {
         from: Some(from),
         range: ShowRange::All,
         kind: ShowKind::Window,
         presenter: false,
         rehearsed: None,
+        beside,
     };
     in_window(pres, start, "Reading View - Nexis", shaper, cx);
 }
@@ -130,6 +143,8 @@ fn begin(pres: Presentation, start: Start, shaper: AppShaper, cx: &mut App) -> E
     play.by_hand |= start.rehearsed.is_some();
     let clock = start.rehearsed.is_some();
     let clock = clock.then(|| Rehearsal::new(play.current(), now));
+    let mut clips = Clips::default();
+    clips.beside = start.beside;
     let show = cx.new(|_| Show {
         play,
         begun: now,
@@ -140,6 +155,8 @@ fn begin(pres: Presentation, start: Start, shaper: AppShaper, cx: &mut App) -> E
         held: false,
         kiosk,
         ink,
+        clips,
+        _clips: None,
         clock,
         rehearsed: start.rehearsed,
     });
@@ -187,6 +204,7 @@ async fn show_window(
                 hand: false,
                 stills: RefCell::default(),
                 moved: RefCell::default(),
+                pictures: RefCell::default(),
                 notes_size: 20.0,
                 _clock: None,
                 menu: None,
@@ -224,6 +242,7 @@ async fn show_window(
 fn end(show: &Entity<Show>, cx: &mut App) {
     let (windows, heard) = show.update(cx, |s, _| {
         s._timer = None;
+        s.clips.stop();
         s.ended = true;
         let times = s.clock.take().map(|c| c.finish(Instant::now()));
         let heard = s.rehearsed.take().zip(times);
@@ -290,6 +309,8 @@ struct ShowWindow {
     /// The pictures of the change with this number, for this many pixels.
     stills: RefCell<Option<((u64, u32), Stills)>>,
     moved: RefCell<Moved>,
+    /// Those of videos that were shown last.
+    pictures: RefCell<Vec<std::sync::Arc<gpui::RenderImage>>>,
     notes_size: f32,
     _clock: Option<Task<()>>,
     /// Where the menu is open.
@@ -426,6 +447,15 @@ impl ShowWindow {
         })
     }
 
+    /// The shape under a point of the window that plays effects when clicked.
+    fn trigger_at(&self, at: gpui::Point<Pixels>, cx: &mut Context<Self>) -> Option<usize> {
+        let p = self.on_slide(at, cx)?;
+        self.show.update(cx, |s, _| match s.blank {
+            Some(_) => None,
+            None => s.play.trigger(p, Instant::now()),
+        })
+    }
+
     /// Opens a file that a shape leads to. A presentation from somebody else
     /// must not start anything by itself, so the user is asked.
     fn open_file(&self, path: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -468,6 +498,12 @@ impl ShowWindow {
             Some(LinkTarget::Other(_)) => {}
             Some(target) => self.step(cx, move |p, now| p.follow(&target, now)),
             None => {
+                if let Some(trigger) = self.trigger_at(ev.position, cx) {
+                    return self.step(cx, move |p, now| p.fire(trigger, now));
+                }
+                if let Some(shape) = self.clip_at(ev.position, cx) {
+                    return self.show.update(cx, |s, cx| s.call_clip(shape, cx));
+                }
                 let s = self.show.read(cx);
                 if !kiosk && (s.blank.is_some() || s.play.moves_on_click()) {
                     self.step(cx, |p, now| p.next(now));
@@ -478,7 +514,9 @@ impl ShowWindow {
 
     fn hover(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.move_ink(ev.position, cx);
-        let hand = self.link_at(ev.position, cx).is_some();
+        let hand = self.link_at(ev.position, cx).is_some()
+            || self.trigger_at(ev.position, cx).is_some()
+            || self.clip_at(ev.position, cx).is_some();
         if hand != self.hand {
             self.hand = hand;
             cx.notify();
@@ -499,9 +537,22 @@ impl ShowWindow {
         cx: &mut Context<Self>,
     ) -> Vec<Div> {
         let parts = self.show.update(cx, |s, _| s.play.parts(moment));
+        let films = self.films(moment.slide, cx);
+        let size = self.show.read(cx).play.pres.size;
+        let page = (ed_slides::px(size.width), ed_slides::px(size.height));
         parts
             .into_iter()
             .flat_map(|(range, shown)| {
+                let own = films
+                    .iter()
+                    .filter(|f| range.start <= f.range.start && f.range.end <= range.end);
+                let own: Vec<_> = own.collect();
+                if let [film] = own[..]
+                    && film.hidden
+                    && film.range == range
+                {
+                    return Vec::new();
+                }
                 let plain = Shown {
                     tints: [None; 3],
                     ..shown
@@ -509,21 +560,29 @@ impl ShowWindow {
                 if !plain.is_simple() {
                     return self.moved(moment.slide, range, (shown, shift), window, cx);
                 }
-                let part = div()
-                    .absolute()
-                    .size_full()
-                    .opacity(shown.alpha)
-                    .child(SlidePart {
-                        show: self.show.clone(),
-                        painter: self.painter.clone(),
-                        slide: moment.slide,
-                        range,
-                        moved: (shown.dx, shown.dy),
-                        tints: shown.tints,
-                        shift,
-                        reveal,
-                    });
-                vec![part]
+                let drawn = |range| SlidePart {
+                    show: self.show.clone(),
+                    painter: self.painter.clone(),
+                    slide: moment.slide,
+                    range,
+                    moved: (shown.dx, shown.dy),
+                    tints: shown.tints,
+                    shift,
+                    reveal,
+                };
+                let mut part = div().absolute().size_full().opacity(shown.alpha);
+                let mut from = range.start;
+                // A video lies over its own picture and under what is above
+                // that.
+                for f in own {
+                    let to = if f.hidden { f.range.start } else { f.range.end };
+                    part = part.child(drawn(from..to));
+                    if !f.hidden && shift == (0.0, 0.0) {
+                        part = part.children(f.layer(page));
+                    }
+                    from = f.range.end;
+                }
+                vec![part.child(drawn(from..range.end))]
             })
             .collect()
     }
@@ -564,9 +623,18 @@ impl ShowWindow {
         let now = Instant::now();
         let all = Rect::new(0.0, 0.0, 1.0, 1.0);
         let screen = div().relative().size_full().bg(rgb(0)).overflow_hidden();
+        let (size, scale) = (window.viewport_size(), window.scale_factor());
+        let dots = [size.width, size.height].map(|l| (l.as_f32() * scale).ceil() as u32);
+        self.show.update(cx, |s, cx| {
+            // Two windows can show the slide; the larger one counts.
+            let most = &mut s.clips.most;
+            *most = (most.0.max(dots[0]), most.1.max(dots[1]));
+            s.play_clips(now, cx);
+        });
+        self.drop_films(window, cx);
         let (blank, moving) = {
             let s = self.show.read(cx);
-            (s.blank, s.play.moving(now))
+            (s.blank, s.play.moving(now) || s.clips.moves())
         };
         if let Some(color) = blank {
             return screen.bg(rgb(color));
@@ -590,7 +658,9 @@ impl ShowWindow {
             if let Some((_, stills)) = self.stills.take() {
                 stills.drop_from(window);
             }
-            return screen.children(self.slide(moment, (0.0, 0.0), all, window, cx));
+            return screen
+                .children(self.slide(moment, (0.0, 0.0), all, window, cx))
+                .children(self.whole_film(cx));
         };
         let left = from.map(|id| self.show.update(cx, |s, _| s.play.left(id)));
         let old = |shift, window: &Window, cx: &mut Context<Self>| match left {

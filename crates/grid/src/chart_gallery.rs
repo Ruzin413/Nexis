@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use ed_chart::{Chart, KINDS, Kind, Look};
+use ed_chart::{Chart, KINDS, Kind, Look, SHEET_KINDS};
 use ed_render::DisplayList;
 use gpui::{
     AnyElement, App, Bounds, Context, FocusHandle, IntoElement, KeyDownEvent, Pixels, Window,
@@ -34,7 +34,7 @@ pub(crate) struct Gallery {
     /// The chart to change, or `None` to make one of `cells`.
     change: Option<usize>,
     cells: Rect,
-    /// 0 for the recommended ones, then the groups of [`KINDS`].
+    /// 0 for the recommended ones, then those of [`groups`].
     group: usize,
     tiles: Vec<Tile>,
     chosen: usize,
@@ -42,9 +42,13 @@ pub(crate) struct Gallery {
     problem: Option<String>,
 }
 
+fn groups() -> impl Iterator<Item = &'static (&'static str, &'static [(Kind, &'static str)])> {
+    KINDS.iter().chain(&SHEET_KINDS)
+}
+
 /// The groups of the gallery.
 pub fn chart_groups() -> impl Iterator<Item = &'static str> {
-    std::iter::once("Recommended").chain(KINDS.iter().map(|k| k.0))
+    std::iter::once("Recommended").chain(groups().map(|k| k.0))
 }
 
 /// Without what is too small to read.
@@ -68,6 +72,7 @@ fn bare(mut c: Chart) -> Chart {
         let data = s.categories.iter_mut().chain([&mut s.values]);
         for d in data.chain(&mut s.sizes) {
             d.cells.truncate(MOST_POINTS);
+            d.outer.iter_mut().for_each(|l| l.truncate(MOST_POINTS));
         }
     }
     c
@@ -111,10 +116,15 @@ impl SheetView {
         let Some(mut g) = self.gallery.take() else {
             return;
         };
-        let group = group.min(KINDS.len());
+        let group = group.min(groups().count());
         let old = g.change.and_then(|i| self.book.chart(self.sheet, i));
         let kinds: Result<Vec<Kind>, String> = match group.checked_sub(1) {
-            Some(i) => Ok(KINDS[i].1.iter().map(|k| k.0).collect()),
+            Some(i) => Ok(groups()
+                .skip(i)
+                .take(1)
+                .flat_map(|g| g.1)
+                .map(|k| k.0)
+                .collect()),
             None => {
                 let used = g
                     .change

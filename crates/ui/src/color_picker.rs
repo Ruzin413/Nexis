@@ -10,6 +10,7 @@ use gpui::{
 use crate::colors::{self, Paint};
 use crate::controls::{field, small_button};
 use crate::icons::icon;
+use crate::names::Named;
 use crate::prompt::{Pressed, Prompt};
 use crate::theme::{self, rgb};
 
@@ -278,6 +279,7 @@ impl ColorPicker {
         let now = self.from.now == paint;
         div()
             .id(("color", r * 16 + c))
+            .named(paint.name())
             .size(px(TILE))
             .flex()
             .items_center()
@@ -447,6 +449,7 @@ impl Render for ColorPicker {
             let on = self.at == Some((0, 0));
             div()
                 .id("clear")
+                .named(words.clone())
                 .flex()
                 .items_center()
                 .gap_2()
@@ -502,6 +505,7 @@ impl Render for ColorPicker {
             .child(
                 div()
                     .id("more-colors")
+                    .named("Any other color")
                     .flex()
                     .items_center()
                     .gap_1()

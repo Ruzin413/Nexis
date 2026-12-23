@@ -29,7 +29,7 @@ pub use layout::{Layout, RowBox, Rule, Run, Settings, Shaped, Step, Stroke, Word
 pub use letters::styled;
 pub use linear::{from_linear, to_linear};
 pub use omml::{Display, NAMESPACE, read, read_display, write, write_display};
-pub use place::{Place, length};
+pub use place::{Place, length, row_at};
 pub use ready::{EQUATIONS, Group, Ready, STRUCTURES};
 pub use symbols::{linear_symbol, name_of, symbols};
 pub use tree::*;

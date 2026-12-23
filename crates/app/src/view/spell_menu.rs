@@ -6,6 +6,7 @@ use std::rc::Rc;
 use ed_spell::Language;
 use ed_ui::WordCommand;
 use ed_ui::actions::{Copy, Cut, LayoutCommand, LayoutDialog, Paste, ReviewCommand, WordTable};
+use ed_ui::names::Named;
 use ed_ui::theme::{self, rgb};
 use gpui::{
     AnyElement, Context, FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent,
@@ -318,6 +319,7 @@ impl DocumentView {
                 ..
             } => div()
                 .id(("word-menu", i))
+                .named_as(gpui::Role::MenuItem, name.clone())
                 .flex()
                 .items_center()
                 .gap_4()

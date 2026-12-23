@@ -161,8 +161,22 @@ pub struct Image {
     pub form: Option<String>,
     pub tone: Tone,
     pub shadow: Option<Shadow>,
+    /// A file or a line for a signature. Such a picture is always in the
+    /// line, upright and whole.
+    pub stands: Option<Box<Stands>>,
     /// The markup this image was read from.
     pub origin: Option<Arc<str>>,
+}
+
+impl Image {
+    /// All it needs of [`Doc::media`].
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        let file = match self.stands.as_deref() {
+            Some(Stands::File(e)) => Some(e.file.as_str()),
+            _ => None,
+        };
+        std::iter::once(self.media.as_str()).chain(file)
+    }
 }
 
 /// How the colours of a picture are changed when it is shown.
@@ -188,6 +202,9 @@ pub enum ShapeFill {
 pub struct ShapeLine {
     pub color: Color,
     pub width: Emu,
+    /// 1 to 3: as thick as this line of the theme, whatever `width` says.
+    /// [`Theme::line_width`] knows.
+    pub themed: Option<u8>,
     pub dash: Dash,
     /// Arrowheads, for lines with ends.
     pub ends: LineEnds,
@@ -199,6 +216,7 @@ impl Default for ShapeLine {
         ShapeLine {
             color: Color::Rgb(0),
             width: 6350,
+            themed: None,
             dash: Dash::default(),
             ends: LineEnds::default(),
         }
@@ -239,6 +257,9 @@ pub struct Shape {
     /// The text is stretched and bent into this form.
     pub warp: Option<Warp>,
     pub shadow: Option<Shadow>,
+    /// 1 to 3: without a shadow of its own it has this one of the theme.
+    /// [`Theme::shape_shadow`] knows.
+    pub effect: Option<u8>,
     /// What it is called in the list of objects.
     pub name: String,
     /// Alternative text.
@@ -363,6 +384,7 @@ impl Default for Shape {
             text_place: Place::Start,
             warp: None,
             shadow: None,
+            effect: None,
             name: String::new(),
             description: String::new(),
             decorative: false,

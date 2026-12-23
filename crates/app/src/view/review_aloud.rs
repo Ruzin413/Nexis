@@ -3,7 +3,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::time::Duration;
 
 use ed_editor::rich::ProofText;
@@ -27,18 +27,111 @@ const RATES: [(i32, &str); 7] = [
     (9, "3x"),
 ];
 
-/// The program that speaks. It ends when this is dropped.
+/// What the voice is to do.
+enum Order {
+    Say {
+        id: u64,
+        rate: i32,
+        voice: String,
+        text: String,
+    },
+    Pause,
+    Go,
+}
+
+impl Order {
+    /// A line for the program that speaks.
+    fn line(&self) -> String {
+        match self {
+            Order::Say {
+                id,
+                rate,
+                voice,
+                text,
+            } => format!(
+                "{{\"do\":\"say\",\"id\":{id},\"rate\":{rate},\"voice\":{},\"text\":{}}}",
+                quoted(voice),
+                quoted(text)
+            ),
+            Order::Pause => "{\"do\":\"pause\"}".into(),
+            Order::Go => "{\"do\":\"go\"}".into(),
+        }
+    }
+}
+
+enum Voice {
+    /// The program that speaks. It ends when this is dropped.
+    Windows(Child, Option<ChildStdin>),
+    /// Makes no sound, but goes through the words in time.
+    Silent(Sender<Order>),
+}
+
 struct Speaker {
-    child: Child,
-    to: Option<ChildStdin>,
+    voice: Voice,
     from: Receiver<String>,
 }
 
-impl Drop for Speaker {
+impl Drop for Voice {
     fn drop(&mut self) {
-        self.to = None;
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Voice::Windows(child, to) = self {
+            *to = None;
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// Where the words of a text are, in UTF-16.
+fn words(text: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let (mut at, mut start) = (0, None);
+    for c in text.chars().chain([' ']) {
+        match (c.is_whitespace(), start) {
+            (true, Some(s)) => {
+                out.push((s, at - s));
+                start = None;
+            }
+            (false, None) => start = Some(at),
+            _ => {}
+        }
+        at += c.len_utf16();
+    }
+    out
+}
+
+/// Answers like the program that speaks, a word in each `pace` at the usual
+/// speed, until nobody gives orders any more.
+fn go_through(orders: &Receiver<Order>, said: &Sender<String>, pace: Duration) {
+    for line in ["voice en-US Silent One", "voice en-GB Silent Two", "ready"] {
+        let _ = said.send(line.into());
+    }
+    let mut now: Option<(u64, std::vec::IntoIter<(usize, usize)>)> = None;
+    let (mut paused, mut wait) = (false, pace);
+    loop {
+        match orders.recv_timeout(wait) {
+            Ok(Order::Say { id, rate, text, .. }) => {
+                now = Some((id, words(&text).into_iter()));
+                paused = false;
+                wait = pace * (12 - rate.clamp(-10, 10)) as u32 / 12;
+            }
+            Ok(Order::Pause) => paused = true,
+            Ok(Order::Go) => paused = false,
+            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) if paused => {}
+            Err(RecvTimeoutError::Timeout) => {
+                let Some((id, left)) = &mut now else { continue };
+                let line = match left.next() {
+                    Some((at, len)) => format!("at {id} {at} {len}"),
+                    None => format!("done {id}"),
+                };
+                if line.starts_with("done") {
+                    now = None;
+                }
+                if said.send(line).is_err() {
+                    return;
+                }
+            }
+        }
     }
 }
 
@@ -56,7 +149,25 @@ fn quoted(text: &str) -> String {
 }
 
 impl Speaker {
+    /// Tests, and windows nobody sees, never open a voice.
     fn start() -> std::io::Result<Self> {
+        if cfg!(test) || ed_play::silent() {
+            return Ok(Self::silent());
+        }
+        Self::of_windows()
+    }
+
+    fn silent() -> Self {
+        let (orders, taken) = channel();
+        let (said, from) = channel();
+        std::thread::spawn(move || go_through(&taken, &said, Duration::from_millis(300)));
+        Speaker {
+            voice: Voice::Silent(orders),
+            from,
+        }
+    }
+
+    fn of_windows() -> std::io::Result<Self> {
         let mut command = Command::new("powershell.exe");
         command
             .args(["-NoLogo", "-NoProfile", "-NonInteractive"])
@@ -84,13 +195,22 @@ impl Speaker {
             });
         }
         let to = child.stdin.take();
-        Ok(Speaker { child, to, from })
+        Ok(Speaker {
+            voice: Voice::Windows(child, to),
+            from,
+        })
     }
 
-    fn send(&mut self, line: &str) {
-        if let Some(to) = &mut self.to {
-            // When it is gone, reading from it says so.
-            let _ = writeln!(to, "{line}").and_then(|()| to.flush());
+    fn send(&mut self, order: Order) {
+        // When it is gone, reading from it says so.
+        match &mut self.voice {
+            Voice::Windows(_, Some(to)) => {
+                let _ = writeln!(to, "{}", order.line()).and_then(|()| to.flush());
+            }
+            Voice::Windows(_, None) => {}
+            Voice::Silent(to) => {
+                let _ = to.send(order);
+            }
         }
     }
 }
@@ -321,7 +441,7 @@ impl DocumentView {
                 a.at += 1;
                 continue;
             };
-            let Some(voice) = a.voice_for(&text.text).map(quoted) else {
+            let Some(voice) = a.voice_for(&text.text).map(str::to_string) else {
                 a.note = "Nepali text is left out: Windows has no voice for it. Add Hindi in the \
                           Windows settings, below Speech."
                     .into();
@@ -330,11 +450,12 @@ impl DocumentView {
             };
             a.id += 1;
             a.paused = false;
-            let (id, rate, words) = (a.id, RATES[a.rate].0, quoted(&text.text));
-            let line = format!(
-                "{{\"do\":\"say\",\"id\":{id},\"rate\":{rate},\"voice\":{voice},\"text\":{words}}}"
-            );
-            a.speaker.send(&line);
+            a.speaker.send(Order::Say {
+                id: a.id,
+                rate: RATES[a.rate].0,
+                voice,
+                text: text.text.clone(),
+            });
             a.text = Some((block, text));
             return cx.notify();
         }
@@ -343,8 +464,10 @@ impl DocumentView {
     fn pause_reading(&mut self, cx: &mut Context<Self>) {
         if let Some(a) = &mut self.aloud {
             a.paused = !a.paused;
-            let to = if a.paused { "pause" } else { "go" };
-            a.speaker.send(&format!("{{\"do\":\"{to}\"}}"));
+            a.speaker.send(match a.paused {
+                true => Order::Pause,
+                false => Order::Go,
+            });
             cx.notify();
         }
     }
@@ -494,6 +617,46 @@ mod tests {
     }
 
     #[test]
+    fn a_silent_voice_goes_through_the_words() {
+        assert_eq!(words(" a \u{1F600} पानी\n"), [(1, 1), (3, 2), (6, 4)]);
+        // What a test starts makes no sound.
+        let speaker = Speaker::start().unwrap();
+        assert!(matches!(speaker.voice, Voice::Silent(_)));
+
+        let (orders, taken) = channel();
+        let (said, from) = channel();
+        let pace = Duration::from_millis(5);
+        let voice = std::thread::spawn(move || go_through(&taken, &said, pace));
+        let hear = || heard(&from.recv_timeout(Duration::from_secs(20)).unwrap());
+        assert!(matches!(hear(), Some(Said::Voice { .. })));
+        assert!(matches!(hear(), Some(Said::Voice { .. })));
+        assert_eq!(hear(), Some(Said::Ready));
+        let say = |id, text: &str| Order::Say {
+            id,
+            rate: 0,
+            voice: String::new(),
+            text: text.into(),
+        };
+        orders.send(say(7, "पानी is")).unwrap();
+        let at = |id, at, len| Some(Said::At { id, at, len });
+        assert_eq!(hear(), at(7, 0, 4));
+        assert_eq!(hear(), at(7, 5, 2));
+        assert_eq!(hear(), Some(Said::Done(7)));
+        // Nothing is said in a pause.
+        orders.send(say(8, "one two")).unwrap();
+        orders.send(Order::Pause).unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        let before = from.try_iter().count();
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(from.try_iter().count(), 0);
+        orders.send(Order::Go).unwrap();
+        let rest = (before..3).map(|_| hear()).last();
+        assert!(before == 3 || rest == Some(Some(Said::Done(8))));
+        drop(orders);
+        voice.join().unwrap();
+    }
+
+    #[test]
     fn places_count_letters_as_windows_does() {
         let text = "a \u{1F600} पानी end";
         assert_eq!(&text[bytes(text, 5, 4)], "पानी");
@@ -504,6 +667,14 @@ mod tests {
 
     #[test]
     fn text_is_sent_in_ascii() {
+        let order = Order::Say {
+            id: 2,
+            rate: -3,
+            voice: "V".into(),
+            text: "न".into(),
+        };
+        let line = r#"{"do":"say","id":2,"rate":-3,"voice":"V","text":"\u0928"}"#;
+        assert_eq!(order.line(), line);
         assert_eq!(quoted("a\"\\न\n"), "\"a\\u0022\\u005c\\u0928\\u000a\"");
         assert!(is_nepali("पानी and") && !is_nepali("water पा"));
     }

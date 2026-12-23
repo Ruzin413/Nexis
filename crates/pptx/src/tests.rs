@@ -934,8 +934,8 @@ fn a_new_presentation_has_six_layouts_and_a_title_slide() {
         ]
     );
     let theme = &p.masters.values().next().unwrap().theme;
-    assert_eq!(theme.minor.latin, "Carlito");
-    assert_eq!(theme.major.latin, "Carlito");
+    assert_eq!(theme.minor.latin, "Calibri");
+    assert_eq!(theme.major.latin, "Calibri Light");
     assert_eq!(theme.colors[4], 0x4472C4);
     let s = p.slide_ids()[0];
     let slide = p.slide(s).unwrap();
@@ -947,12 +947,12 @@ fn a_new_presentation_has_six_layouts_and_a_title_slide() {
         .collect();
     assert_eq!(kinds, ["ctrTitle", "subTitle"]);
     let title = slide.shapes[0].id;
-    // The centred title: 60 points, Carlito, placed by the layout.
+    // The centred title: 60 points, Calibri Light, placed by the layout.
     let loc = TextLoc::shape(s, title);
     let c = p.char_format(loc.at(0, 0)).unwrap();
     assert_eq!(
         (c.size, c.font.as_str(), c.color),
-        (120, "Carlito", Some(0))
+        (120, "Calibri Light", Some(0))
     );
     assert_eq!(p.para_format(loc, 0).unwrap().align, Align::Center);
     assert_eq!(p.shape_transform(s, title).unwrap().y, 1_122_363);

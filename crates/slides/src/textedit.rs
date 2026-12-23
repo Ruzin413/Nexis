@@ -30,7 +30,7 @@ pub(crate) const BACKSPACE: u64 = 2;
 pub(crate) const DELETE: u64 = 3;
 const PASTE: u64 = 6;
 
-const SELECTION: DrawColor = DrawColor(0xB4D5FE99);
+pub(crate) const SELECTION: DrawColor = DrawColor(0x3C78D866);
 const CARET: DrawColor = DrawColor(0x000000FF);
 
 /// Text copied in Nexis with its formatting, one piece per paragraph.
@@ -131,6 +131,7 @@ impl<S: Shaper> SlideEditor<S> {
             slide: Some(at.loc.slide),
             shapes: vec![at.loc.shape],
             text: Some((at, at)),
+            cells: None,
         };
         self.reset_typing();
     }
@@ -174,7 +175,7 @@ impl<S: Shaper> SlideEditor<S> {
             self.edit_text_at(loc.at(0, 0));
             return;
         };
-        let (para, offset) = tb.hit(p);
+        let (para, offset) = tb.hit(tb.upright(p));
         let head = loc.at(para, offset);
         match self.deck.view.text {
             Some((anchor, _)) if extend && anchor.loc == loc => {
@@ -365,7 +366,7 @@ impl<S: Shaper> SlideEditor<S> {
                 let k = b.layout.line_index(at.offset, false);
                 let x = *self
                     .goal_x
-                    .get_or_insert_with(|| b.layout.line_x(&text, k, at.offset));
+                    .get_or_insert_with(|| b.layout.line_x(&text, k, at.offset) - b.shift(k));
                 let (para, line) = if m == Motion::Up {
                     if k > 0 {
                         (at.para, Some(k - 1))
@@ -385,7 +386,7 @@ impl<S: Shaper> SlideEditor<S> {
                     return at;
                 };
                 let line = line.unwrap_or(pb.layout.lines.len().saturating_sub(1));
-                let (off, _) = pb.layout.hit(&pb.text, line, x);
+                let (off, _) = pb.layout.hit(&pb.text, line, x + pb.shift(line));
                 loc.at(para, off)
             }
         }
@@ -808,7 +809,11 @@ impl<S: Shaper> SlideEditor<S> {
         )
     }
 
-    fn edit_keeping_view(&mut self, label: &str, ops: Vec<SlideOp>) -> Result<(), SlideError> {
+    pub(crate) fn edit_keeping_view(
+        &mut self,
+        label: &str,
+        ops: Vec<SlideOp>,
+    ) -> Result<(), SlideError> {
         self.edit(label, None, ops, |_, v| v.clone())
     }
 
@@ -828,16 +833,7 @@ impl<S: Shaper> SlideEditor<S> {
 
     /// Text bodies of the selected shapes.
     fn selected_bodies(&self) -> Vec<TextLoc> {
-        let Some(slide) = self.deck.view.slide else {
-            return Vec::new();
-        };
-        self.deck
-            .view
-            .shapes
-            .iter()
-            .map(|s| TextLoc::shape(slide, *s))
-            .filter(|loc| self.deck.pres.text(*loc).is_some())
-            .collect()
+        self.bodies()
     }
 
     /// Changes character formatting: of the selection, of the word at the
@@ -1199,7 +1195,7 @@ impl<S: Shaper> SlideEditor<S> {
         };
         let r = Rect::new(caret.x, caret.y, (end - caret.x).max(1.0), caret.h);
         let scene = self.scene(self.deck.pres.slide_index(loc.slide)?)?;
-        let turn = scene.shape(loc.shape)?.text_affine();
+        let turn = scene.shape(loc.shape)?.text_affine().then(&tb.affine());
         Some(turned_bounds(&turn, r))
     }
 
@@ -1209,7 +1205,8 @@ impl<S: Shaper> SlideEditor<S> {
         let scene = self.scene(self.deck.pres.slide_index(loc.slide)?)?;
         let sb = scene.shape(loc.shape)?;
         let q = sb.text_affine().invert()?.apply(p);
-        let (para, off) = sb.text_at(loc)?.hit(q);
+        let text = sb.text_at(loc)?;
+        let (para, off) = text.hit(text.upright(q));
         Some(self.to_utf16(loc.at(para, off)))
     }
 
@@ -1219,7 +1216,7 @@ impl<S: Shaper> SlideEditor<S> {
     /// at `scale` with its top left at `origin`.
     pub fn text_overlay(&mut self, scale: f32, origin: Point, caret: bool) -> Vec<Item> {
         let Some((anchor, head)) = self.deck.view.text else {
-            return Vec::new();
+            return self.cells_overlay(scale, origin);
         };
         let loc = anchor.loc;
         let Some(index) = self.deck.pres.slide_index(loc.slide) else {
@@ -1275,11 +1272,16 @@ impl<S: Shaper> SlideEditor<S> {
                 color: CARET,
             });
         }
-        let turned = sb.degrees.rem_euclid(360.0) != 0.0;
+        let items = match tb {
+            Some(tb) => tb.turned(items),
+            None => items,
+        };
+        let degrees = sb.text_degrees();
+        let turned = degrees.rem_euclid(360.0) != 0.0;
         let items = if turned {
             vec![Item::Rotated {
                 center: Point::new(sb.frame.x + sb.frame.w / 2.0, sb.frame.y + sb.frame.h / 2.0),
-                degrees: sb.degrees,
+                degrees,
                 flip_h: false,
                 flip_v: false,
                 items,

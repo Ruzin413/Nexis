@@ -22,6 +22,11 @@ pub(crate) struct Ties {
     pub after: f32,
     /// Height of what follows and has to be on the page of its last line.
     pub need: f32,
+    /// Room for the lines around the paragraph, above and below its text.
+    pub rise: f32,
+    pub fall: f32,
+    /// In one box with the paragraph before and with the one after it.
+    pub joins: [bool; 2],
 }
 
 /// A line that was placed: its number, its top, and the pages before it.
@@ -62,20 +67,25 @@ impl ParaLayout {
             let line = &self.lines[k];
             let h = f64::from(line.height);
             // The last line takes what has to stay with it along.
-            let more = match k + 1 == n && self.need > 0.0 {
-                true => f64::from(self.after + self.need),
+            let more = f64::from(match k + 1 == n {
+                true if self.need > 0.0 => self.fall + self.after + self.need,
+                true => self.fall,
                 false => 0.0,
-            };
+            });
+            // The line around the paragraph is above its first line.
+            let rise = f64::from(if k == 0 { self.rise } else { 0.0 });
             let mut on = *pages;
-            let at = self.fit_line(&mut on, cur, h + more, line.start..line.end);
+            let text = line.start..line.end;
+            let at = self.fit_line(&mut on, cur - rise, h + rise + more, text) + rise;
             // Notes fill the room that was counted for them line by line.
             if at > cur + 1e-6 && k > first.0 && pages.note.is_none() {
                 let from = self.break_before(k, first.0, pages);
                 let (j, top, state) = if from == first.0 { first } else { before };
+                let rise = f64::from(if j == 0 { self.rise } else { 0.0 });
                 let page = state.page_of(top);
-                if from < k && from == j && top > state.text_top(page) + 1e-6 {
+                if from < k && from == j && top - rise > state.text_top(page) + 1e-6 {
                     *pages = state;
-                    cur = pages.text_top(page + 1);
+                    cur = pages.text_top(page + 1) + rise;
                     k = j;
                     if j == first.0 {
                         first = (j, cur, *pages);
@@ -130,9 +140,21 @@ impl ParaLayout {
     }
 
     pub(crate) fn set_ties(&mut self, ties: Ties) {
-        if (self.above, self.after, self.need) != (ties.above, ties.after, ties.need) {
+        if self.ties() != ties {
             (self.above, self.after, self.need) = (ties.above, ties.after, ties.need);
+            (self.rise, self.fall, self.joins) = (ties.rise, ties.fall, ties.joins);
             self.flowed_at = None;
+        }
+    }
+
+    fn ties(&self) -> Ties {
+        Ties {
+            above: self.above,
+            after: self.after,
+            need: self.need,
+            rise: self.rise,
+            fall: self.fall,
+            joins: self.joins,
         }
     }
 
@@ -191,6 +213,7 @@ impl<S: Shaper> Core<S> {
         let g = &l.geometry;
         let touches =
             |other: Option<BlockId>| g.contextual && other.is_some_and(|o| self.alike(id, o));
+        let (joins, (rise, fall)) = self.frame_between(g, [before, next]);
         Ties {
             above: match touches(before) {
                 true => f32::INFINITY,
@@ -199,6 +222,9 @@ impl<S: Shaper> Core<S> {
             },
             after: if touches(next) { 0.0 } else { g.after },
             need: 0.0,
+            rise,
+            fall,
+            joins,
         }
     }
 
@@ -212,9 +238,9 @@ impl<S: Shaper> Core<S> {
         let Some(g) = self.layouts.get(&id).map(|l| &l.geometry) else {
             return Ties::default();
         };
-        let (contextual, keep_next) = (g.contextual, g.keep_next);
+        let (tied, keep_next) = (g.contextual || g.is_framed(), g.keep_next);
         let above = i.checked_sub(1).map_or(0.0, |i| self.items[i].after);
-        let (before, next) = match contextual {
+        let (before, next) = match tied {
             true => (
                 i.checked_sub(1).and_then(|i| self.item_id(i)),
                 self.item_id(i + 1),
@@ -255,11 +281,12 @@ impl<S: Shaper> Core<S> {
                     if l.geometry.new_page {
                         return 0.0;
                     }
-                    let (old, old_after) = (l.above, l.after);
-                    (l.above, l.after) = (ties.above, ties.after);
+                    let (old, placed) = (l.ties(), l.flowed_at);
+                    l.set_ties(ties);
                     let (head, all) = (l.head_height(), l.plain_height());
                     let goes_on = l.geometry.keep_next && !l.unseen;
-                    (l.above, l.after) = (old, old_after);
+                    l.set_ties(old);
+                    l.flowed_at = placed;
                     above = ties.after;
                     if new && self.has_page_field(id) {
                         // Which page it is on is not known yet.

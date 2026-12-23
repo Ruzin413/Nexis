@@ -40,6 +40,7 @@ impl Snapshot {
 pub fn read_docx(bytes: &[u8]) -> Result<(Doc, WordFile), String> {
     let (doc, file) = ed_docx::open(bytes)
         .map_err(|e| format!("This is not a Word document that Nexis can read ({e})."))?;
+    crate::fonts::of_document(&file);
     Ok((
         doc,
         WordFile {

@@ -36,6 +36,9 @@ all versions are in git's store; nothing is ever committed.
                                                      tests, doc tests, clippy and the test that presses
                                                      every button; goes before all other questions
   python tools/check.py watch                        waits for changes, then "all"
+  python tools/check.py wait                         waits for the next answer to any question of yours.
+                                                     After 50 s only one process of each agent waits, for
+                                                     all its questions; the others end with 4
   python tools/check.py status                       the last result of every crate
   python tools/check.py clean [--remove]             lists versions of our crates that no build used
                                                      for an hour; --remove deletes them. The queue does
@@ -52,6 +55,7 @@ queue is not running.
 import ctypes
 import hashlib
 import json
+import msvcrt
 import os
 import re
 import shutil
@@ -68,6 +72,8 @@ ROOT = Path(os.environ.get("NEXIS_CHECK_ROOT") or Path(__file__).resolve().paren
 TREE = Path(os.environ.get("NEXIS_CHECK_TREE") or Path(os.environ["LOCALAPPDATA"]) / "nexis-build" / "tree")
 HOME = ROOT / "target" / "checks"
 QUEUE, TAKEN, DONE, OUT, APP = (HOME / name for name in ("queue", "taken", "done", "out", "app"))
+NOTED = HOME / "noted"  # Questions whose answer nobody has read yet.
+NOTED.mkdir(parents=True, exist_ok=True)
 BEAT, STATUS, LOG = HOME / "beat", HOME / "status.json", HOME / "log.txt"
 BUSY, FULL = HOME / "busy", HOME / "full.json"
 BASE, GREEN, HELD = HOME / "newest.json", HOME / "green.json", HOME / "held.json"
@@ -81,7 +87,10 @@ GOOD, BAD, SETS = HOME / "good.json", HOME / "bad.json", HOME / "sets.json"
 # Its libraries' features cover those of every other crate.
 WIDEST = "ed-app"
 JOBS = "4"
-STARTS = HOME / "starts.json"
+STARTS, BEST = HOME / "starts.json", HOME / "start-best.exe"
+SPARE = 2e9  # Free memory for a compile nobody asked for.
+NO_FULL = HOME / "no-full-test"  # With this file the queue starts no full test by itself: GitHub does it.
+PLENTY = 3e9  # Free memory for two compilers at once, or tests beside one.
 TESTS_AT_ONCE = 4
 TEST_LIMIT, MEASURE_LIMIT = 180, 900
 # Presses every button of the app. Takes long and wants the PC for itself, so only by name or in a "stop".
@@ -155,9 +164,64 @@ def wait_for(ident):
 
 
 def answer_of(ident):
-    answer = wait_for(ident)
-    print(answer["text"].rstrip() + "\n")
-    return answer["code"]
+    """The answer when it comes within a minute. After that one process waits for all questions of an agent: each
+    waiting process holds memory a compiler needs."""
+    me = os.environ.get("T3CODE_THREAD_ID", "")
+    path, until = DONE / f"{ident}.json", time.time() + 50
+    while me and not path.exists() and time.time() < until:
+        time.sleep(0.5)
+    if path.exists() or not me:
+        answer = wait_for(ident)
+        print(answer["text"].rstrip() + "\n")
+        return answer["code"]
+    write(NOTED / f"{ident}.json", json.dumps(dict(who=me, words=" ".join(sys.argv[1:]))))
+    return wait_for_mine(me, ident)
+
+
+def noted(me):
+    """Questions of this agent whose answer it has not read: id -> its words."""
+    known = {f.stem: load(f, {}) for f in sorted(NOTED.glob("*.json"))}
+    return {i: q["words"] for i, q in known.items() if q.get("who") == me}
+
+
+def wait_for_mine(me, ident=""):
+    """Waits until any question of this agent is answered and prints what is there."""
+    lock = NOTED / (hashlib.sha1(me.encode()).hexdigest()[:12] + ".lock")
+    holder = lock.open("a+b")
+    try:
+        holder.seek(0)
+        msvcrt.locking(holder.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError:
+        print(
+            "Noted. Do not ask again and do not wait here: another process of yours waits already "
+            "(check.py, in the background) and prints this answer too as soon as it is there."
+        )
+        return 4
+    seen = time.time()
+    while mine := noted(me):
+        ready = [i for i in mine if (DONE / f"{i}.json").exists()]
+        if ready:
+            code = 0
+            for i in ready:
+                answer = wait_for(i)
+                (NOTED / f"{i}.json").unlink(missing_ok=True)
+                print(f"== {mine.pop(i)}\n{answer['text'].rstrip()}\n")
+                code = max(code, answer["code"])
+            if mine:
+                print("Still waiting: " + "; ".join(mine.values()))
+                print("Run `python tools/check.py wait` in the background: it ends with the next answer.")
+            return 4 if ident in mine else code
+        if alive() or at_work():
+            seen = time.time()
+        elif time.time() - seen > 120:
+            for i in mine:
+                (QUEUE / f"{i}.json").unlink(missing_ok=True)
+                (NOTED / f"{i}.json").unlink(missing_ok=True)
+            print("The build queue is not running and did not come back in two minutes. Ask again later.")
+            return 3
+        time.sleep(1)
+    print("No question of yours waits.")
+    return 0
 
 
 def client(argv):
@@ -194,7 +258,11 @@ def client(argv):
         return watch()
     if kind == "stop":
         return integration_stop()
+    if kind == "wait":
+        return wait_for_mine(os.environ.get("T3CODE_THREAD_ID", ""))
     if kind == "starts":
+        return unseen("starts-here", *rest[:2])
+    if kind == "starts-here":
         return starts(*rest[:2])
     if kind == "app":
         waiting = [ask("app", names, mine=mine)]
@@ -215,14 +283,40 @@ def client(argv):
         print(answer["text"].rstrip(), flush=True)
         time_starts(answer["text"])
         return answer["code"]
+    if kind == "present":
+        answer = wait_for(waiting[0])
+        print(answer["text"].rstrip() + "\n")
+        return answer["code"]
     return max(answer_of(ident) for ident in waiting)
 
 
 def time_starts(text, tree=""):
     """Of the program an answer names. Remembered only with a tree."""
     if copy := re.search(r"start this copy: (.+)", text):
-        me = [sys.executable, __file__, "starts", copy[1].strip(), *([tree] if tree else [])]
-        subprocess.run([sys.executable, str(Path(__file__).with_name("screen.py")), "--max", "100", *me])
+        unseen("starts-here", copy[1].strip(), *([tree] if tree else []))
+
+
+def unseen(*words):
+    """Runs this file with these words on the desktop of tools/window.py, so that no window comes up before the user."""
+    import window
+
+    out = HOME / f"unseen-{os.getpid()}.txt"
+    line = subprocess.list2cmdline([sys.executable, "-B", __file__, *words])
+    line = ctypes.create_unicode_buffer(f'cmd.exe /s /c "{line} > "{out}" 2>&1"')
+    handle, startup = window.desktop(), window.Startup(cb=ctypes.sizeof(window.Startup), desktop=window.DESKTOP)
+    process, no_window = window.Process(), 0x08000000
+    if not window.kernel32.CreateProcessW(
+        None, line, None, None, False, no_window, None, str(ROOT), ctypes.byref(startup), ctypes.byref(process)
+    ):
+        print(f"start: not measured, error {ctypes.get_last_error()}")
+        return 1
+    done = window.kernel32.WaitForSingleObject(window.w.HANDLE(process.process), 120_000) == 0
+    if not done:
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True)
+    print(out.read_text(encoding="utf-8", errors="replace").rstrip() + ("" if done else "\nstopped after 120 s"))
+    out.unlink(missing_ok=True)
+    del handle
+    return 0 if done else 1
 
 
 def own_index(name):
@@ -337,10 +431,7 @@ def integration_stop():
         write(HOME / f"stop-{name}.txt", answer["text"])
         code |= answer["code"]
         lines = answer["text"].splitlines()
-        shown = [l for l in lines if re.search(r"^  FAILED|start this copy|^doc tests|stopped after|ended with code|pressed in", l)]
-        if counts := answer["data"].get("counts"):
-            passed, failed, ignored = (sum(c[i] for c in counts.values()) for i in range(3))
-            shown.insert(0, f"{passed} passed, {failed} failed, {ignored} ignored")
+        shown = [l for l in lines if re.search(r"^  FAILED|start this copy|^doc tests|STOPPED after|ended with code|^IN ALL|buttons: ", l)]
         if name == "clippy":
             shown = [f"{sum(l.startswith(w) for l in lines)} {w}s" for w in ("error", "warning")]
         print("\n".join([lines[0], *(f"  {l.strip()}" for l in shown[:60])]), flush=True)
@@ -352,41 +443,49 @@ def integration_stop():
 
 
 def starts(program, tree=""):
-    """How long the app takes to start, beside the last stop and the best one."""
-    runs = []
+    """How long the app takes to start, beside the best build so far at the same time: the PC is not always as busy."""
+    both = [program, *([str(BEST)] if BEST.exists() else [])]
+    runs = {p: [] for p in both}
     with tempfile.TemporaryDirectory(prefix="nexis-starts-", ignore_cleanup_errors=True) as folder:
-        for _ in range(3):
-            words = [program, str(HOME / "start.docx"), f"--data-dir={folder}", "--startup-times"]
-            p = subprocess.Popen(words, stderr=subprocess.PIPE, encoding="utf-8", errors="replace")
-            late = threading.Timer(30, kill, (p,))
-            late.start()
-            steps, before = {}, 0.0
-            for line in p.stderr:
-                if step := re.match(r"\s*([\d.]+) ms  (.+)", line):
-                    steps[step[2].strip()], before = float(step[1]) - before, float(step[1])
-                    if "first frame" in line:
-                        runs.append(steps | dict(all=before))
-                        break
-            late.cancel()
-            kill(p)
-            p.wait()
-    if len(runs) < 3:
-        print(f"start: only {len(runs)} of 3 starts showed a window")
+        for which in both * 3:
+            if steps := one_start(which, f"{folder}/{both.index(which)}"):
+                runs[which].append(steps)
+    if any(len(r) < 3 for r in runs.values()):
+        print(f"start: only {[len(r) for r in runs.values()]} of 3 starts showed a window")
         return 1
-    now = {n: sorted(r.get(n, 0.0) for r in runs)[1] for n in runs[0]}
+    now, best = ([{n: sorted(r.get(n, 0.0) for r in runs[p])[1] for n in runs[p][0]} for p in both] * 2)[:2]
     known = load(STARTS, [])
-    line = f"start: first frame after {now['all']:.0f} ms (middle of 3)"
+    line = f"start: first frame after {now['all']:.0f} ms (middle of 3), the best build so far beside it {best['all']:.0f} ms"
     if known:
-        best = min(known, key=lambda k: k["steps"]["all"])
-        line += f", last stop {known[-1]['steps']['all']:.0f} ms, best {best['steps']['all']:.0f} ms ({best['when']})"
-        if now["all"] > 1.25 * best["steps"]["all"]:
-            slower = {n: (best["steps"].get(n, 0.0), t) for n, t in now.items() if n != "all"}
-            slower = sorted(slower.items(), key=lambda s: s[1][0] - s[1][1])
-            line += "\nSLOWER START: " + ", ".join(f"{n} {a:.0f} -> {b:.0f} ms" for n, (a, b) in slower if b - a > 20)
+        line += f"; last stop {known[-1]['steps']['all']:.0f} ms"
+    if now["all"] > 1.25 * best["all"]:
+        slower = {n: (best.get(n, 0.0), t) for n, t in now.items() if n != "all"}
+        slower = sorted(slower.items(), key=lambda s: s[1][0] - s[1][1])
+        line += "\nSLOWER START: " + ", ".join(f"{n} {a:.0f} -> {b:.0f} ms" for n, (a, b) in slower if b - a > 20)
     print(line)
     if tree:
-        write(STARTS, json.dumps([*known, dict(when=time.strftime("%d. %H:%M"), tree=tree, steps=now)]))
+        write(STARTS, json.dumps([*known, dict(when=time.strftime("%d. %H:%M"), tree=tree, steps=now, best=best)]))
     return 0
+
+
+def one_start(program, folder):
+    """The time of each step up to the first drawn window."""
+    words = [program, str(HOME / "start.docx"), f"--data-dir={folder}", "--startup-times"]
+    env = os.environ | {"NEXIS_CLIPBOARD": "own"}
+    p = subprocess.Popen(words, stderr=subprocess.PIPE, encoding="utf-8", errors="replace", env=env)
+    late = threading.Timer(15, kill, (p,))
+    late.start()
+    steps, before = {}, 0.0
+    for line in p.stderr:
+        if step := re.match(r"\s*([\d.]+) ms  (.+)", line):
+            steps[step[2].strip()], before = float(step[1]) - before, float(step[1])
+            if "first frame" in line:
+                steps["all"] = before
+                break
+    late.cancel()
+    kill(p)
+    p.wait()
+    return steps if "all" in steps else None
 
 
 def watch():
@@ -468,7 +567,7 @@ class Crates:
 
 def asker_gone(asked):
     """Whether the process that asked has ended, or its id belongs to a younger one."""
-    if asked.get("auto"):
+    if asked.get("auto") or (NOTED / f"{asked['id']}.json").exists():
         return False
     at, pid = asked["id"].split("-")
     k = ctypes.windll.kernel32
@@ -501,10 +600,10 @@ def free_memory():
 
 
 def jobs():
-    """Fewer at once when memory is short: a rustc of ours takes up to 700 MB."""
+    """One at a time when memory is short: a rustc of ours takes up to 2 GB, and what does not fit goes to a slow disk."""
     room = free_memory()
     most = int(load(HOME / "cargo_env.json", {}).get("NEXIS_JOBS", JOBS))
-    return str(most if room > 1.6e9 else min(most, 2) if room > 1e9 else 1)
+    return str(most if room > 1.5 * PLENTY else min(most, 2) if room > PLENTY else 1)
 
 
 class Build:
@@ -521,6 +620,8 @@ class Build:
         self.success, self.stderr = False, ""
 
     def run(self, *cmd, after=()):
+        if free_memory() < PLENTY:
+            tests_done()
         full, began = [cargo_path(), *cmd, "-j", jobs(), "--offline", "--message-format", "json", *after], time.time()
         p = subprocess.Popen(
             full,
@@ -746,6 +847,10 @@ class Question:
             }
         if self.asked["kind"] == "clippy" and not texts:
             texts = ["clean"]
+        if len(known := [c for c in self.counts.values() if c]) > 1:
+            passed, failed, ignored = (sum(c[i] for c in known) for i in range(3))
+            stopped = sum(": STOPPED after" in t.partition("\n")[0] for t in self.parts.values() if t)
+            extra = [*extra, f"IN ALL: {passed} passed, {failed} failed, {stopped} stopped (result unknown), {ignored} ignored"]
         self.answer("\n".join([*texts, *extra]), self.failed)
         if self.asked["kind"] == "test" and not self.asked["only"] and not self.asked["args"]:
             remember(self)
@@ -836,7 +941,7 @@ def run_now(crates, unit, exe, args, env, limit):
     except subprocess.TimeoutExpired:
         kill(p)
         out, _ = p.communicate()
-        ended = f"stopped after {limit} s"
+        ended = f"STOPPED after {limit} s, result unknown"
     path = OUT / f"{crate}-{name}.txt"
     try:
         path.write_text(out, encoding="utf-8")
@@ -847,7 +952,8 @@ def run_now(crates, unit, exe, args, env, limit):
     if not found:
         ended = ended or f"ended with code {p.returncode & 0xFFFFFFFF:#x} before its tests were done"
         running = clip("\n".join(out.splitlines()[-30:]), 4000)
-        return f"{title}: {ended} after {time.time() - began:.0f} s\n{running}", True, (0, 1, 0, [f"{name} ({ended})"])
+        failed = int("STOPPED" not in ended)
+        return f"{title}: {ended}\n{running}", True, (0, failed, 0, [f"{name} ({ended})"])
     passed, failed, ignored = (int(found[i]) for i in (1, 2, 3))
     text = f"{title}: {passed} passed, {failed} failed, {ignored} ignored ({found[4]} s)"
     failing = []
@@ -881,71 +987,79 @@ def select(units):
 # First match wins. The parts bear the names of their owners below.
 PARTS = {
     "app": [
+        ("pdf", r"src/(view|deck|sheet)/(equation|ink)"),
+        ("fonts", r"src/(fonts|pdf_view/fonts)"),
         ("refs", r"src/view/(comments|review|refs|spell|compare|protect)"),
         ("docx", r"src/view/(objects|design|picture)"),
         ("word", r"src/view(\.rs|/)"),
         ("view", r"src/(pdf_view/|pdf_export|print|canvas|paint\.rs|raster\.rs|sheet/(pages|page_layout))"),
         ("formula", r"src/sheet/(formulas|data|tables|pivots)"),
         ("sheet", r"src/sheet(\.rs|/)"),
-        ("deck", r"src/deck/(insert|review|master|media|outline|form|diagram|fancy|spelling|actions)"),
+        ("deck", r"src/deck/(insert|review|master|media|outline|form|diagram|fancy|spelling|actions|home|object|select|reuse|compare|thesaurus)"),
         ("slides", r"src/(deck|show)(\.rs|/)"),
         ("ai", ""),
     ],
     "ui": [
+        ("pdf", r"src/((shell|actions)/(word|slides|sheet)_(equation|ink)|equations|ink)"),
+        ("fonts", r"src/fonts"),
         ("refs", r"src/(shell|actions)/word_(review|refs)"),
         ("docx", r"src/(shell|actions)/word_(insert|design|object)"),
         ("word", r"src/(shell|actions)/word"),
         ("view", r"src/(shell|actions)/(pdf|print|sheet_layout|sheet_page)"),
         ("formula", r"src/(shell|actions)/sheet_(formula|data)"),
         ("sheet", r"src/(shell|actions)/sheet"),
-        ("deck", r"src/(shell|actions)/slides_(insert|review|view|sections)"),
+        ("deck", r"src/(shell|actions)/(home_slides|slides_(insert|review|view|sections|home|object|shape|picture|table|diagram))"),
         ("slides", r"src/(shell|actions)/slides"),
         ("ai", r"src/(ai_settings|chat|markdown)"),
         ("shared", ""),
     ],
     "model": [
+        ("pdf", r"src/(doc|slides?)(_ops)?/(tests/)?(equation|ink)"),
         ("formula", r"src/sheet(_ops)?/(tests/)?(tables|pivots|outline|scenarios)"),
         ("view", r"src/sheet(_ops)?/(tests/)?(page_setup|pages)"),
         ("sheet", r"src/sheet(_ops)?(\.rs|/)"),
         ("refs", r"src/doc(_ops)?/(tests/)?(refs|review|track|notes|compare|protect|sources)"),
         ("docx", r"src/doc(_ops)?(\.rs|/)"),
-        ("deck", r"src/slide(s|_ops)/(tests/)?(comments|sections|masters|media|headers|form|diagram|fancy|spelling|actions)"),
+        ("deck", r"src/slide(s|_ops)/(tests/)?(comments|sections|masters|media|headers|form|diagram|fancy|spelling|actions|home|select|body|case|reuse|shape_styles|table_look|thesaurus|album)"),
         ("slides", r"src/slide(s|_ops)(\.rs|/)"),
         ("shared", ""),
     ],
     "editor": [
+        ("pdf", r"src/rich/(equation|ink)"),
         ("refs", r"src/rich/(review|markup|note|contents|refs|spell|compare|captions|index)"),
         ("docx", r"src/rich/(objects|pictures|shapes)"),
         ("word", ""),
     ],
-    "docx": [("refs", r"src/((read|write|tests)/)?(compare|protect|sources|index)"), ("docx", "")],
+    "docx": [("pdf", r"src/((read|write|tests)/)?(equation|ink)"), ("refs", r"src/((read|write|tests)/)?(compare|protect|sources|index)"), ("docx", "")],
     "grid": [
+        ("pdf", r"src/((read|write|tests)/)?(equation|ink)"),
         ("view", r"(src|tests/it)/(pages|page_layout)"),
         ("formula", r"(src|tests/it)/(pivot|table|trace|watch|outline)"),
         ("sheet", ""),
     ],
     "xlsx": [
+        ("pdf", r"src/((read|write|tests)/)?(equation|ink)"),
         ("formula", r"src/(tests/)?(tables|pivots|outline|scenarios)"),
         ("view", r"src/(tests/)?page_setup"),
         ("sheet", ""),
     ],
-    "pptx": [("deck", r"src/(comments|sections|masters|media|headers|outline|compare|form|diagram|fancy|spelling|actions)"), ("slides", "")],
-    "slides": [("deck", r"src/(comments|sections|masters|media|headers|outline|compare|form|diagram|fancy|spelling|actions)"), ("slides", "")],
+    "pptx": [("pdf", r"src/((read|write|tests)/)?(equation|ink)"), ("deck", r"src/(comments|sections|masters|media|headers|outline|compare|form|diagram|fancy|spelling|actions)"), ("slides", "")],
+    "slides": [("pdf", r"src/((read|write|tests)/)?(equation|ink)"), ("deck", r"src/(comments|sections|masters|media|headers|outline|compare|form|diagram|fancy|spelling|actions|home|select|body|case|reuse|shape_styles|table_look|thesaurus|album)"), ("slides", "")],
 }
 TAG = hashlib.sha1(json.dumps(PARTS).encode()).hexdigest()[:8]
 # The end of the id of each owner's thread, and what is theirs besides the parts of their name.
 OWNERS = dict(
     sheet=("3a75190e-946a-4735-a0ef-95eed9821910", ""),
     formula=("c6de58ca-f6c7-4196-8068-c77e907f969d", "ed-formula"),
-    slides=("9aa31f49-8c99-4f59-bae6-7a4a249f73f5", "ed-chart"),
-    word=("8558cd53-9f15-40ba-b8b4-830bb0456525", "ed-text"),
+    slides=("9aa31f49-8c99-4f59-bae6-7a4a249f73f5", "ed-chart ed-play"),
+    word=("8558cd53-9f15-40ba-b8b4-830bb0456525", ""),
     docx=("d3e5fafb-32b0-462f-92f8-03d6c8a22607", ""),
     refs=("4d1c7d70-36c1-4549-aeb5-f3ceccb73d49", "ed-ai-tools"),
     pdf=("00693631-8bc3-40da-9567-aa3a94f78529", "ed-pdf ed-pdf-read ed-pdf-word ed-shapes ed-math"),
     view=("2cc84b43-910a-44da-ae4e-5df4972849fc", "ed-render ed-print"),
     deck=("79cf39d3-b9c7-4ef5-a53a-ed11543704ea", ""),
-    spell=("dffed1c3-aec5-4169-9296-90ddd4a9e22f", "ed-spell"),
-    ai=("14eb618f-b190-4beb-b6db-084e91109947", "ed-ai-client ed-store ed-ui:shared"),
+    fonts=("dffed1c3-aec5-4169-9296-90ddd4a9e22f", "ed-text ed-spell"),
+    ai=("14eb618f-b190-4beb-b6db-084e91109947", "ed-ai-client ed-store ed-html ed-ui:shared"),
 )
 
 
@@ -1505,9 +1619,16 @@ def tests_done():
 
 
 def run_tests(active, crates, left):
-    shared, later = {}, []
+    shared, later, held = {}, [], []
 
     def start(unit, exe):
+        # Not beside a build that needs the memory.
+        if free_memory() < PLENTY:
+            held.append((unit, exe))
+        else:
+            begin(unit, exe)
+
+    def begin(unit, exe):
         for q in active:
             if unit not in q.todo:
                 continue
@@ -1534,6 +1655,8 @@ def run_tests(active, crates, left):
             q.result(unit, f"{unit[0]} {unit[2]}: could not be run: {e}", True)
 
     build = Build(crates, start).run("test", "--no-run", "--no-fail-fast", *select(left))
+    for unit, exe in held:
+        begin(unit, exe)
     if later:
         tests_done()
     for q, unit, exe in later:
@@ -1656,7 +1779,7 @@ def tested(text):
             part = part_of_test(unit, m[1])
             whose = next((n for n in OWNERS if part in owned(n)), part)
             now[f"{unit[0]} {unit[2]} {m[1]}"] = whose
-        elif m := re.match(r"(ed-[\w-]+)[^:]*: (stopped after|ended with code)", line):
+        elif m := re.match(r"(ed-[\w-]+)[^:]*: (STOPPED after|ended with code)", line):
             now[line[:160]] = next((n for n in OWNERS if m[1] in owned(n)), m[1])
     before = load(FAILING, None)
     tree = load(CHECKED, {}).get("tree")
@@ -1715,7 +1838,7 @@ def do_doc(batch):
         if not libs:
             q.answer("no doc tests", False)
             continue
-        cmd = [cargo_path(), "test", "--doc", "--no-fail-fast", "--offline", "-j", JOBS]
+        cmd = [cargo_path(), "test", "--doc", "--no-fail-fast", "--offline", "-j", jobs()]
         cmd += [w for n in [WIDEST, *libs] for w in ("-p", n)]
         got = subprocess.run(
             cmd, cwd=TREE, env=cargo_env(), capture_output=True, encoding="utf-8", errors="replace",
@@ -1920,7 +2043,8 @@ def serve():
         waiting.sort(key=lambda w: (not w[1].get("stop"), waits(w) < 300, waits(w) < 300 and not named(w[1])))
         # Every two minutes the present files are compiled as they are, if any has changed.
         stopping = waiting and waiting[0][1].get("stop")
-        if not hold and not stopping and now - looked > LOOK_EVERY:
+        # Not by itself while there is little memory: the user works at this PC.
+        if not hold and not stopping and now - looked > LOOK_EVERY and free_memory() > SPARE:
             try:
                 if (tree := snapshot()) != tried:
                     SIGN[0] = now
@@ -1937,7 +2061,7 @@ def serve():
             continue
         # All tests of the base, when it is new and nobody waits, or it is long ago.
         base, ago = load(BASE, {}).get("tree"), now - checked
-        if not hold and not stopping and base and base != load(CHECKED, {}).get("tree") and ago > (TEST_EVERY if waiting else TEST_IDLE):
+        if not hold and not stopping and not NO_FULL.exists() and base and base != load(CHECKED, {}).get("tree") and ago > (TEST_EVERY if waiting else TEST_IDLE):
             checked = now
             write(CHECKED, json.dumps(dict(tree=base)))
             ask("test", ["all"], tree=base, auto=True)

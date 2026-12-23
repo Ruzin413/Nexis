@@ -105,7 +105,28 @@ pub(crate) fn talk_card(c: &Comment) -> Option<(String, String)> {
     Some((title, body))
 }
 
+/// One remark of a comment: who wrote it and when, and the words.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TalkLine {
+    pub by: String,
+    pub text: String,
+}
+
 impl Book {
+    /// The comments of a sheet, row by row: the cell, whether it is settled,
+    /// and what was said.
+    pub fn talks(&self, sheet: usize) -> impl Iterator<Item = (CellRef, bool, Vec<TalkLine>)> {
+        let all = self.sheet(sheet).into_iter().flat_map(|s| &s.comments);
+        all.filter_map(|(at, c)| {
+            let resolved = c.thread.as_ref()?.resolved;
+            let lines = remarks(c).map(|(who, created, text)| TalkLine {
+                by: name_line(who, created),
+                text: text.to_owned(),
+            });
+            Some((*at, resolved, lines.collect()))
+        })
+    }
+
     /// The comment with replies on a cell; a note is none.
     pub fn talk_at(&self, sheet: usize, at: CellRef) -> Option<&Comment> {
         self.note_at(sheet, at).filter(|c| c.thread.is_some())
@@ -431,6 +452,28 @@ impl SheetView {
     /// The active cell has a comment that can be answered.
     pub fn has_talk(&self) -> bool {
         self.book.talk_at(self.sheet, self.note_cell()).is_some()
+    }
+
+    /// Goes to the cell of a comment and shows it.
+    pub fn go_to_comment(&mut self, sheet: usize, at: CellRef, cx: &mut Context<Self>) {
+        self.set_sheet(sheet, cx);
+        if self.sheet == sheet {
+            self.select(Rect::cell(at), cx);
+            self.hovered = Some(at);
+            cx.notify();
+        }
+    }
+
+    /// Settles a comment, or opens it again.
+    pub fn resolve_comment(
+        &mut self,
+        sheet: usize,
+        at: CellRef,
+        resolved: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.go_to_comment(sheet, at, cx);
+        self.formatting(cx, |book, _, _| book.resolve_talk(sheet, at, resolved));
     }
 
     /// Opens the comment of the active cell to answer it, or a new one.

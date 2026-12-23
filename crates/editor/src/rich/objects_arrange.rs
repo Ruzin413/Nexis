@@ -199,7 +199,10 @@ impl<S: Shaper> DocEditor<S> {
     /// turned or mirrored: its file has no place for that.
     pub fn turn_object(&mut self, degrees: i32) -> bool {
         const FULL: i32 = 360 * 60_000;
-        if self.object_sort() == Some(ObjectSort::Chart) {
+        if matches!(
+            self.object_sort(),
+            Some(ObjectSort::Chart | ObjectSort::Special)
+        ) {
             return false;
         }
         self.change_object("Rotate", |o| match o {
@@ -213,7 +216,10 @@ impl<S: Shaper> DocEditor<S> {
     /// the other way then.
     pub fn flip_object(&mut self, across: bool) -> bool {
         const FULL: i32 = 360 * 60_000;
-        if self.object_sort() == Some(ObjectSort::Chart) {
+        if matches!(
+            self.object_sort(),
+            Some(ObjectSort::Chart | ObjectSort::Special)
+        ) {
             return false;
         }
         self.change_object("Flip", |o| {
@@ -291,7 +297,8 @@ impl<S: Shaper> DocEditor<S> {
     /// How thick the outline of the selected shape is.
     pub fn outline_width(&mut self, width: i64) -> bool {
         self.change_shapes("Outline weight", |s| {
-            s.line.get_or_insert_default().width = width;
+            let line = s.line.get_or_insert_default();
+            (line.width, line.themed) = (width, None);
         })
     }
 

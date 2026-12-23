@@ -4,7 +4,7 @@
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
-use ed_model::slides::{Animation, AnimationKind, FOREVER, SlideError};
+use ed_model::slides::{Animation, AnimationKind, FOREVER, ShapeId, SlideError};
 use ed_pptx::effects::{Act, Preset, effect, markup};
 use ed_render::Rect;
 use ed_slides::effects_list::{offered, place_of};
@@ -209,6 +209,12 @@ impl SlidesView {
             back: now.is_some_and(|a| a.back),
             any: !e.listed_animations().is_empty(),
             painting: self.effects_taken.is_some(),
+            trigger: now.and_then(|a| a.trigger).map(|id| id.0),
+            shapes: now.map_or(Vec::new(), |_| {
+                let slide = e.current_slide().and_then(|s| e.presentation().slide(s));
+                let shapes = slide.map_or(&[][..], |s| &s.shapes);
+                shapes.iter().map(|s| (s.id.0, s.name.clone())).collect()
+            }),
         }
     }
 
@@ -254,6 +260,9 @@ impl SlidesView {
             SlideEffectCommand::Back(on) => time(self, "Animation Goes Back", &|a| a.back = on),
             SlideEffectCommand::Earlier => self.editor.nudge_animation(false),
             SlideEffectCommand::Later => self.editor.nudge_animation(true),
+            SlideEffectCommand::Trigger(shape) => {
+                self.editor.set_animation_trigger(shape.map(ShapeId))
+            }
             SlideEffectCommand::Painter => {
                 self.effects_taken = match self.effects_taken {
                     Some(_) => None,
@@ -302,7 +311,7 @@ impl SlidesView {
         let pres = self.editor.presentation();
         let playback = match only {
             Some(effects) => Playback::only(pres, id, &scene, &effects),
-            None => Playback::of(pres, id, &scene),
+            None => Playback::all(pres, id, &scene),
         };
         self.playing = Some(Playing {
             playback,

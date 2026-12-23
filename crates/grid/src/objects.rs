@@ -71,6 +71,14 @@ impl<L: Lend> Shaper for Lent<L> {
     fn match_font(&self, name: &str) -> FontMatch {
         self.0.lend(|s| s.match_font(name))
     }
+
+    fn origin(&self, font: FontId) -> Option<ed_text::FontOrigin> {
+        self.0.lend(|s| s.origin(font))
+    }
+
+    fn share_above(&self, font: FontId) -> Option<f32> {
+        self.0.lend(|s| s.share_above(font))
+    }
 }
 
 /// Some objects of a sheet on a slide of their own, where they are changed.
@@ -109,11 +117,7 @@ impl Book {
     /// The colors of the workbook as shapes and the color lists want them:
     /// dark before light, with those of links.
     pub fn object_theme(&self) -> Theme {
-        let mut theme = Theme::default();
-        let [light, dark, light2, dark2, accents @ ..] = self.workbook().theme.0;
-        theme.colors[..4].copy_from_slice(&[dark, light, dark2, light2]);
-        theme.colors[4..10].copy_from_slice(&accents);
-        theme
+        (*self.workbook().design()).clone()
     }
 }
 

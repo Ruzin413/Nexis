@@ -7,6 +7,7 @@ use gpui::{
 };
 
 use crate::field::{Field, FieldEvent};
+use crate::names::Named;
 use crate::view::{SheetView, theme};
 
 pub(crate) enum Control {
@@ -28,6 +29,15 @@ pub(crate) trait Dialog: 'static {
     /// The names of its pages; the first control then says which one shows.
     fn pages(&self) -> &'static [&'static str] {
         &[]
+    }
+
+    /// What shows below the rows, such as a preview.
+    fn below(&self) -> Option<AnyElement> {
+        None
+    }
+
+    fn width(&self) -> f32 {
+        if self.beside() { 380. } else { 460. }
     }
 
     /// The button that carries it out.
@@ -119,6 +129,8 @@ pub(crate) struct Form {
     /// Has the keyboard while no box for text has it, and then `at` is the
     /// list or check mark that the keys are for.
     focus: FocusHandle,
+    /// The sheet it was opened on.
+    sheet: usize,
     at: Option<usize>,
     _watch: Vec<Subscription>,
 }
@@ -160,6 +172,7 @@ pub(crate) fn button(id: impl Into<gpui::ElementId>, label: &str, main: bool) ->
     };
     div()
         .id(id)
+        .named_as(gpui::Role::Button, label.to_owned())
         .px_3()
         .py_1()
         .rounded_sm()
@@ -216,6 +229,7 @@ impl SheetView {
             error: None,
             current: None,
             focus: cx.focus_handle(),
+            sheet: self.sheet,
             at: None,
             _watch: Vec::new(),
         };
@@ -422,7 +436,7 @@ impl SheetView {
             form.open = None;
             let done = form.dialog.press(view, &mut form.controls, which, cx);
             // The button has taken the keyboard from the box.
-            if !done {
+            if !done && view.form.is_none() {
                 view.focus_next = Some(form.first_focus(cx));
             }
             done
@@ -473,7 +487,7 @@ impl SheetView {
                             .on_key_down(cx.listener(|v, e, window, cx| {
                                 v.form_key(e, window, cx);
                             }))
-                            .w(px(if form.dialog.beside() { 380. } else { 460. }))
+                            .w(px(form.dialog.width()))
                             .p_4()
                             .flex()
                             .flex_col()
@@ -500,6 +514,7 @@ impl SheetView {
                                     };
                                     div()
                                         .id(("form-page", i))
+                                        .named_as(gpui::Role::Tab, *name)
                                         .px_2()
                                         .py_1()
                                         .border_b_2()
@@ -519,7 +534,8 @@ impl SheetView {
                                     .gap_2()
                                     .max_h(room)
                                     .overflow_y_scroll()
-                                    .children(rows),
+                                    .children(rows)
+                                    .children(form.dialog.below()),
                             )
                             .children(form.error.clone().map(|e| {
                                 div()
@@ -613,6 +629,7 @@ impl SheetView {
                 let here = form.at == Some(i);
                 div()
                     .id(("form-check", i))
+                    .named_as(gpui::Role::CheckBox, row.label.clone())
                     .flex()
                     .rounded_sm()
                     .border_1()
@@ -635,12 +652,17 @@ impl SheetView {
                 let shown = options.get(*chosen).cloned().unwrap_or_default();
                 let open = form.open == Some(i);
                 let here = open || form.at == Some(i);
+                let name = match row.label.is_empty() {
+                    true => shown.clone(),
+                    false => row.label.clone(),
+                };
                 div()
                     .flex_1()
                     .min_w_0()
                     .child(
                         div()
                             .id(("form-choice", i))
+                            .named_as(gpui::Role::ComboBox, name)
                             .flex()
                             .items_center()
                             .justify_between()
@@ -688,6 +710,7 @@ impl SheetView {
             .map(|(n, o)| {
                 div()
                     .id(("form-option", n))
+                    .named_as(gpui::Role::ListBoxOption, o.clone())
                     .px_2()
                     .py_1()
                     .rounded_sm()
@@ -743,8 +766,11 @@ impl SheetView {
 
     /// Puts the selected cells into the box of the dialog that takes some.
     pub(crate) fn pick_for_form(&mut self, cx: &mut Context<Self>) {
-        let name = self.rect().name();
         let Some(form) = &self.form else { return };
+        let name = match form.sheet == self.sheet {
+            true => self.rect().name(),
+            false => crate::table_consolidate::sheet_cells(&self.book, self.sheet, self.rect()),
+        };
         let Some(i) = form.current else { return };
         if let Some(Control::Text(f)) = form.controls.get(i) {
             f.update(cx, |f, cx| f.set_text(&name, cx));

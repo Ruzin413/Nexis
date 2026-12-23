@@ -2,6 +2,7 @@
 //! word count.
 
 use ed_editor::rich::{Counts, FindOptions};
+use ed_ui::names::Named;
 use ed_ui::prompt::Prompt;
 use ed_ui::theme::{self, rgb};
 use gpui::{
@@ -62,8 +63,10 @@ pub(super) fn button(
     label: impl Into<SharedString>,
     on: bool,
 ) -> Stateful<Div> {
+    let label = label.into();
     div()
         .id(id)
+        .named(label.clone())
         .px_2()
         .py_0p5()
         .rounded_sm()
@@ -73,7 +76,7 @@ pub(super) fn button(
         .cursor_pointer()
         .hover(|s| s.bg(rgb(theme::HOVER)))
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-        .child(label.into())
+        .child(label)
 }
 
 /// 12345 as "12,345".

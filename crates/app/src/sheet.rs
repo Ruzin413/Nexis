@@ -1,16 +1,21 @@
 //! Connects the spreadsheet view to the window's buttons and status bar.
 
+mod access;
 mod charts;
 mod data;
+mod diagram;
 mod formulas;
 mod more;
 mod objects;
 mod page_layout;
 mod paste;
 mod pivots;
+mod review;
 mod screen;
+mod spelling;
 mod tables;
 mod tabs;
+mod talks;
 
 use ed_grid::format::general_number;
 use ed_grid::{
@@ -23,7 +28,7 @@ use ed_ui::{
     BorderChoice, CellVAlign, ChartChoice, FormatCommand, FormatState, MergeChoice, ParaAlign,
     RuleChoice, SheetCommand, SheetFormat,
 };
-use gpui::{App, Context, Entity, FocusHandle, Focusable, Window, div, prelude::*};
+use gpui::{App, Context, Entity, FocusHandle, Focusable, Window, WindowId, div, prelude::*};
 
 use crate::options::GlyphMode;
 use crate::paint::Painter;
@@ -92,15 +97,22 @@ pub(crate) fn answer(
         E::PlaceSheet => tabs::open_place(sheet, window, cx),
         E::HiddenSheets => tabs::open_hidden(sheet, window, cx),
         E::PasteSpecial => paste::open(sheet, window, cx),
+        E::Diagram { fresh } => diagram::open(sheet, *fresh, window, cx),
+        E::Review(what) => review::open(sheet, *what, window, cx),
         E::SelectionChanged | E::Changed => {}
     }
 }
 
+pub(crate) use diagram::key_bindings;
+
 /// The sheet, answering the commands the ribbon and title strip send.
 pub struct SheetPane {
     sheet: Entity<SheetView>,
+    /// The window of the pane; others can show the same sheet.
+    window: Option<WindowId>,
     tiles: tables::Tiles,
     pivot_tiles: pivots::Tiles,
+    letters: objects::Letters,
 }
 
 impl SheetPane {
@@ -117,14 +129,45 @@ impl SheetPane {
                 shaper: std::cell::OnceCell::new(),
                 painter: Painter::new(GlyphMode::Atlas),
             });
+            view.set_corrector(spelling::corrector());
             view.set_author(&std::env::var("USERNAME").unwrap_or_default());
             view
         });
+        Self::of(sheet, cx)
+    }
+
+    /// One more pane that shows the same workbook.
+    pub fn of(sheet: Entity<SheetView>, cx: &mut Context<Self>) -> Self {
         cx.observe(&sheet, |_, _, cx| cx.notify()).detach();
         Self {
             sheet,
+            window: None,
             tiles: tables::Tiles::default(),
             pivot_tiles: pivots::Tiles::default(),
+            letters: objects::Letters::default(),
+        }
+    }
+
+    pub fn in_window(mut self, window: &Window) -> Self {
+        self.window = Some(window.window_handle().window_id());
+        self
+    }
+
+    /// Puts the part of this pane's window into the view, to be read.
+    pub fn turn(&self, cx: &mut Context<Self>) {
+        if let Some(id) = self.window {
+            self.sheet.update(cx, |s, _| s.turn_to(id));
+        }
+    }
+
+    pub fn turn_back(&self, cx: &mut Context<Self>) {
+        self.sheet.update(cx, |s, _| s.back_to_front());
+    }
+
+    /// A command comes from the ribbon of this pane's window.
+    fn enter(&self, cx: &mut Context<Self>) {
+        if let Some(id) = self.window {
+            self.sheet.update(cx, |s, cx| s.enter_window(id, cx));
         }
     }
 
@@ -151,7 +194,8 @@ impl SheetPane {
         SheetFormat {
             chosen: objects::state(sheet),
             object_pane: sheet.objects_pane_shows(),
-            more: more::state(sheet),
+            fancy: self.letters.state(sheet),
+            more: more::state(sheet, self.sheet.entity_id(), cx),
             page: page_layout::state(sheet),
             chart: charts::state(sheet),
             view: screen::state(sheet),
@@ -171,22 +215,38 @@ impl SheetPane {
         }
     }
 
+    /// Shows the selected cells in a font without changing them; `None` ends
+    /// that.
+    pub fn try_font(&mut self, name: Option<&str>, cx: &mut Context<Self>) {
+        let sheet = self.sheet.clone();
+        // The text of a drawing keeps its font until one is chosen.
+        let name = name.filter(|_| objects::text_format(sheet.read(cx)).is_none());
+        sheet.update(cx, |s, cx| s.try_font(name, cx));
+    }
+
     /// Formatting from the buttons the three ribbons share.
     pub fn format(&mut self, command: FormatCommand, cx: &mut Context<Self>) {
+        self.enter(cx);
         let sheet = self.sheet.clone();
         if objects::format(&sheet, &command, cx) {
             return;
         }
         sheet.update(cx, |s, cx| {
+            s.leave_dialog(cx);
             let now = s.selection_info().style;
             // Without a size of its own a cell has the workbook's.
             let normal = s.book().default_font().1;
             match command {
                 FormatCommand::Bold => s.toggle_bold(cx),
                 FormatCommand::Italic => s.toggle_italic(cx),
-                FormatCommand::Underline => {
-                    s.format_selection("Underline", |c| c.underline = !now.underline, cx)
-                }
+                FormatCommand::Underline => s.format_selection(
+                    "Underline",
+                    |c| {
+                        c.underline = !now.underline;
+                        c.underline_kind = Default::default();
+                    },
+                    cx,
+                ),
                 FormatCommand::Strike => {
                     s.format_selection("Strikethrough", |c| c.strike = !now.strike, cx)
                 }
@@ -242,6 +302,7 @@ impl SheetPane {
 
     /// Commands only the spreadsheet ribbon has.
     pub fn command(&mut self, command: SheetCommand, cx: &mut Context<Self>) {
+        self.enter(cx);
         // An open dialog is about other cells than the command. How the sheet
         // shows may change behind it.
         if !matches!(command, SheetCommand::View(_) | SheetCommand::Pivot(_)) {
@@ -474,7 +535,14 @@ impl Focusable for SheetPane {
 }
 
 impl Render for SheetPane {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let several = self.sheet.read(cx).window_count() > 1;
+        if several {
+            self.turn(cx);
+            let sheet = self.sheet.clone();
+            cx.defer(move |cx| sheet.update(cx, |s, _| s.back_to_front()));
+        }
+        let watch = several.then(|| ed_grid::windows::watch(self.sheet.clone()));
         macro_rules! forward {
             ($root:expr, $($action:ty => $call:expr),* $(,)?) => {
                 $root$(.on_action({
@@ -483,7 +551,7 @@ impl Render for SheetPane {
                 }))*
             };
         }
-        forward!(div().size_full(),
+        forward!(div().size_full().children(watch),
             Undo => |s, cx| s.undo(cx),
             Redo => |s, cx| s.redo(cx),
             Cut => |s, cx| s.cut(cx),

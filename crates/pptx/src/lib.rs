@@ -23,10 +23,16 @@
 mod actions;
 mod anim;
 mod charts;
+mod clips;
 mod comments;
 pub mod effect_names;
 pub mod effects;
+mod fonts;
 mod form;
+mod form_cell;
+mod form_reuse;
+mod form_table;
+mod form_theme;
 mod headers;
 mod look;
 mod masters;
@@ -62,6 +68,8 @@ use ed_model::slides::{LayoutId, Presentation, SlideId};
 use ed_opc::{Package, resolve_target};
 use thiserror::Error;
 
+pub use fonts::EmbeddedFont;
+pub use form_reuse::Reused;
 pub use single::{SingleLink, read_single, write_single};
 pub use template::{blank, save_new};
 
@@ -104,6 +112,7 @@ pub struct PptxFile {
     sections: Option<Vec<(String, String, usize)>>,
     /// The model as read.
     snapshot: Presentation,
+    taken: form_reuse::Taken,
 }
 
 /// Reads a presentation.

@@ -5,7 +5,8 @@ use std::ops::Range;
 
 use ed_model::sheet::{
     CellRange, CellRef, Compare, Condition, Criteria, DateGroup, Filter, Frozen, Lines, Outline,
-    PageSetup, Runs, Screen, Sheet, SheetProtection, SheetTab, SparkGroup, usable_merges,
+    PageSetup, Runs, Scenarios, Screen, Sheet, SheetProtection, SheetTab, SparkGroup, Spot,
+    usable_merges,
 };
 use ed_model::sheet_ops::{MAX_COLS, MAX_ROW_HEIGHT, MAX_ROWS};
 
@@ -19,6 +20,7 @@ use crate::refs;
 use crate::rules::{self, Rules};
 use crate::sheet::{Context, Layout};
 use crate::sparks;
+use crate::spots;
 use crate::styles::StyleWriter;
 use crate::tab;
 use crate::xml::{self, Node, escape_attr};
@@ -82,11 +84,13 @@ pub(crate) struct Parts {
     pub filter: Option<Box<Filter>>,
     pub page: PageSetup,
     pub screen: Screen,
+    pub spot: Spot,
     /// Its state is in the workbook part.
     pub tab: SheetTab,
     pub rules: Rules,
     pub sparks: Vec<SparkGroup>,
     pub protection: SheetProtection,
+    pub scenarios: Scenarios,
     pub links: Vec<RawLink>,
 }
 
@@ -196,10 +200,12 @@ pub(crate) fn read(text: &str, layout: &mut Layout, ctx: &Context<'_>) -> Result
     };
     layout.parts.rules = reader.read(layout)?;
     (layout.parts.page, layout.parts.screen) = page_setup::read(text, &layout.top, part)?;
+    layout.parts.spot = spots::read(text, &layout.top, part)?;
     layout.parts.tab.color = tab::color(text, &layout.top, ctx.palette, part)?;
     crate::outline::sides(text, &layout.top, &mut layout.parts.outline, part)?;
     layout.parts.protection = protect::read(text, &layout.top, part)?;
     layout.parts.links = cell_links::read(text, &layout.top, part)?;
+    layout.parts.scenarios = crate::scenarios::read(text, &layout.top, part)?;
     layout.parts.sparks = sparks::read(text, top(layout, "extLst"), ctx.palette, part)?;
     if let Some(node) = top(layout, "mergeCells") {
         let mut list = Vec::new();
@@ -210,7 +216,7 @@ pub(crate) fn read(text: &str, layout: &mut Layout, ctx: &Context<'_>) -> Result
         layout.parts.merges = usable_merges(list);
     }
     if let Some(node) = top(layout, "sheetViews") {
-        layout.parts.frozen = read_frozen(text, node, part)?;
+        (layout.parts.frozen, layout.parts.screen.split) = read_panes(text, node, part)?;
     }
     if let Some(node) = top(layout, "autoFilter") {
         layout.parts.filter = read_filter(text, node, part)?.map(Box::new);
@@ -223,18 +229,24 @@ fn first_view(text: &str, views: &Node, part: &str) -> Result<Option<Node>, Erro
     Ok(views.into_iter().find(|n| n.local == "sheetView"))
 }
 
-fn read_frozen(text: &str, views: &Node, part: &str) -> Result<Frozen, Error> {
+/// What the places of the bars are counted from, next to the cells: the
+/// usual size of the headings, in twips.
+const HEADINGS: (u32, u32) = (408, 288);
+
+fn read_panes(
+    text: &str,
+    views: &Node,
+    part: &str,
+) -> Result<(Frozen, Option<ed_model::sheet::Split>), Error> {
+    let none = (Frozen::default(), None);
     let Some(view) = first_view(text, views, part)? else {
-        return Ok(Frozen::default());
+        return Ok(none);
     };
     let children = xml::children(text, &view, part)?;
     let Some(pane) = children.iter().find(|n| n.local == "pane") else {
-        return Ok(Frozen::default());
+        return Ok(none);
     };
     let attrs = xml::tag_attrs(pane.tag(text), part)?;
-    if !matches!(xml::get(&attrs, "state"), Some("frozen" | "frozenSplit")) {
-        return Ok(Frozen::default());
-    }
     let lines = |name| {
         let n = xml::get(&attrs, name).and_then(|v| v.trim().parse::<f64>().ok());
         n.map_or(0, |n: f64| n as u32)
@@ -242,15 +254,28 @@ fn read_frozen(text: &str, views: &Node, part: &str) -> Result<Frozen, Error> {
     // Rows scrolled off above the frozen ones are taken in with them.
     let view_attrs = xml::tag_attrs(view.tag(text), part)?;
     let corner = xml::get(&view_attrs, "topLeftCell").and_then(refs::parse_cell);
-    let corner = corner.unwrap_or(CellRef { row: 0, col: 0 });
+    let corner = corner.unwrap_or_default();
+    if !matches!(xml::get(&attrs, "state"), Some("frozen" | "frozenSplit")) {
+        // Bars next to the headings divide nothing.
+        let place = |name, head: u32| lines(name).saturating_sub(head).min(200_000);
+        let rest = xml::get(&attrs, "topLeftCell").and_then(refs::parse_cell);
+        let split = ed_model::sheet::Split {
+            x: place("xSplit", HEADINGS.0),
+            y: place("ySplit", HEADINGS.1),
+            first: corner,
+            rest: rest.unwrap_or(corner),
+        };
+        return Ok((Frozen::default(), Some(split).filter(|s| s.x + s.y > 0)));
+    }
     let count = |n: u32, off: u32, limit: u32| match n {
         0 => 0,
         n => n.saturating_add(off).min(limit - 1),
     };
-    Ok(Frozen {
+    let frozen = Frozen {
         rows: count(lines("ySplit"), corner.row, MAX_ROWS),
         cols: count(lines("xSplit"), corner.col, MAX_COLS),
-    })
+    };
+    Ok((frozen, None))
 }
 
 pub(crate) fn read_filter(text: &str, node: &Node, part: &str) -> Result<Option<Filter>, Error> {
@@ -477,16 +502,21 @@ pub(crate) fn patch(
         };
         put(name, new);
     }
-    let new_panes = layout.parts.frozen != model.frozen;
+    let new_panes =
+        layout.parts.frozen != model.frozen || layout.parts.screen.split != model.screen.split;
     let selected = !model.tab.is_shown()
         && top(layout, "sheetViews").is_some_and(|n| text[n.range()].contains(" tabSelected="));
-    if new_panes || selected || !page_setup::same_view(&layout.parts.screen, &model.screen) {
+    let moved = new_panes || !spots::same(&layout.parts.spot, &model.spot);
+    if moved || selected || !page_setup::same_view(&layout.parts.screen, &model.screen) {
         let views = match top(layout, "sheetViews").filter(|_| !new_panes) {
             Some(node) => text[node.range()].to_owned(),
             None => views_xml(text, layout, model, part)?,
         };
         let frozen = model.frozen != Frozen::default();
-        let views = page_setup::views(&views, &model.screen, frozen, part)?;
+        let mut views = page_setup::views(&views, &model.screen, frozen, part)?;
+        if moved {
+            views = spots::write(&views, model, part)?;
+        }
         put("sheetViews", tab::unselected(views, &model.tab));
     }
     page_setup::patch(text, layout, model, part, &mut put)?;
@@ -514,11 +544,42 @@ pub(crate) fn patch(
     Ok(())
 }
 
-/// The `<sheetViews>` element with other frozen panes.
+/// The last of the parts that `rows` and `cols` divide the window into.
+pub(crate) fn active_pane(rows: bool, cols: bool) -> &'static str {
+    match (rows, cols) {
+        (false, _) => "topRight",
+        (_, false) => "bottomLeft",
+        _ => "bottomRight",
+    }
+}
+
+/// The `<sheetViews>` element with other panes.
 fn views_xml(text: &str, layout: &Layout, model: &Sheet, part: &str) -> Result<String, Error> {
     let p = layout.prefix.as_str();
     let Frozen { rows, cols } = model.frozen;
     let mut pane = String::new();
+    let split = model
+        .screen
+        .split
+        .filter(|s| rows + cols == 0 && s.x + s.y > 0);
+    let shown = split.map(|s| refs::cell_name(s.first));
+    if let Some(s) = split {
+        pane = format!("<{p}pane");
+        for (name, n, head) in [("xSplit", s.x, HEADINGS.0), ("ySplit", s.y, HEADINGS.1)] {
+            if n > 0 {
+                pane += &format!(" {name}=\"{}\"", n + head);
+            }
+        }
+        // Along a bar both parts show the same.
+        let corner = refs::cell_name(CellRef {
+            row: if s.y > 0 { s.rest.row } else { s.first.row },
+            col: if s.x > 0 { s.rest.col } else { s.first.col },
+        });
+        let active = active_pane(s.y > 0, s.x > 0);
+        pane += &format!(
+            " topLeftCell=\"{corner}\" activePane=\"{active}\"/><{p}selection pane=\"{active}\"/>"
+        );
+    }
     if rows + cols > 0 {
         pane = format!("<{p}pane");
         for (name, n) in [("xSplit", cols), ("ySplit", rows)] {
@@ -530,17 +591,16 @@ fn views_xml(text: &str, layout: &Layout, model: &Sheet, part: &str) -> Result<S
             row: model.hidden_rows.next_free(rows).min(MAX_ROWS - 1),
             col: model.hidden_cols.next_free(cols).min(MAX_COLS - 1),
         };
-        let active = match (rows, cols) {
-            (0, _) => "topRight",
-            (_, 0) => "bottomLeft",
-            _ => "bottomRight",
-        };
+        let active = active_pane(rows > 0, cols > 0);
         let corner = refs::cell_name(corner);
         pane += &format!(
             " topLeftCell=\"{corner}\" activePane=\"{active}\" state=\"frozen\"/><{p}selection pane=\"{active}\"/>"
         );
     }
-    let new_view = format!("<{p}sheetView workbookViewId=\"0\">{pane}</{p}sheetView>");
+    let at = shown
+        .as_ref()
+        .map_or(String::new(), |c| format!(" topLeftCell=\"{c}\""));
+    let new_view = format!("<{p}sheetView{at} workbookViewId=\"0\">{pane}</{p}sheetView>");
     let Some(views) = top(layout, "sheetViews") else {
         return Ok(format!("<{p}sheetViews>{new_view}</{p}sheetViews>"));
     };
@@ -555,7 +615,7 @@ fn views_xml(text: &str, layout: &Layout, model: &Sheet, part: &str) -> Result<S
             inner += &text[c.range()];
         }
     }
-    let tag = xml::set_attrs(view.tag(text), &[("topLeftCell", None)], part)?;
+    let tag = xml::set_attrs(view.tag(text), &[("topLeftCell", shown.as_deref())], part)?;
     let tag = tag.trim_end_matches("/>").trim_end_matches('>');
     let name = &view.prefix;
     Ok(format!(

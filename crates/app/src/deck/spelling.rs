@@ -10,9 +10,10 @@ use ed_editor::rich::ProofText;
 use ed_model::doc::BlockId;
 use ed_model::slides::{SlideId, TextLoc, TextPos};
 use ed_render::{Item, Point};
-use ed_slides::spelling::ProofMark;
+use ed_slides::spelling::{NOTES, ProofMark};
 use ed_spell::{Checker, ProblemKind, RunLanguage};
 use ed_ui::dialog::{Dialog, Input, Row};
+use ed_ui::theme;
 use gpui::{Context, KeyBinding, Window, actions};
 
 use super::{Geometry, PAGE, SlidesView};
@@ -230,6 +231,69 @@ impl SlidesView {
         };
         let r = self.editor.correct(&place, with);
         self.report(r, window, cx);
+        if loc.shape == NOTES {
+            self.sync_notes(cx);
+            let end = f.range.start + with.len();
+            self.select_in_notes(para, end..end, cx);
+        }
+    }
+
+    // ---- Notes ----
+
+    /// Selects a part of a line of the notes in their box.
+    pub(super) fn select_in_notes(
+        &mut self,
+        line: usize,
+        part: Range<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let text = self.editor.notes();
+        let start: usize = text.split('\n').take(line).map(|l| l.len() + 1).sum();
+        if let Some(n) = &self.notes {
+            n.text.update(cx, |t, cx| {
+                t.select(start + part.start..start + part.end, cx)
+            });
+        }
+    }
+
+    /// The line of the notes that `at` is in, and where in it.
+    pub(super) fn line_of_notes(&self, at: usize) -> Option<(Place, usize)> {
+        let slide = self.editor.current_slide()?;
+        let before = self.editor.notes().get(..at)?;
+        let start = before.rfind('\n').map_or(0, |i| i + 1);
+        let line = before.matches('\n').count();
+        Some(((TextLoc::shape(slide, NOTES), line), at - start))
+    }
+
+    /// Draws the waved lines under what is wrong in the notes. Asked before
+    /// every frame.
+    pub(super) fn mark_notes(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = self.notes.as_ref().map(|n| n.text.clone()) else {
+            return;
+        };
+        let mut waves = Vec::new();
+        let typing = text.read(cx).typing_at();
+        let mut start = 0;
+        let mut before = 0;
+        let on = self.spelling.lines && self.spelling.checker.is_some();
+        let lines = self.editor.proof_notes().into_iter().filter(|_| on);
+        for (place, line) in lines {
+            // Lines without text are left out of the list.
+            let skipped = self.editor.notes()[start..].split('\n');
+            start += skipped
+                .take(place.1 - before)
+                .map(|l| l.len() + 1)
+                .sum::<usize>();
+            before = place.1;
+            for m in self.marks_of(place, Words::of(line)) {
+                let r = start + m.range.start..start + m.range.end;
+                if typing != Some(r.end) {
+                    let color = if m.grammar { theme::FOCUS } else { theme::BAD };
+                    waves.push((r, color));
+                }
+            }
+        }
+        text.update(cx, |t, cx| t.set_waves(waves, cx));
     }
 
     // ---- The lines on the slide ----
@@ -248,39 +312,45 @@ impl SlidesView {
         let typing = s.typing.filter(|t| Some(*t) == caret);
         let mut marks = Vec::new();
         for place in self.editor.proof_shown() {
-            let (loc, para) = place;
             let Some(words) = self.words(place) else {
                 continue;
             };
-            let s = &mut self.spelling;
-            if let Some(found) = s.known.get(&words) {
-                let counts = |f: &&Found| !s.once.contains(&(place, f.word.clone()));
-                let mark = |f: &Found| ProofMark {
-                    loc,
-                    para,
-                    range: f.range.clone(),
-                    grammar: !f.is_word(),
-                };
-                let new = found.iter().filter(counts).map(mark).collect();
-                s.drawn.insert(place, (words.text, new));
-            } else if let Some((old, before)) = s.drawn.get_mut(&place)
-                && *old != words.text
-            {
-                before.retain_mut(|m| match moved(old, &words.text, &m.range) {
-                    Some(r) => {
-                        m.range = r;
-                        true
-                    }
-                    None => false,
-                });
-                *old = words.text;
-            }
-            let here = s.drawn.get(&place).into_iter().flat_map(|d| &d.1);
+            let (loc, para) = place;
             let done = |m: &&ProofMark| typing.is_none_or(|t| t != loc.at(para, m.range.end));
-            marks.extend(here.filter(done).cloned());
+            marks.extend(self.marks_of(place, words).iter().filter(done).cloned());
         }
         let at = Point::new(g.slide.x, g.slide.y);
         items.extend(self.editor.proof_lines(&marks, g.scale, at));
+    }
+
+    /// What is wrong in a paragraph; until it is read again, what was wrong
+    /// before and is still there.
+    fn marks_of(&mut self, place: Place, words: Words) -> &[ProofMark] {
+        let (loc, para) = place;
+        let s = &mut self.spelling;
+        if let Some(found) = s.known.get(&words) {
+            let counts = |f: &&Found| !s.once.contains(&(place, f.word.clone()));
+            let mark = |f: &Found| ProofMark {
+                loc,
+                para,
+                range: f.range.clone(),
+                grammar: !f.is_word(),
+            };
+            let new = found.iter().filter(counts).map(mark).collect();
+            s.drawn.insert(place, (words.text, new));
+        } else if let Some((old, before)) = s.drawn.get_mut(&place)
+            && *old != words.text
+        {
+            before.retain_mut(|m| match moved(old, &words.text, &m.range) {
+                Some(r) => {
+                    m.range = r;
+                    true
+                }
+                None => false,
+            });
+            *old = words.text;
+        }
+        s.drawn.get(&place).map_or(&[], |d| &d.1)
     }
 
     /// Checks the text on the slide shown that was not checked, while people
@@ -319,7 +389,9 @@ impl SlidesView {
 
     fn unread(&self) -> Vec<Words> {
         let shown = self.editor.proof_shown().into_iter();
+        let notes = self.notes.iter().flat_map(|_| self.editor.proof_notes());
         let words = shown.filter_map(|place| self.words(place));
+        let words = words.chain(notes.map(|n| Words::of(n.1)));
         words.filter(|w| !self.is_known(w)).collect()
     }
 

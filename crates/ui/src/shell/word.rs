@@ -7,7 +7,7 @@ use gpui::{Context, Div, SharedString, Stateful};
 
 use super::ribbon::Act;
 use super::{Click, Shell, ShellEvent};
-use crate::actions::{WordCatalog, WordCommand, WordState};
+use crate::actions::{EquationCommand, MailColumns, TextView, WordCatalog, WordCommand, WordState};
 
 const HOME_TAB: usize = 1;
 const INSERT_TAB: usize = 2;
@@ -22,15 +22,21 @@ const TABLE_TAB: usize = 8;
 const OBJECT_TAB: usize = 9;
 /// Only while a header or footer is edited.
 const HEADER_TAB: usize = 10;
+pub(super) const MAIL_TAB: usize = 11;
+/// Only while the caret is in an equation.
+const EQUATION_TAB: usize = 14;
+/// Only while the document is shown as an outline.
+const OUTLINE_TAB: usize = 13;
 
 /// The tabs that are always there, in the order shown.
-const TABS: [(usize, &str); 8] = [
+const TABS: [(usize, &str); 9] = [
     (0, "File"),
     (HOME_TAB, "Home"),
     (INSERT_TAB, "Insert"),
     (DESIGN_TAB, "Design"),
     (LAYOUT_TAB, "Layout"),
     (REFS_TAB, "References"),
+    (MAIL_TAB, "Mailings"),
     (REVIEW_TAB, "Review"),
     (VIEW_TAB, "View"),
 ];
@@ -44,8 +50,11 @@ pub(super) struct Ribbon {
     /// Page setup is for the whole document, not the caret's section.
     pub whole: bool,
     pub catalog: Rc<WordCatalog>,
+    pub mail_columns: MailColumns,
     /// The tab shown before the header was opened.
     pub before_header: usize,
+    /// The tab shown before an equation was begun.
+    pub before_equation: usize,
     /// The style whose look the pages show while the mouse is on its card.
     pub style_tried: Option<usize>,
 }
@@ -80,6 +89,10 @@ pub(super) fn end_try() -> Act {
     Act::Event(ShellEvent::TryWord(None))
 }
 
+pub(super) fn equation(command: EquationCommand) -> Act {
+    WordCommand::Equation(command).into()
+}
+
 impl Shell {
     /// The groups of a tab, for [`super::ribbon`]. `None`: not yet, the tab
     /// is still drawn in the old way.
@@ -95,10 +108,16 @@ impl Shell {
             LAYOUT_TAB => Some(self.word_layout_groups()),
             TABLE_TAB => Some(self.word_table_groups()),
             OBJECT_TAB => Some(self.word_object_groups()),
+            EQUATION_TAB => {
+                let state = self.word_ribbon.state.equation.unwrap_or_default();
+                Some(super::equation::groups(state, equation))
+            }
             HEADER_TAB => Some(self.word_header_groups()),
             REFS_TAB => Some(self.word_refs_groups()),
+            MAIL_TAB => Some(self.word_mail_groups()),
             REVIEW_TAB => Some(self.word_review_groups()),
             VIEW_TAB => Some(self.word_view_groups()),
+            OUTLINE_TAB => Some(super::word_outline::groups(&self.word_ribbon.state)),
             _ => None,
         }
     }
@@ -117,6 +136,23 @@ impl Shell {
                 }
                 _ => {}
             }
+            match (before.equation, self.word_ribbon.state.equation) {
+                // A new one: here is what goes into it.
+                (None, Some(e)) if e.empty => {
+                    self.word_ribbon.before_equation = self.tab;
+                    self.tab = EQUATION_TAB;
+                }
+                (Some(_), None) if self.tab == EQUATION_TAB => {
+                    self.tab = self.word_ribbon.before_equation;
+                }
+                _ => {}
+            }
+            let outline = |s: &WordState| s.view == TextView::Outline;
+            match (outline(&before), outline(&self.word_ribbon.state)) {
+                (false, true) => self.tab = OUTLINE_TAB,
+                (true, false) if self.tab == OUTLINE_TAB => self.tab = VIEW_TAB,
+                _ => {}
+            }
             // The tab went with what it was for.
             if !self.word_tabs().iter().any(|t| t.0 == self.tab) {
                 self.tab = HOME_TAB;
@@ -132,7 +168,11 @@ impl Shell {
         let header = self.word_ribbon.state.header;
         let header = header.map(|_| (HEADER_TAB, "Header & Footer"));
         let there = TABS.into_iter().chain(table).chain(object);
-        there.chain(header).collect()
+        let outline = self.word_ribbon.state.view == TextView::Outline;
+        let outline = outline.then_some((OUTLINE_TAB, "Outline"));
+        let equation = self.word_ribbon.state.equation;
+        let equation = equation.map(|_| (EQUATION_TAB, "Equation"));
+        there.chain(header).chain(equation).chain(outline).collect()
     }
 
     pub(super) fn word(&self, command: WordCommand, cx: &mut Context<Self>) -> Click {

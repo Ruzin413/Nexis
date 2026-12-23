@@ -116,6 +116,19 @@ fn layouts_are_added_named_and_deleted() {
 }
 
 #[test]
+fn undo_goes_to_the_layout_that_changed() {
+    let mut e = open();
+    let mut view = MasterView::open(&mut e, FakeShaper);
+    let at = e.current();
+    view.hide_shapes(&mut e).unwrap();
+    assert!(view.state(&e).hidden_shapes);
+    e.go_to(at + 2);
+    assert!(view.undo(&mut e));
+    assert_eq!(e.current(), at);
+    assert!(!view.state(&e).hidden_shapes);
+}
+
+#[test]
 fn layouts_move_and_a_used_one_stays() {
     let mut e = open();
     let mut view = MasterView::open(&mut e, FakeShaper);

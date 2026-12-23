@@ -40,6 +40,37 @@ pub enum LayoutCommand {
     Dialog(LayoutDialog),
 }
 
+/// What the tab of the outline does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutlineCommand {
+    /// A heading of this level, or text.
+    Level(Option<u8>),
+    /// One level deeper, or higher.
+    Shift(bool),
+    /// Below the next paragraph, or above the one before.
+    Move(bool),
+    /// Folds away what is under the heading, or shows it.
+    Fold(bool),
+    /// Shows the headings down to this level only, or everything.
+    Show(Option<u8>),
+}
+
+/// How the text is shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextView {
+    /// Screens to read, without changing anything.
+    Read,
+    /// Sheets of paper, as printed.
+    #[default]
+    Print,
+    /// As wide as the window, without pages.
+    Web,
+    /// The lines as printed, without paper.
+    Draft,
+    /// Headings with what is under them, as far in as their level.
+    Outline,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LayoutDialog {
     /// Margins, paper, and where headers are, opened at one of its pages.
@@ -48,6 +79,8 @@ pub enum LayoutDialog {
     LineNumbers,
     Hyphenation,
     Paragraph,
+    /// Lines around paragraphs and the colour behind them.
+    Borders,
 }
 
 /// Where a new section starts.

@@ -189,6 +189,14 @@ fn ra_virama_ma_shows_reph() {
     assert_eq!(s.glyphs[1].x, 598.0);
 }
 
+/// U+1AB0 is a sign above letters that neither font has.
+#[test]
+fn a_sign_no_font_has_does_not_take_its_letter_away() {
+    let shaper = TextShaper::bundled().expect("bundled fonts load");
+    assert!(ids(&shaper.shape("र\u{1AB0}", NOTO_UPEM)).contains(&0));
+    assert_eq!(ids(&shaper.shape("र्म", NOTO_UPEM)), vec![80, 506]);
+}
+
 #[test]
 fn mixed_text_uses_both_fonts() {
     let text = "Hello नमस्ते world";
@@ -199,12 +207,12 @@ fn mixed_text_uses_both_fonts() {
         let g = c.glyphs.start;
         s.glyphs[g].font
     };
-    // "Hello " is 0..6, the Devanagari word 6..24, " world" 24..30. Each
-    // space stays with the run before it, whose font has a space.
-    for b in [0, 4, 5, 26, 29] {
+    // "Hello " is 0..6, the Devanagari word 6..24, " world" 24..30. The
+    // spaces are in the font of the run.
+    for b in [0, 4, 5, 24, 26, 29] {
         assert_eq!(font_of(b), CARLITO, "byte {b}");
     }
-    for b in [6, 9, 12, 24] {
+    for b in [6, 9, 12] {
         assert_eq!(font_of(b), NOTO_SANS_DEVANAGARI, "byte {b}");
     }
     let deva: Vec<u32> = s
@@ -213,8 +221,8 @@ fn mixed_text_uses_both_fonts() {
         .filter(|g| g.font == NOTO_SANS_DEVANAGARI)
         .map(|g| g.id)
         .collect();
-    // na, ma, s (half form), ta, e-matra, space
-    assert_eq!(deva, vec![75, 80, 256, 71, 40, 3]);
+    // na, ma, s (half form), ta, e-matra
+    assert_eq!(deva, vec![75, 80, 256, 71, 40]);
     // न, म, स्ते (the conjunct is one grapheme), space
     let deva_clusters: Vec<_> = s
         .clusters
@@ -223,15 +231,23 @@ fn mixed_text_uses_both_fonts() {
         .map(|c| c.text.clone())
         .collect();
     assert_eq!(deva_clusters, vec![6..9, 9..12, 12..24, 24..25]);
-    // Line height takes the taller font: Noto's win ascent 1348/1000.
-    assert!(close(s.ascent, 1348.0 * 16.0 / 1000.0));
-    assert!(close(s.descent, 558.0 * 16.0 / 1000.0));
+    // The higher font counts on each side. Noto asks for its typographic
+    // heights (896 and 408 of 1000), and Word goes by them; Carlito is higher.
+    assert!(close(s.ascent, 1950.0 * 16.0 / 2048.0));
+    assert!(close(s.descent, 408.0 * 16.0 / 1000.0));
 }
 
 #[test]
-fn space_between_devanagari_words_stays_in_noto() {
-    let s = shaper().shape("नमस्ते दुनिया", 16.0);
-    assert!(s.glyphs.iter().all(|g| g.font == NOTO_SANS_DEVANAGARI));
+fn digits_and_signs_after_devanagari_are_in_the_font_of_the_run() {
+    let text = "चिया 6, खर्च। 5%";
+    let s = shaper().shape(text, 16.0);
+    check_invariants(text, &s);
+    for c in &s.clusters {
+        let shown = &text[c.text.clone()];
+        let own = shown.is_ascii();
+        let font = if own { CARLITO } else { NOTO_SANS_DEVANAGARI };
+        assert_eq!(s.glyphs[c.glyphs.start].font, font, "{shown}");
+    }
 }
 
 #[test]
@@ -299,6 +315,56 @@ fn line_breaks_after_spaces() {
     let s = shaper();
     assert_eq!(s.line_breaks("Hello नमस्ते world"), vec![6, 25, 30]);
     assert_eq!(s.line_breaks("word"), vec![4]);
+}
+
+/// "|" is where Word broke a line that was too long for it.
+#[test]
+fn line_breaks_at_signs_as_in_word() {
+    for marked in [
+        "-|0.8%",
+        "and-|0.8",
+        "2024-|2025",
+        "well-|known",
+        "(-|5.25)",
+        "a--|bcd",
+        "a—|bcd",
+        "a–|bcd",
+        "1–|234",
+        "२०८०-|८१",
+        "x |--|abcd",
+        "a/bcd",
+        "http://abc",
+        "a\\bcd",
+        "a!bcd",
+        "a?bcd",
+        "a)bcd",
+        "a(bcd",
+        "a%bcd",
+        "a}bcd",
+        "a{bcd",
+        "a…bcd",
+        "a”bcd",
+        "a“bcd",
+        "a•bcd",
+        "a→bcd",
+        "a°bcd",
+        "क।खगघ",
+        "रु.५००",
+        "abcकखग",
+        "5°CCC",
+        "$500",
+        "500%aa",
+        "123€aa",
+    ] {
+        let text = marked.replace('|', "");
+        let mut parts: Vec<usize> = marked.split('|').map(str::len).collect();
+        let mut at = 0;
+        parts.iter_mut().for_each(|p| {
+            at += *p;
+            *p = at;
+        });
+        assert_eq!(shaper().line_breaks(&text), parts, "{marked}");
+    }
 }
 
 #[test]

@@ -30,13 +30,13 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     ]
 }
 
-fn to_lines(list: &DiagramList) -> String {
+pub(crate) fn to_lines(list: &DiagramList) -> String {
     let line = |e: &Entry| LEVEL.repeat(e.level.into()) + &e.text;
     let lines: Vec<String> = list.entries.iter().map(line).collect();
     lines.join("\n")
 }
 
-fn to_entries(text: &str) -> Vec<Entry> {
+pub(crate) fn to_entries(text: &str) -> Vec<Entry> {
     let line = |mut l: &str| {
         let mut out = String::new();
         while let Some(rest) = l.strip_prefix(LEVEL).or(l.strip_prefix('\t')) {

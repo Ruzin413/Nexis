@@ -2,7 +2,9 @@
 
 use super::Shell;
 use super::ribbon::{Button, Choices, Entry, Group};
-use crate::actions::{HomeCommand, PageFit, ViewCommand as V, WordCommand as C, WordState};
+use crate::actions::{
+    HomeCommand, PageFit, TextView, ViewCommand as V, WordCommand as C, WordState,
+};
 
 const ZOOMS: [u16; 9] = [50, 75, 90, 100, 125, 150, 200, 300, 500];
 
@@ -17,8 +19,67 @@ fn step(zoom: u16, up: bool) -> u16 {
 impl Shell {
     pub(super) fn word_view_groups(&self) -> Vec<Group> {
         let s = self.word_ribbon.state;
-        vec![show(s), zoom(s)]
+        vec![views(s), show(s), zoom(s), window(s)]
     }
+}
+
+fn views(s: WordState) -> Group {
+    let view = |id, icon, name, letters, view, help: &'static str| {
+        Button::new(id, icon, name)
+            .letters(letters)
+            .on(s.view == view)
+            .help(help)
+            .does(C::View(V::Show(view)))
+    };
+    Group::new("views", "Views", "book-text")
+        .item(
+            view(
+                "view-read",
+                "book-text",
+                "Read",
+                "F",
+                TextView::Read,
+                "Large columns that fill the window, one screen after the other. Nothing can be changed by accident. Esc goes back.",
+            )
+            .big(),
+        )
+        .item(
+            view(
+                "view-print",
+                "file-text",
+                "Print Layout",
+                "P",
+                TextView::Print,
+                "Pages as they come out of the printer.",
+            )
+            .big(),
+        )
+        .items([
+            view(
+                "view-web",
+                "globe",
+                "Web Layout",
+                "L",
+                TextView::Web,
+                "One long page as wide as the window.",
+            ),
+            view(
+                "view-draft",
+                "align-left",
+                "Draft",
+                "E",
+                TextView::Draft,
+                "Only the text, without margins, headers and footnotes. For writing.",
+            ),
+            view(
+                "view-outline",
+                "list-tree",
+                "Outline",
+                "U",
+                TextView::Outline,
+                "Headings as far in as their level. Fold away what is under them, and move or shift whole chapters.",
+            ),
+        ])
 }
 
 fn show(s: WordState) -> Group {
@@ -51,6 +112,18 @@ fn show(s: WordState) -> Group {
             .on(s.home.symbols)
             .help("Spaces, tabs, breaks and the ends of paragraphs. They are not printed.")
             .does(C::Home(HomeCommand::Symbols)),
+    )
+}
+
+fn window(s: WordState) -> Group {
+    Group::new("window", "Window", "split-window").item(
+        Button::new("split-view", "split-window", "Split")
+            .big()
+            .letters("S")
+            .keys("Ctrl+Alt+S")
+            .on(s.split)
+            .help("Two parts, to see two places of the document at once. Drag the bar between them; a double click on it makes one part again.")
+            .does(C::View(V::Split)),
     )
 }
 
@@ -103,6 +176,14 @@ fn zoom(s: WordState) -> Group {
                 "1",
                 "The whole page in the window.",
                 PageFit::Page,
+            ),
+            fit(
+                "several-pages",
+                "columns-2",
+                "Several Pages",
+                "N",
+                "Whole pages side by side, as many as fit. Zoom out for more.",
+                PageFit::Several,
             ),
             fit(
                 "page-width",

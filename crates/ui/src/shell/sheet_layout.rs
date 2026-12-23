@@ -56,6 +56,7 @@ impl Shell {
     pub(super) fn sheet_layout_groups(&self) -> Vec<Group> {
         let s = &self.sheet_format.page;
         vec![
+            super::sheet_layout_themes::themes_group(),
             setup_group(s),
             fit_group(s),
             options_group(s),
@@ -90,6 +91,14 @@ impl Shell {
                 "I",
                 "Show where pages end, and move the ends with the mouse.",
                 SheetPageView::PageBreaks,
+            ),
+            view(
+                "view-pages",
+                "page-size",
+                "Page Layout",
+                "P",
+                "Show the pages as they are printed. Type in the cells, and in the headers and footers.",
+                SheetPageView::PageLayout,
             ),
         ])
     }

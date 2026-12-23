@@ -53,6 +53,9 @@ impl<S: Shaper> Core<S> {
         let part = text.get(line.start..line.end).unwrap_or_default();
         for (i, c) in part.char_indices() {
             let at = line.start + i;
+            if !self.symbols && !matches!(c, PAGE_BREAK | COLUMN_BREAK) {
+                continue;
+            }
             match c {
                 ' ' => {
                     let center = (x(at) + x(at + 1)) / 2.0;
@@ -96,7 +99,7 @@ impl<S: Shaper> Core<S> {
                 _ => {}
             }
         }
-        if ends {
+        if ends && self.symbols {
             self.symbol("\u{B6}", x(line.end), baseline, size, out);
         }
     }

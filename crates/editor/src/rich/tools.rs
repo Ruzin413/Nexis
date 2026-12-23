@@ -102,6 +102,7 @@ fn char_props(f: &CharFormat) -> Vec<CharProp> {
         CharProp::Vertical(f.vertical),
         CharProp::Kern(f.kern),
         CharProp::Ligatures(f.ligatures),
+        CharProp::Spacing(f.spacing),
         CharProp::Look(f.look),
     ]
 }

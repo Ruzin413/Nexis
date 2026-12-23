@@ -1,17 +1,18 @@
 //! What the Home tab has for Word: letters, lists, paragraphs, styles and
 //! finding.
 
-use gpui::{Context, Div, FontWeight, div, prelude::*, px};
+use gpui::{Context, FontWeight, div, prelude::*, px};
 
 use super::ribbon::{Act, Button, Choices, Entry, Field, Group, Small};
 use super::word::{end_try, try_out};
-use super::{COLORS, FONTS, HIGHLIGHTS, PARA_SPACINGS, SIZES, SPACINGS, Shell, ShellEvent};
-use super::{enable, size_label};
+use super::{COLORS, HIGHLIGHTS, PARA_SPACINGS, SIZES, SPACINGS, Shell, ShellEvent};
+use super::{enable, pickers, size_label};
 use crate::actions::{
     BULLETS, Copy, Cut, FormatCommand as F, HomeCommand as H, LayoutCommand, LayoutDialog,
-    MULTILEVELS, NUMBERINGS, ParaAlign, Paste, TextCase, TextUnderline, WordCommand as C, WordList,
-    WordStyle,
+    MULTILEVELS, NUMBERINGS, ParaAlign, Paste, TextCase, TextLines, TextUnderline,
+    WordCommand as C, WordList, WordStyle,
 };
+use crate::fonts;
 use crate::readable::readable;
 use crate::theme::{self, rgb};
 
@@ -33,6 +34,17 @@ const UNDERLINES: [(TextUnderline, &str); 7] = [
     (TextUnderline::Words, "Words only"),
 ];
 
+const LINES: [(TextLines, &str); 8] = [
+    (TextLines::Bottom, "Bottom line"),
+    (TextLines::Top, "Top line"),
+    (TextLines::Left, "Left line"),
+    (TextLines::Right, "Right line"),
+    (TextLines::None, "No lines"),
+    (TextLines::All, "All lines"),
+    (TextLines::Outside, "Outside lines"),
+    (TextLines::Inside, "Lines between"),
+];
+
 const SORTS: [(&str, bool, bool); 4] = [
     ("A to Z", false, false),
     ("Z to A", false, true),
@@ -40,23 +52,39 @@ const SORTS: [(&str, bool, bool); 4] = [
     ("Largest number first", true, true),
 ];
 
+/// Colors behind text: light ones, on which black can be read, then others.
+const PAPERS: [(Option<u32>, &str); 12] = [
+    (None, "None"),
+    (Some(0xFFF2CC), "Light yellow"),
+    (Some(0xFCE4D6), "Light orange"),
+    (Some(0xE2EFDA), "Light green"),
+    (Some(0xDDEBF7), "Light blue"),
+    (Some(0xE4DFEC), "Light purple"),
+    (Some(0xEDEDED), "Light gray"),
+    (Some(0xBFBFBF), "Gray"),
+    (Some(0xFFFF00), "Yellow"),
+    (Some(0x4472C4), "Blue"),
+    (Some(0xC00000), "Dark red"),
+    (Some(0x000000), "Black"),
+];
+
 /// Width of a style's card, with the space beside it.
 const CARD: f32 = 92.;
 
 /// The name of a style in its look, no larger than `most`.
-fn looking_like(s: &WordStyle, most: f32) -> Div {
-    div()
+fn looking_like(s: &WordStyle, most: f32) -> fonts::Lettered {
+    let text = div()
         .overflow_hidden()
         .whitespace_nowrap()
         .text_ellipsis()
-        .font_family(s.font.clone())
         .text_size(px((s.size * 1.1).clamp(11., most)))
         // Also where the mouse is.
         .text_color(readable(s.color.unwrap_or(theme::TEXT), theme::HOVER))
         .when(s.bold, |d| d.font_weight(FontWeight::BOLD))
         .when(s.italic, |d| d.italic())
         .when(s.underline, |d| d.underline())
-        .child(s.name.clone())
+        .child(s.name.clone());
+    fonts::lettered(s.font.clone(), text)
 }
 
 /// An entry that shows on the page what it would do.
@@ -140,6 +168,25 @@ fn style_choices(shell: &Shell) -> Choices {
         ]),
     )
     .width(290.)
+}
+
+fn line_kinds(shell: &Shell) -> Choices {
+    let [top, left, bottom, right, between] = shell.word_ribbon.state.home.lines;
+    let box_ = top && left && bottom && right;
+    let on = |lines| match lines {
+        TextLines::Bottom => bottom,
+        TextLines::Top => top,
+        TextLines::Left => left,
+        TextLines::Right => right,
+        TextLines::Inside => between,
+        TextLines::Outside => box_ && !between,
+        TextLines::All => box_ && between,
+        TextLines::None => false,
+    };
+    let kinds = LINES.map(|(l, name)| choice(name, C::Home(H::Lines(l))).on(on(l)));
+    let more = Entry::new("Borders and Shading…")
+        .does(C::Layout(LayoutCommand::Dialog(LayoutDialog::Borders)));
+    choices(kinds.into_iter().chain([Entry::line(), more]))
 }
 
 fn colors(
@@ -228,12 +275,20 @@ impl Shell {
                 Field::new("font", "Font", font, 130.)
                     .letters("FF")
                     .help("The font of the selected text.")
-                    .drop(|shell, _| {
-                        let now = shell.text_format().font.clone();
-                        choices(FONTS.map(|name| {
-                            choice(name, C::Home(H::Font(name))).on(now.as_deref() == Some(name))
-                        }))
-                    })
+                    .opens(pickers::fonts(
+                        |shell| {
+                            let now = shell.text_format().font.clone();
+                            (now.unwrap_or_default().into(), None)
+                        },
+                        |picked| {
+                            let set = |name: &str| C::Home(H::Font(fonts::name(name)));
+                            Some(match picked {
+                                fonts::Picked::Try(name) => try_out(set(&name)),
+                                fonts::Picked::Leave => end_try(),
+                                fonts::Picked::Choose(name) => set(&name).into(),
+                            })
+                        },
+                    ))
                     .into(),
                 Field::new("size", "Font Size", size, 52.)
                     .letters("FS")
@@ -323,6 +378,7 @@ impl Shell {
                     home.raised == Some(true),
                     C::Home(H::Raise(true)).into(),
                 ),
+                super::word_design_text::button().into(),
                 Button::new("highlight", "highlighter", "Text Highlight Color")
                     .letters("I")
                     .help("Marks the text like a pen.")
@@ -431,6 +487,21 @@ impl Shell {
                                     .chain(parts),
                             )
                         })
+                        .into(),
+                    Button::new("para-shading", "paint-bucket", "Shading")
+                        .letters("H")
+                        .help("A color behind the paragraphs, or the selected cells.")
+                        .color(state.home.shading)
+                        .drop(|shell, _| {
+                            let now = shell.word_ribbon.state.home.shading;
+                            colors(&PAPERS, now, H::Shading)
+                        })
+                        .into(),
+                    Button::new("para-lines", "borders", "Borders")
+                        .letters("B")
+                        .on(state.home.lines.contains(&true))
+                        .help("Lines around the paragraphs, or the selected cells.")
+                        .drop(|shell, _| line_kinds(shell))
                         .into(),
                 ],
             ])

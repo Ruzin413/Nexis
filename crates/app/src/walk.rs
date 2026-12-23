@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ed_model::doc::{Doc as WordDoc, Inline, Paragraph};
-use ed_model::sheet::{CellRef, Workbook};
+use ed_model::sheet::{Border, CellRef, Style, Themed, Workbook, face_of};
 use ed_model::slides::Presentation;
 use ed_ui::actions::SlideViewCommand;
 use ed_ui::shell::ribbon::Step;
@@ -24,7 +24,9 @@ use gpui::{AnyWindowHandle, AsyncApp, FocusHandle, Keystroke, Window};
 use super::*;
 #[path = "walk_first.rs"]
 mod first;
-use first::{First, Situation};
+use first::{First, Only, Situation};
+#[path = "walk_windows.rs"]
+mod several;
 
 use crate::files::sheet_file::{SheetFile, read_xlsx};
 use crate::files::slides_file::{SlidesFile, blank as blank_slides, read_pptx};
@@ -42,9 +44,6 @@ const ASK_FOR_FILES: [&str; 5] = [
     "sheet-background",
     "sheet-pictures",
 ];
-
-/// Pressed only with `NEXIS_WALK_CLIPBOARD=1` set.
-const CLIPBOARD: [&str; 3] = ["paste", "cut", "copy"];
 
 /// No step takes longer, so a window of the system must have opened.
 const STUCK: Duration = Duration::from_secs(20);
@@ -99,7 +98,9 @@ impl Sample {
     }
 
     /// Whether this is `before` again. Undo may leave a style in a Word file
-    /// that was added to its list, as Word does.
+    /// that was added to its list, as Word does, and in a presentation the
+    /// bytes of a sound or picture for doing it again. Those are in no file
+    /// that is saved then: `a_sound_is_kept_with_its_file` in ed-pptx.
     fn is_back_at(&self, before: &Sample) -> bool {
         match (self, before) {
             (Sample::Word(now), Sample::Word(before)) if now != before => {
@@ -107,6 +108,14 @@ impl Sample {
                 let mut kept = before.styles.iter();
                 if kept.all(|(id, style)| now.styles.get(id) == Some(style)) {
                     now.styles = before.styles.clone();
+                }
+                now == *before
+            }
+            (Sample::Slides(now, _), Sample::Slides(before, _)) if now != before => {
+                let mut now = now.clone();
+                let mut kept = before.media.iter();
+                if kept.all(|(key, media)| now.media.get(key) == Some(media)) {
+                    now.media = before.media.clone();
                 }
                 now == *before
             }
@@ -150,7 +159,11 @@ impl Sample {
             Sample::Sheet(wb) => wb
                 .sheets
                 .iter()
-                .map(|s| {
+                .enumerate()
+                .map(|(i, s)| {
+                    let spot = in_a_file.then(|| spot_in_a_file(wb, i));
+                    let spot = spot.unwrap_or_else(|| s.spot.clone());
+                    let s = ed_model::sheet::Sheet { spot, ..s.clone() };
                     let text = with_styles(&format!("{s:?}"), wb);
                     let text = text.replace("number_format: \"General\"", "number_format: \"\"");
                     tell(without_chance(&text))
@@ -248,6 +261,80 @@ fn quoted_length(text: &str) -> Option<usize> {
     })
 }
 
+/// Where the user was on a sheet, as a file says it: what shows first comes
+/// after the frozen cells, and one sheet is open, the first one that shows
+/// when none says so.
+fn spot_in_a_file(wb: &Workbook, sheet: usize) -> ed_model::sheet::Spot {
+    let s = &wb.sheets[sheet];
+    let mut spot = s.spot.clone();
+    spot.corner.row = spot.corner.row.max(s.frozen.rows);
+    spot.corner.col = spot.corner.col.max(s.frozen.cols);
+    let shown = |s: &ed_model::sheet::Sheet| s.tab.is_shown();
+    let mut sheets = wb.sheets.iter();
+    let open = sheets.position(|s| s.spot.open && shown(s));
+    let open = open.or_else(|| wb.sheets.iter().position(shown));
+    spot.open = open == Some(sheet);
+    spot
+}
+
+#[test]
+fn a_file_says_which_sheet_is_open() {
+    let mut wb = ed_grid::Book::new().workbook().clone();
+    let mut second = wb.sheets[0].clone();
+    second.name = "Second".into();
+    second.frozen.rows = 3;
+    wb.sheets.push(second);
+    let open = |wb: &Workbook| [0, 1].map(|i| spot_in_a_file(wb, i).open);
+    assert_eq!(open(&wb), [true, false]);
+    wb.sheets[1].spot.open = true;
+    assert_eq!(open(&wb), [false, true]);
+    wb.sheets[1].spot.open = false;
+    wb.sheets[0].tab.state = ed_model::sheet::SheetState::Hidden;
+    assert_eq!(open(&wb), [false, true]);
+    // Scrolled away from what is frozen, the place counts.
+    let row = |wb: &Workbook| spot_in_a_file(wb, 1).corner.row;
+    assert_eq!(row(&wb), 3);
+    wb.sheets[1].spot.corner.row = 40;
+    assert_eq!(row(&wb), 40);
+}
+
+/// What a style takes from the theme counts only while it still has the
+/// color or font that stands for (see `Themed`); a file has only that.
+fn what_counts(s: &mut Style, wb: &Workbook) {
+    let (theme, t, b) = (&wb.theme, s.themed, &s.borders);
+    let line = |i: usize, b: Option<Border>| theme.stands(t.lines[i], b.and_then(|b| b.color));
+    let design = wb.design();
+    s.themed = Themed {
+        font: theme.stands(t.font, s.font_color),
+        fill: theme.stands(t.fill, s.fill_color),
+        pattern: theme.stands(t.pattern, s.pattern.and_then(|p| p.color)),
+        lines: [
+            line(0, b.left),
+            line(1, b.right),
+            line(2, b.top),
+            line(3, b.bottom),
+        ],
+        face: t
+            .face
+            .filter(|f| s.font_name.as_deref() == Some(face_of(&design, *f))),
+    };
+}
+
+#[test]
+fn a_font_of_the_theme_counts_while_it_is_there() {
+    let wb = ed_grid::Book::new().workbook().clone();
+    let mut s = Style {
+        font_name: Some("Calibri".into()),
+        ..Style::default()
+    };
+    s.themed.face = Some(ed_model::sheet::ThemeFace::Minor);
+    what_counts(&mut s, &wb);
+    assert!(s.themed.face.is_some());
+    s.font_name = Some("Mangal".into());
+    what_counts(&mut s, &wb);
+    assert_eq!(s.themed.face, None);
+}
+
 /// The styles themselves in place of their numbers.
 fn with_styles(text: &str, wb: &Workbook) -> String {
     const STYLE: &str = "StyleId(";
@@ -264,8 +351,12 @@ fn with_styles(text: &str, wb: &Workbook) -> String {
         // No font means that of the first style.
         let first = wb.styles.first();
         let style = style.cloned().map(|mut s| {
-            s.font_name = s.font_name.or(first.and_then(|f| f.font_name.clone()));
+            if s.font_name.is_none() {
+                s.font_name = first.and_then(|f| f.font_name.clone());
+                s.themed.face = first.and_then(|f| f.themed.face);
+            }
             s.font_size = s.font_size.or(first.and_then(|f| f.font_size));
+            what_counts(&mut s, wb);
             s
         });
         let _ = write!(out, "{style:?}");
@@ -352,10 +443,12 @@ fn as_in_a_file(text: &str, kind: Kind) -> String {
         }
     }
     // Every object needs a name in a file.
-    let mut out = out
-        .replace("name: \"Chart 1\"", "name: \"\"")
-        .replace("name: \"Text Box 1\"", "name: \"\"")
-        .replace("name: \"Picture 1\"", "name: \"\"");
+    let mut out = out;
+    for name in ["Chart", "Text Box", "Picture"] {
+        for number in 1..=3 {
+            out = out.replace(&format!("name: \"{name} {number}\""), "name: \"\"");
+        }
+    }
     if kind == Kind::Excel {
         out = without_numbers_of_shapes(&out);
         // `refs` have the cells of a chart; those in its XML can be old.
@@ -599,6 +692,12 @@ impl Parts {
                 if first == First::AllObjects {
                     select_all_shapes(view.editor_mut());
                 }
+                if first == First::Picture {
+                    let made = view
+                        .editor_mut()
+                        .insert_picture(PICTURE.to_vec(), "A picture");
+                    made.expect("a picture");
+                }
                 if first == First::Comment {
                     let _ = {
                         let by = ed_model::slides::CommentAuthor::new("Nexis");
@@ -640,6 +739,22 @@ impl Parts {
                 _ => {}
             }
         })
+    }
+
+    /// Whether something was put in beside `sample`, and is selected.
+    fn has_new_thing(&self, sample: &Sample, cx: &App) -> bool {
+        let selected = match sample {
+            Sample::Sheet(_) => true,
+            Sample::Slides(..) => {
+                let slides = self.slides.read(cx);
+                slides.editor().selected_shapes().len() == 1
+            }
+            Sample::Word(_) => {
+                let word = self.document.read(cx).word();
+                word.is_some_and(|e| e.selected_object().is_some())
+            }
+        };
+        selected && self.now(sample, cx) != *sample
     }
 
     /// What the window has now, of the kind of `sample`.
@@ -864,19 +979,30 @@ fn samples() -> Vec<Sample> {
 
 /// Why a button is not pressed here, if it is not: it leaves the window.
 fn goes_outside(step: &Step) -> Option<&'static str> {
+    use ed_ui::actions::{DesignCommand as D, PageCommand as P, WordObjectCommand as W};
     if let Some(why) = step.not() {
         return Some(why);
     }
     if ASK_FOR_FILES.contains(&step.button.as_ref()) {
         return Some("asks Windows for a file");
     }
-    if CLIPBOARD.contains(&step.button.as_ref())
-        && std::env::var_os("NEXIS_WALK_CLIPBOARD").is_none()
+    if let Some(ed_ui::SheetCommand::Page(P::BrowseTheme | P::SaveTheme | P::HeaderPicture)) =
+        step.sheet()
     {
-        return Some("uses the clipboard of this PC, which may hold something of the user's");
+        return Some("asks Windows for a file");
     }
     match step.event()? {
         ShellEvent::File(_) => Some("a command for files"),
+        ShellEvent::Word(
+            ed_ui::WordCommand::Object(W::File | W::OpenFile)
+            | ed_ui::WordCommand::Design(D::BrowseTheme | D::SaveTheme),
+        ) => Some("asks Windows for a file"),
+        ShellEvent::Word(ed_ui::WordCommand::Object(W::Screen)) => {
+            Some("takes pictures of the windows of the user")
+        }
+        ShellEvent::Word(ed_ui::WordCommand::Design(D::AskDefault)) => {
+            Some("changes every new document")
+        }
         ShellEvent::Slides(
             SlideCommand::Picture
             | SlideCommand::FillPicture
@@ -912,14 +1038,38 @@ async fn walk(
     // The test program has written the name of the test and no end of the line.
     println!();
     let only = std::env::var("NEXIS_WALK").unwrap_or_default();
+    let everything = !only.is_empty() || std::env::var_os("NEXIS_WALK_ALL").is_some();
     let mut number = 0;
     for sample in samples().into_iter().filter(|s| s.kind() == kind) {
-        for situation in first::situations(kind) {
+        // Those that could be pressed in a situation before.
+        let mut could = BTreeSet::new();
+        for (round, situation) in first::situations(kind).into_iter().enumerate() {
             ready(&parts, window, &sample, situation, cx).await;
+            if matches!(situation.only, Only::Thing(_)) {
+                let there = cx.update(|cx| parts.has_new_thing(&sample, cx));
+                if from == 0 && !there {
+                    let name = situation.name();
+                    println!("{WRONG}{name}: (test): the thing is not there or not selected");
+                }
+            }
             let steps = parts.shell.update(cx, |s, cx| s.steps(cx));
+            let mut entries = HashMap::new();
+            let before = could.clone();
             for step in steps {
                 let name = told_name(&step);
-                if situation.tab.is_some_and(|t| t != first::tab_of(&name)) {
+                if step.not().is_none() {
+                    could.insert(name.clone());
+                }
+                let pressed = match situation.only {
+                    Only::All => everything || is_turn(&name, round, &mut entries),
+                    Only::Tab(tab) => tab == first::tab_of(&name),
+                    Only::Group(group) => name.starts_with(group),
+                    Only::Thing(_) => {
+                        step.not().is_none()
+                            && (first::is_for_things(&name) || !before.contains(&name))
+                    }
+                };
+                if !pressed {
                     continue;
                 }
                 let name = format!("{}: {name}", situation.name());
@@ -951,6 +1101,38 @@ async fn walk(
     }
     *under.lock().unwrap() = None;
     println!("{DONE}{number}");
+}
+
+/// Long lists do much the same with every entry: the first three are pressed
+/// in all of the usual situations, each other one in one of them.
+fn is_turn(name: &str, round: usize, entries: &mut HashMap<String, usize>) -> bool {
+    let Some((list, _)) = name
+        .rsplit_once(" \u{203a} ")
+        .filter(|(list, _)| list.matches('\u{203a}').count() >= 2)
+    else {
+        return true;
+    };
+    let count = entries.entry(list.to_owned()).or_default();
+    *count += 1;
+    *count <= 3 || *count % EVERY.len() == round
+}
+
+#[test]
+fn every_entry_of_a_list_has_its_turn() {
+    let turns = |name: &dyn Fn(usize) -> String| -> Vec<usize> {
+        let mut pressed = vec![0; 9];
+        for round in 0..EVERY.len() {
+            let mut entries = HashMap::new();
+            for (i, pressed) in pressed.iter_mut().enumerate() {
+                *pressed += usize::from(is_turn(&name(i), round, &mut entries));
+            }
+        }
+        pressed
+    };
+    let list = turns(&|i| format!("Home › Font › Size › {i}"));
+    assert_eq!(list, [4, 4, 4, 1, 1, 1, 1, 1, 1]);
+    let buttons = turns(&|i| format!("Home › Font › {i}"));
+    assert_eq!(buttons, [4; 9]);
 }
 
 /// Presses the buttons `names` once more, each after what gives it something
@@ -1074,7 +1256,9 @@ async fn do_firsts(
             First::Draw => {
                 cx.update(|cx| parts.first(First::Draw, cx));
                 settle(window, cx).await;
-                click(window, gpui::point(px(700.0), px(500.0)), cx).await;
+                // On the cells also where the screen, and so the window, is
+                // no wider than 1024 pixels: the chat takes 425 of them.
+                click(window, gpui::point(px(300.0), px(500.0)), cx).await;
             }
             First::Key(key) => {
                 let pressed = window.update(cx, |_, window, cx| {
@@ -1216,6 +1400,9 @@ async fn ready(
 ) {
     let chosen = situation.chosen;
     let put = window.update(cx, |_, window, cx| {
+        assert!(ed_ui::clipboard::is_own(), "that of the PC is the user's");
+        let text = gpui::ClipboardItem::new_string("Pasted पाठ".into());
+        ed_ui::clipboard::write(cx, text);
         parts.put(sample, chosen, window, cx);
     });
     put.expect("the window is there");
@@ -1622,6 +1809,7 @@ fn press_in_a_process(
             .env("NEXIS_WALK_KIND", kind)
             .env("NEXIS_WALK_FROM", from.to_string())
             .env("NEXIS_WALK_AGAIN", again)
+            .env("NEXIS_CLIPBOARD", "own")
             .output()
             .expect("it starts");
         let text = String::from_utf8_lossy(&out.stdout);
@@ -1712,6 +1900,19 @@ fn in_a_process_of_its_own() {
             }
         }
     });
+    hidden(async move |parts, window, cx| {
+        let again = std::env::var("NEXIS_WALK_AGAIN").unwrap_or_default();
+        let again: Vec<_> = again.lines().map(str::to_owned).collect();
+        if again.is_empty() {
+            walk(kind, from, parts, window, under, cx).await;
+        } else {
+            walk_again(kind, from, &again, parts, window, under, cx).await;
+        }
+    });
+}
+
+/// Runs the program with a window nobody sees, until `run` ends.
+fn hidden(run: impl AsyncFnOnce(Parts, AnyWindowHandle, &mut AsyncApp) + 'static) {
     gpui_platform::application()
         .with_assets(Icons)
         .run(move |cx: &mut App| {
@@ -1748,13 +1949,7 @@ fn in_a_process_of_its_own() {
                 let now = window.update(cx, |_, window, _| window.viewport_size());
                 let now = now.expect("the window is there");
                 assert!(now.width > px(1000.0) && now.height > px(600.0), "{now:?}");
-                let again = std::env::var("NEXIS_WALK_AGAIN").unwrap_or_default();
-                let again: Vec<_> = again.lines().map(str::to_owned).collect();
-                if again.is_empty() {
-                    walk(kind, from, parts, window.into(), under, cx).await;
-                } else {
-                    walk_again(kind, from, &again, parts, window.into(), under, cx).await;
-                }
+                run(parts, window.into(), cx).await;
                 cx.update(|cx| cx.quit());
             })
             .detach();

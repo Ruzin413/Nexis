@@ -424,6 +424,7 @@ pub(crate) fn read_rpr(element: &str, w: &W, part: &str) -> Result<CharFormat, E
                 f.language_cs = xml::get(&attrs, "bidi").map(str::to_string);
             }
             "noProof" => f.no_proof = Some(toggle(val)),
+            "cs" => f.complex = Some(toggle(val)),
             "highlight" => f.highlight = val.and_then(|v| lookup(HIGHLIGHTS, v)),
             "u" => f.underline = val.map(underline),
             "vertAlign" => {
@@ -763,6 +764,7 @@ pub(crate) fn write_rpr(f: &CharFormat, w: &W, doc: &Doc) -> Result<String, Erro
         ("strike", f.strike, was.strike),
         ("dstrike", f.double_strike, was.double_strike),
         ("noProof", f.no_proof, was.no_proof),
+        ("cs", f.complex, was.complex),
     ] {
         if now != then {
             edits.push((local, toggle_edit(w, local, now)));
@@ -775,6 +777,8 @@ pub(crate) fn write_rpr(f: &CharFormat, w: &W, doc: &Doc) -> Result<String, Erro
                 let (v, theme, tint, shade) = match c {
                     Color::Auto => ("auto".to_string(), None, None, None),
                     Color::Rgb(v) => (format!("{v:06X}"), None, None, None),
+                    // `w:themeTint` counts in another way.
+                    Color::Mixed { .. } => (format!("{:06X}", doc.color_rgb(c)), None, None, None),
                     Color::Theme { color, tint, shade } => (
                         format!("{:06X}", doc.color_rgb(c)),
                         Some(name_of(THEME_COLORS, *color).to_string()),

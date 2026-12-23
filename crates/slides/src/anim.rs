@@ -7,8 +7,8 @@ use std::ops::Range;
 use ed_model::doc::{Color, Theme};
 use ed_model::slide_ops::SlideOp;
 use ed_model::slides::{
-    Animation, AnimationEffect, AnimationKind, AnimationStart, ColorMap, Edge, FOREVER,
-    Presentation, ShapeId, Slide, SlideError, SlideId, Timed, resolve_rgb,
+    Animation, AnimationEffect, AnimationKind, AnimationStart, ClipCall, ColorMap, Edge, FOREVER,
+    Presentation, ShapeId, Slide, SlideError, SlideId, Timed, resolve_rgb, sort_by_trigger,
 };
 use ed_pptx::effects::{self, Act, Effect, ToColor};
 use ed_render::Rect;
@@ -104,6 +104,7 @@ impl<S: Shaper> SlideEditor<S> {
         };
         let mut animations = self.animations().to_vec();
         change(&mut animations);
+        sort_by_trigger(&mut animations);
         if animations == self.animations() {
             return Ok(());
         }
@@ -143,6 +144,40 @@ impl<S: Shaper> SlideEditor<S> {
                 a.start = start;
             }
         })
+    }
+
+    /// Makes the chosen effects wait for a click on this shape, or play with
+    /// the slide's own again.
+    pub fn set_animation_trigger(&mut self, trigger: Option<ShapeId>) -> Result<(), SlideError> {
+        let chosen = self.chosen_animations();
+        let old = self.animations();
+        let mut then = chosen.iter().filter_map(|i| old.get(*i).cloned());
+        let last = then.next_back().map(|a| Animation { trigger, ..a });
+        let new = trigger.is_some_and(|_| old.iter().all(|a| a.trigger != trigger));
+        self.change_animations("Animation Trigger", |all| {
+            // They go to the end of those they are with now.
+            let mut moved = Vec::new();
+            for i in chosen.iter().rev() {
+                if all[*i].trigger != trigger {
+                    moved.push(all.remove(*i));
+                }
+            }
+            for (i, mut a) in moved.into_iter().rev().enumerate() {
+                a.trigger = trigger;
+                if new && i == 0 {
+                    a.start = AnimationStart::OnClick;
+                }
+                all.push(a);
+            }
+        })?;
+        if let ([_], Some(last)) = (chosen.as_slice(), last)
+            && let Some(i) = self.animations().iter().rposition(|a| {
+                (a.shape, a.trigger, &a.effect) == (last.shape, last.trigger, &last.effect)
+            })
+        {
+            self.choose_animation(i);
+        }
+        Ok(())
     }
 
     /// Milliseconds. An effect without movement has none.
@@ -199,9 +234,48 @@ pub struct Playback {
     /// What each does, one run of it.
     effects: Vec<Option<Effect>>,
     steps: Vec<Vec<Timed>>,
+    /// The shapes that play steps of their own when clicked.
+    triggers: Vec<(ShapeId, Vec<Vec<Timed>>)>,
+    /// What each does with the clip of its shape.
+    calls: Vec<Option<(ShapeId, ClipCall)>>,
     /// Where the animated shapes are.
     frames: HashMap<ShapeId, Rect>,
     size: (f32, f32),
+}
+
+/// Something to do with a video or sound during the show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Due {
+    /// The same for as long as it is due: the click on a trigger, by when it
+    /// was, the step and the effect.
+    pub key: (Option<u32>, usize, usize),
+    pub shape: ShapeId,
+    pub call: ClipCall,
+    /// Milliseconds ago; `u32::MAX` when it is long over.
+    pub since: u32,
+}
+
+/// A click on a shape that plays effects, during the show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fired {
+    /// Which of the slide's triggers, and which of its steps.
+    pub trigger: usize,
+    pub step: usize,
+    /// The slide's own step under way at the click.
+    pub after: usize,
+    /// When, on a clock of the caller in milliseconds.
+    pub at: u32,
+    /// A later click on the same shape ended its movement.
+    pub over: bool,
+}
+
+impl Fired {
+    fn since(&self, clock: u32) -> u32 {
+        match self.over {
+            true => u32::MAX,
+            false => clock.saturating_sub(self.at),
+        }
+    }
 }
 
 /// What an effect does, by its markup or that of its preset.
@@ -243,6 +317,15 @@ impl Playback {
         play
     }
 
+    /// The same with the steps of triggers after the slide's own, as if each
+    /// were clicked in turn.
+    pub fn all(pres: &Presentation, slide: SlideId, scene: &SlideScene) -> Playback {
+        let mut play = Playback::of(pres, slide, scene);
+        let own = std::mem::take(&mut play.triggers);
+        play.steps.extend(own.into_iter().flat_map(|t| t.1));
+        play
+    }
+
     /// The same with only the effects at these places in the slide's list.
     pub fn only(
         pres: &Presentation,
@@ -250,7 +333,7 @@ impl Playback {
         scene: &SlideScene,
         effects: &[usize],
     ) -> Playback {
-        let mut play = Playback::of(pres, slide, scene);
+        let mut play = Playback::all(pres, slide, scene);
         for step in &mut play.steps {
             step.retain(|t| effects.contains(&t.index));
             // They begin at once.
@@ -267,13 +350,16 @@ impl Playback {
 
     pub fn new(slide: &Slide, scene: &SlideScene) -> Playback {
         let steps = slide.animation_steps();
-        if steps.iter().all(Vec::is_empty) {
+        let triggers = slide.triggered_steps();
+        if steps.iter().all(Vec::is_empty) && triggers.is_empty() {
             return Playback {
                 steps,
                 ..Playback::default()
             };
         }
         let mut frames = HashMap::new();
+        let calls = slide.animations.iter();
+        let calls = calls.map(|a| Some((a.shape, a.call()?))).collect();
         let mut animations = slide.animations.clone();
         for a in &mut animations {
             // An effect inside a group is played on the whole of it.
@@ -296,7 +382,9 @@ impl Playback {
         Playback {
             effects: effects.collect(),
             animations,
+            calls,
             steps,
+            triggers,
             frames,
             size: (scene.width, scene.height),
         }
@@ -305,6 +393,26 @@ impl Playback {
     /// Clicks the slide takes before the show moves on.
     pub fn clicks(&self) -> usize {
         self.steps.len().saturating_sub(1)
+    }
+
+    /// The shapes that play effects when clicked, with how many clicks in
+    /// a row each has something for.
+    pub fn triggers(&self) -> impl Iterator<Item = (ShapeId, usize)> {
+        self.triggers.iter().map(|t| (t.0, t.1.len()))
+    }
+
+    /// Whether something of a click on a trigger still moves.
+    pub fn is_moving(&self, fired: &Fired, clock: u32) -> bool {
+        let since = fired.since(clock);
+        let mut step = self.fired_step(fired).iter();
+        step.any(|t| since < t.to || self.animations[t.index].repeat == FOREVER)
+    }
+
+    fn fired_step(&self, fired: &Fired) -> &[Timed] {
+        let steps = self.triggers.get(fired.trigger).map(|t| &t.1);
+        steps
+            .and_then(|s| s.get(fired.step))
+            .map_or(&[], Vec::as_slice)
     }
 
     /// Milliseconds a step takes; step 0 plays by itself.
@@ -322,18 +430,73 @@ impl Playback {
     /// How each animated shape shows `ms` into step `step`: `None` when it
     /// is not there. Shapes that are not in the result show as they are.
     pub fn at(&self, step: usize, ms: u32) -> HashMap<ShapeId, Option<Shown>> {
-        // Shapes with whether they are there.
+        self.after_clicks(step, ms, &[], 0)
+    }
+
+    /// What is to be done with videos and sounds by now, in its order.
+    pub fn calls(&self, step: usize, ms: u32, fired: &[Fired], clock: u32) -> Vec<Due> {
+        if self.calls.iter().all(Option::is_none) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut add = |at: Option<u32>, n: usize, effects: &[Timed], ms: u32| {
+            for t in effects.iter().filter(|t| t.from <= ms) {
+                if let Some((shape, call)) = self.calls[t.index] {
+                    let since = if ms == u32::MAX { ms } else { ms - t.from };
+                    let key = (at, n, t.index);
+                    out.push(Due {
+                        key,
+                        shape,
+                        call,
+                        since,
+                    });
+                }
+            }
+        };
+        for (n, own) in self.steps.iter().enumerate().take(step + 1) {
+            add(None, n, own, if n < step { u32::MAX } else { ms });
+            for f in fired.iter().filter(|f| f.after == n) {
+                add(Some(f.at), f.step, self.fired_step(f), f.since(clock));
+            }
+        }
+        out
+    }
+
+    /// The same after clicks on triggers, in the order they were made, when
+    /// the clock they are measured by shows `clock`.
+    pub fn after_clicks(
+        &self,
+        step: usize,
+        ms: u32,
+        fired: &[Fired],
+        clock: u32,
+    ) -> HashMap<ShapeId, Option<Shown>> {
+        // Shapes with whether they are there. Before its first effect one is
+        // hidden if that brings it in.
         let mut all: HashMap<ShapeId, (Shown, bool)> = HashMap::new();
-        for (n, steps) in self.steps.iter().enumerate() {
-            for t in steps {
+        let own = self.triggers.iter().flat_map(|t| &t.1);
+        for t in self.steps.iter().chain(own).flatten() {
+            let a = &self.animations[t.index];
+            let first = (Shown::default(), a.kind != AnimationKind::Entrance);
+            all.entry(a.shape).or_insert(first);
+        }
+        // What has begun, in its order, and for how long.
+        let mut begun: Vec<(&[Timed], u32)> = Vec::new();
+        for (n, own) in self.steps.iter().enumerate().take(step + 1) {
+            begun.push((own, if n < step { u32::MAX } else { ms }));
+            let clicks = fired.iter().filter(|f| f.after == n);
+            begun.extend(clicks.map(|f| (self.fired_step(f), f.since(clock))));
+        }
+        for (effects, ms) in begun {
+            for t in effects {
                 let a = &self.animations[t.index];
-                // Before its first effect: hidden if that brings it in.
-                let first = (Shown::default(), a.kind != AnimationKind::Entrance);
-                let (shown, seen) = all.entry(a.shape).or_insert(first);
-                if n > step || (n == step && ms < t.from) {
+                let Some((shown, seen)) = all.get_mut(&a.shape) else {
+                    continue;
+                };
+                if ms < t.from {
                     continue;
                 }
-                let since = if n < step { u32::MAX } else { ms - t.from };
+                let since = if ms == u32::MAX { ms } else { ms - t.from };
                 let frame = self.frames.get(&a.shape).copied().unwrap_or_default();
                 match &self.effects[t.index] {
                     Some(e) => {
@@ -361,8 +524,15 @@ impl Playback {
     /// The slide's items at that moment, back to front: ranges of
     /// [`SlideScene::items`] that show the same way.
     pub fn parts(&self, scene: &SlideScene, step: usize, ms: u32) -> Vec<(Range<usize>, Shown)> {
+        Self::ranges(scene, &self.at(step, ms))
+    }
+
+    /// The same for what [`Playback::after_clicks`] says of the shapes.
+    pub fn ranges(
+        scene: &SlideScene,
+        now: &HashMap<ShapeId, Option<Shown>>,
+    ) -> Vec<(Range<usize>, Shown)> {
         let still = Shown::default();
-        let now = self.at(step, ms);
         let mut out: Vec<(Range<usize>, Shown)> = Vec::new();
         let mut add = |range: Range<usize>, shown: Shown| match out.last_mut() {
             _ if range.is_empty() => {}

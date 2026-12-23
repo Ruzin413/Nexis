@@ -13,8 +13,12 @@ pub enum SlideReviewCommand {
     Spelling,
     /// The rules, corrections and words of the user.
     Proofing,
+    /// Other words for the one at the caret.
+    Thesaurus,
     /// Asks which language the chosen text is in.
     Language,
+    /// Opens or closes the pane that compares with another file.
+    Compare,
     /// Opens a pane beside the slide, or closes it.
     Pane(SlideReviewPane),
 }

@@ -6,6 +6,7 @@ use gpui::{
 };
 
 use crate::icons::{LOGO, icon};
+use crate::names::Named;
 use crate::prompt::{Prompt, Submitted};
 use crate::shell::Kind;
 use crate::theme::{self, rgb};
@@ -108,6 +109,7 @@ impl Home {
     ) -> impl IntoElement {
         div()
             .id(title)
+            .named(title)
             .flex()
             .flex_col()
             .items_center()
@@ -223,6 +225,7 @@ impl Render for Home {
             ));
         let settings = div()
             .id("home-settings")
+            .named("Settings")
             .absolute()
             .top_3()
             .right_4()
@@ -367,6 +370,7 @@ pub fn text_button(
             theme::TEXT
         }))
         .hover(|s| s.opacity(0.85))
+        .named(label)
         .child(label)
 }
 
@@ -409,6 +413,7 @@ pub fn recent_list<V: EventEmitter<E> + 'static, E: 'static>(
         };
         div()
             .id(("recent", i))
+            .named_as(gpui::Role::ListItem, row.name.clone())
             .flex()
             .items_center()
             .gap_3()

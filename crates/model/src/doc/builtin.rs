@@ -67,6 +67,21 @@ impl Doc {
                 s.para.keep_next = Some(true);
                 (s.chars.bold, s.chars.bold_cs) = (Some(true), Some(true));
             }
+            "table of authorities" => {
+                s = style("TableofAuthorities", "table of authorities");
+                s.para.space_after = Some(0);
+                s.para.indent_left = Some(220);
+                s.para.indent_first = Some(-220);
+            }
+            "toa heading" => {
+                s = style("TOAHeading", "toa heading");
+                s.para.space_before = Some(120);
+                s.para.keep_next = Some(true);
+                (s.chars.bold, s.chars.bold_cs) = (Some(true), Some(true));
+                (s.chars.size, s.chars.size_cs) = (Some(24), Some(24));
+                s.chars.font = Some(FontRef::Theme(ThemeFont::MajorHAnsi));
+                s.chars.font_cs = Some(FontRef::Theme(ThemeFont::MajorBidi));
+            }
             // Unlike Word's own, which leaves this to the author: the first
             // line hangs out, as the usual styles for sources want it.
             "bibliography" => {

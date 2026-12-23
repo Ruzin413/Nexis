@@ -708,7 +708,7 @@ fn format_numeric(value: f64, minus: bool, toks: &[Tok]) -> String {
     out
 }
 
-fn group_thousands(s: &str) -> String {
+pub(crate) fn group_thousands(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
     let digits = chars.iter().filter(|c| c.is_ascii_digit()).count();
     let mut out = String::new();

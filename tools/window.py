@@ -11,6 +11,8 @@ the PC: several at once, while the user works.
               list, field or button of a dialog. press=Tab:Table says the kind,
               press=Table#2 the second one of that name; shift+press and
               right=Name work too
+              "Paste (list)" is the arrow of a button that has one, "Font (more)"
+              the small one in the corner of a group
         names  prints all that can be pressed now: kind, place, name
               names=font only those with "font" in them
         key=ctrl+b  key=enter  type=text (any language)  wait=500  shot=name.png
@@ -18,8 +20,8 @@ the PC: several at once, while the user works.
     python tools/window.py end <number>       ends it, whatever it asks
     python tools/window.py list
 
-At most four are open at once, as each takes 100 to 300 MB: end yours when you
-have looked. One without a step for 15 minutes is ended. Each window has a clipboard
+At most four are open at once, eight when 2 GB are free: end yours when you
+have looked. One without a step for 8 minutes is ended. Each window has a clipboard
 of its own; an older Nexis that would use the one of the PC is refused Ctrl+C, X
 and V, and it has no names either. Smoothness and typing speed cannot be measured
 here: nothing is shown on the screen. What has no name yet, like the menus of a
@@ -41,7 +43,7 @@ from ctypes import wintypes as w
 from pathlib import Path
 
 DESKTOP = "NexisTest"
-MOST, FORGOTTEN = 4, 900
+FEW, MOST, FORGOTTEN = 4, 8, 480
 KEPT = Path(__file__).resolve().parent.parent / "target" / "checks" / "windows"
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -144,6 +146,18 @@ def alive(pid):
     return running
 
 
+class Memory(ctypes.Structure):
+    _fields_ = [("size", w.DWORD), ("load", w.DWORD), ("all", ctypes.c_uint64), ("free", ctypes.c_uint64),
+                ("rest", ctypes.c_uint64 * 5)]
+
+
+def free():
+    """Memory that is free, in MB."""
+    state = Memory(size=ctypes.sizeof(Memory))
+    kernel32.GlobalMemoryStatusEx(ctypes.byref(state))
+    return state.free // 2**20
+
+
 def opened():
     """The windows that are open, without those that ended or were forgotten."""
     still = []
@@ -180,16 +194,16 @@ def start(words):
     if exe is None or not exe.exists():
         raise Failed("say which nexis.exe to start")
     patience = time.time() + 300
-    while len(opened()) >= MOST:
+    while len(opened()) >= (MOST if free() > 2000 else FEW):
         if time.time() > patience:
-            raise Failed(f"{MOST} windows are open already: {opened()}")
+            raise Failed(f"too many windows are open already: {opened()}")
         time.sleep(2)
     data = data or Path(tempfile.mkdtemp(prefix="nexis-window-"))
     data.mkdir(parents=True, exist_ok=True)
     place = desktop()
     KEPT.mkdir(parents=True, exist_ok=True)
     names = KEPT / f"{os.getpid()}-{time.time_ns()}.names"
-    os.environ |= {"LOCALAPPDATA": str(data), "NEXIS_CLIPBOARD": "own", "NEXIS_NAMES": str(names)}
+    os.environ |= {"LOCALAPPDATA": str(data), "NEXIS_CLIPBOARD": "own", "NEXIS_SILENT": "1", "NEXIS_NAMES": str(names)}
     startup = Startup(cb=ctypes.sizeof(Startup), desktop=DESKTOP)
     process = Process()
     line = ctypes.create_unicode_buffer(f'"{exe}"' + (f' "{file}"' if file else ""))
@@ -258,7 +272,20 @@ class Keyboard:
             AttachThreadInput(kernel32.GetCurrentThreadId(), self.thread, False)
 
 
+def alt_alone(window):
+    """Pressed and let go: Nexis asks for the keys held, so Alt is held for it in between."""
+    with Keyboard(window, [0x12]):
+        PostMessage(window, 0x104, 0x12, 0x20380001)
+        # What is sent overtakes what is posted: the second answer comes after the key.
+        answered(window)
+        answered(window)
+        SetKeyboardState((ctypes.c_char * 256)())
+        PostMessage(window, 0x105, 0x12, ctypes.c_int32(0xC0380001).value)
+
+
 def press(window, held, key):
+    if key == 0x12:
+        return alt_alone(window)
     alt = 0x12 in held
     scan = MapVirtualKey(key, 0) << 16 | (1 << 24 if key in FAR else 0) | (1 << 29 if alt else 0) | 1
     down, up = (0x104, 0x105) if alt else (0x100, 0x101)

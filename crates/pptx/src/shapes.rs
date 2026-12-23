@@ -18,7 +18,7 @@ use ed_model::slides::{Crop, Shape};
 use crate::props::{self, Ctx, attrs, emu, i32v, parts, set_children, toggle, u32v};
 use crate::text::{self, TextOut};
 use crate::xml::{self, Node};
-use crate::{Error, comments, form, look, masters};
+use crate::{Error, clips, comments, form, form_cell, look, masters};
 
 const TABLE_URI: &str = "http://schemas.openxmlformats.org/drawingml/2006/table";
 
@@ -106,9 +106,14 @@ fn read_style(element: &str, ctx: &Ctx) -> ShapeStyle {
     for c in &children {
         let t = c.text(element);
         let a = attrs(element, c);
-        let color = parts(t)
-            .ok()
-            .and_then(|(_, k)| props::read_color(k.first()?.text(t), ctx));
+        let index = u32v(xml::get(&a, "idx"));
+        let color = parts(t).ok().and_then(|(_, k)| {
+            let first = k.first()?;
+            // Office writes this black where the style gives nothing.
+            let nothing = index == Some(0) && first.local == "scrgbClr";
+            let color = props::read_color(first.text(t), ctx);
+            color.filter(|c| !(nothing && *c == Color::Rgb(0)))
+        });
         match c.local.as_str() {
             "lnRef" => {
                 st.line_ref = u32v(xml::get(&a, "idx")).unwrap_or(0);
@@ -117,6 +122,10 @@ fn read_style(element: &str, ctx: &Ctx) -> ShapeStyle {
             "fillRef" => {
                 st.fill_ref = u32v(xml::get(&a, "idx")).unwrap_or(0);
                 st.fill_color = color;
+            }
+            "effectRef" => {
+                st.effect_ref = u32v(xml::get(&a, "idx")).unwrap_or(0);
+                st.effect_color = color;
             }
             "fontRef" => {
                 st.font_major = match xml::get(&a, "idx") {
@@ -133,18 +142,23 @@ fn read_style(element: &str, ctx: &Ctx) -> ShapeStyle {
 }
 
 fn style_xml(st: &ShapeStyle) -> String {
-    let color = |c: &Option<Color>| c.as_ref().map(props::color_xml).unwrap_or_default();
+    let color = |c: &Option<Color>| match c {
+        Some(c) => props::color_xml(c),
+        None => r#"<a:scrgbClr r="0" g="0" b="0"/>"#.into(),
+    };
     let font = match st.font_major {
         Some(true) => "major",
         Some(false) => "minor",
         None => "none",
     };
     format!(
-        r#"<p:style><a:lnRef idx="{}">{}</a:lnRef><a:fillRef idx="{}">{}</a:fillRef><a:effectRef idx="0"><a:scrgbClr r="0" g="0" b="0"/></a:effectRef><a:fontRef idx="{font}">{}</a:fontRef></p:style>"#,
+        r#"<p:style><a:lnRef idx="{}">{}</a:lnRef><a:fillRef idx="{}">{}</a:fillRef><a:effectRef idx="{}">{}</a:effectRef><a:fontRef idx="{font}">{}</a:fontRef></p:style>"#,
         st.line_ref,
         color(&st.line_color),
         st.fill_ref,
         color(&st.fill_color),
+        st.effect_ref,
+        color(&st.effect_color),
         color(&st.font_color),
     )
 }
@@ -163,6 +177,7 @@ fn read_nv(element: &str, shape: &mut Shape, ctx: &Ctx) -> (bool, Vec<String>) {
             "cNvPr" => {
                 shape.name = xml::get(&a, "name").unwrap_or("").to_string();
                 shape.description = xml::get(&a, "descr").unwrap_or("").to_string();
+                shape.hidden = toggle(xml::get(&a, "hidden")).unwrap_or(false);
                 shape.link = kids(element, c)
                     .iter()
                     .find(|k| k.local == "hlinkClick")
@@ -331,6 +346,7 @@ fn read_at_depth(element: &str, id: ShapeId, ctx: &Ctx, media_of: MediaOf, depth
         "pic" => {
             let mut kind = None;
             let mut picture = None;
+            let mut clip = None;
             for c in &children {
                 let t = c.text(element);
                 match c.local.as_str() {
@@ -339,6 +355,9 @@ fn read_at_depth(element: &str, id: ShapeId, ctx: &Ctx, media_of: MediaOf, depth
                         if let Some(m) = media.first() {
                             kind = Some(m.clone());
                         }
+                        let all = parts(t).map(|p| p.1).unwrap_or_default();
+                        let own = child(&all, "nvPr");
+                        clip = own.and_then(|n| clips::read(n.text(t), ctx, media_of));
                     }
                     "blipFill" => picture = read_blip_fill(t, media_of),
                     "spPr" => {
@@ -348,8 +367,16 @@ fn read_at_depth(element: &str, id: ShapeId, ctx: &Ctx, media_of: MediaOf, depth
                     _ => {}
                 }
             }
+            let plays = |l: &ShapeLink| matches!(&l.target, LinkTarget::Other(raw) if raw.contains(clips::ACTION));
+            if clip.is_some() && shape.link.as_ref().is_some_and(plays) {
+                shape.link = None;
+            }
             shape.kind = match (kind, picture) {
                 (None, Some(p)) => ShapeKind::Picture(p),
+                (_, Some(p)) if clip.is_some() => ShapeKind::Picture(Picture {
+                    clip: clip.map(Arc::new),
+                    ..p
+                }),
                 (Some(k), _) => opaque(element, &k),
                 (None, None) => opaque(element, "linked picture"),
             };
@@ -494,18 +521,18 @@ fn read_table(element: &str, ctx: &Ctx) -> Option<SlideTable> {
                     let text = child(&tkids, "txBody")
                         .map(|b| text::read_body(b.text(element), ctx))
                         .unwrap_or_default();
-                    let fill = child(&tkids, "tcPr").and_then(|p| {
-                        let pt = p.text(element);
-                        props::fill_of(pt, &parts(pt).ok()?.1, ctx)
-                    });
-                    row.cells.push(SlideCell {
+                    let mut cell = SlideCell {
                         text,
                         grid_span: u32v(xml::get(&a, "gridSpan")).unwrap_or(1).max(1),
                         row_span: u32v(xml::get(&a, "rowSpan")).unwrap_or(1).max(1),
                         h_merge: toggle(xml::get(&a, "hMerge")).unwrap_or(false),
                         v_merge: toggle(xml::get(&a, "vMerge")).unwrap_or(false),
-                        fill,
-                    });
+                        ..SlideCell::new("")
+                    };
+                    if let Some(p) = child(&tkids, "tcPr") {
+                        form_cell::read(p.text(element), ctx, &mut cell);
+                    }
+                    row.cells.push(cell);
                 }
                 t.rows.push(row);
             }
@@ -523,6 +550,8 @@ pub(crate) struct ShapeOut<'a, 'b> {
     pub text: TextOut<'a, 'b>,
     /// The relationship id of a picture's media, added when needed.
     pub media_id: &'b mut dyn FnMut(&str) -> String,
+    /// The relationships of a clip; `None` where there can be none.
+    pub clip_ids: &'b mut dyn FnMut(&Clip) -> Option<clips::Ids>,
     /// The `cNvPr` id for a new shape.
     pub file_id: u32,
 }
@@ -553,6 +582,14 @@ pub(crate) fn write_shape(
     let s = match old.is_some_and(|o| o.description == new.description) {
         true => s,
         false => comments::set_description(s, &new.description)?,
+    };
+    let s = match old.is_some_and(|o| o.name == new.name) {
+        true => s,
+        false => comments::set_own(s, "name", Some(new.name.clone()))?,
+    };
+    let s = match old.is_some_and(|o| o.hidden == new.hidden) {
+        true => s,
+        false => comments::set_own(s, "hidden", new.hidden.then(|| "1".into()))?,
     };
     let s = match (old.and_then(|o| o.placeholder.as_ref()), &new.placeholder) {
         (Some(a), Some(b)) if a != b => masters::set_placeholder(s, b)?,
@@ -636,6 +673,12 @@ fn write_single(old: Option<&Shape>, new: &Shape, out: &mut ShapeOut) -> Result<
             _ => Ok(origin.to_string()),
         };
     }
+    // One from another slide, whose relationships are not here.
+    if let ShapeKind::Picture(new_picture) = &new.kind
+        && !matches!(&old.kind, ShapeKind::Picture(p) if p.clip.is_some() == new_picture.clip.is_some())
+    {
+        return generate(new, out);
+    }
     let (root, children) = parts(origin)?;
     let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
     let pr_name = match root.local.as_str() {
@@ -658,6 +701,15 @@ fn write_single(old: Option<&Shape>, new: &Shape, out: &mut ShapeOut) -> Result<
                 edits.push((x.range(), patch_xfrm(x.text(origin), t)?));
             }
         }
+    }
+    if old.style != new.style {
+        let style = new.style.as_ref().map(style_xml).unwrap_or_default();
+        let place = match (child(&children, "style"), child(&children, "spPr")) {
+            (Some(s), _) => s.range(),
+            (None, Some(p)) => p.end..p.end,
+            (None, None) => root.inner_end..root.inner_end,
+        };
+        edits.push((place, style));
     }
     match (&old.kind, &new.kind) {
         (ShapeKind::Auto(a), ShapeKind::Auto(b)) if a.text != b.text => {
@@ -682,14 +734,37 @@ fn write_single(old: Option<&Shape>, new: &Shape, out: &mut ShapeOut) -> Result<
                 (None, None) => {}
             }
         }
-        (ShapeKind::Picture(a), ShapeKind::Picture(b)) if a.crop != b.crop => {
-            if let Some(fill) = child(&children, "blipFill") {
-                let inner = kids(origin, fill);
+        (ShapeKind::Picture(a), ShapeKind::Picture(b)) => {
+            if let (Some(old), Some(clip)) = (&a.clip, &b.clip)
+                && !clips::same_file(old, clip)
+                && let Some(ids) = (out.clip_ids)(clip)
+                && let Some(nv) = child(&children, "nvPicPr")
+                && let Some(own) = child(&kids(origin, nv), "nvPr")
+            {
+                edits.push((own.range(), clips::write(own.text(origin), clip, &ids)?));
+            }
+            let fill = child(&children, "blipFill");
+            let fill = fill.map(|f| (f, kids(origin, f)));
+            // What else a picture has in its extensions is of the old one.
+            if a.media != b.media
+                && let Some((_, inner)) = &fill
+                && let Some(blip) = child(inner, "blip")
+            {
+                let set = [("r:embed".to_string(), Some((out.media_id)(&b.media)))];
+                let tag = xml::open_tag(&xml::set_attrs(blip.tag(origin), &set, "")?);
+                let effects = kids(origin, blip);
+                let effects = effects.iter().filter(|e| e.local != "extLst");
+                let effects: String = effects.map(|e| e.text(origin)).collect();
+                edits.push((blip.range(), format!("{tag}{effects}</a:blip>")));
+            }
+            if a.crop != b.crop
+                && let Some((fill, inner)) = &fill
+            {
                 let crop = look::crop_xml(&b.crop);
-                match child(&inner, "srcRect") {
+                match child(inner, "srcRect") {
                     Some(r) => edits.push((r.range(), crop)),
                     None => {
-                        let at = child(&inner, "blip").map_or(fill.tag_end, |n| n.end);
+                        let at = child(inner, "blip").map_or(fill.tag_end, |n| n.end);
                         edits.push((at..at, crop));
                     }
                 }
@@ -804,41 +879,49 @@ fn move_opaque(element: &str, t: &Transform) -> Result<String, Error> {
 }
 
 /// What makes a table's grid: column widths, row heights, and each cell's
-/// spans and fill.
+/// spans.
 #[allow(clippy::type_complexity)]
-fn grid(
-    t: &SlideTable,
-) -> (
-    &[i64],
-    Vec<(i64, Vec<(u32, u32, bool, bool, &Option<Fill>)>)>,
-) {
-    let cell = |c| {
-        let c: &SlideCell = c;
-        (c.grid_span, c.row_span, c.h_merge, c.v_merge, &c.fill)
-    };
+fn grid(t: &SlideTable) -> (&[i64], Vec<(i64, Vec<(u32, u32, bool, bool)>)>) {
+    let cell = |c: &SlideCell| (c.grid_span, c.row_span, c.h_merge, c.v_merge);
     let rows = t.rows.iter();
     let rows = rows.map(|r| (r.height, r.cells.iter().map(cell).collect()));
     (&t.columns, rows.collect())
 }
 
-/// A whole `a:tbl`, with the markup of its `a:tblPr` when that is kept.
-fn table_xml(t: &SlideTable, props: Option<&str>, out: &mut ShapeOut) -> Result<String, Error> {
-    let mut s = String::from("<a:tbl>");
-    if let Some(p) = props {
-        s.push_str(p);
-    } else {
-        s.push_str("<a:tblPr");
-        for o in &t.options {
-            s.push_str(&format!(r#" {}="1""#, xml::escape_attr(o)));
-        }
-        match &t.style {
-            Some(id) => s.push_str(&format!(
-                "><a:tableStyleId>{}</a:tableStyleId></a:tblPr>",
-                xml::escape_text(id)
-            )),
-            None => s.push_str("/>"),
-        }
+/// The `a:tblPr` of `new`, from that of `old`, whose other properties stay.
+fn table_props(had: &str, old: &SlideTable, new: &SlideTable) -> Result<String, Error> {
+    let gone = old.options.iter().filter(|o| !new.options.contains(o));
+    let come = new.options.iter().filter(|o| !old.options.contains(o));
+    let mut changes: Vec<_> = gone.map(|o| (o.as_str(), None)).collect();
+    changes.extend(come.map(|o| (o.as_str(), Some("1".to_string()))));
+    let mut s = props::set_root_attrs(had, &changes)?;
+    if old.style != new.style {
+        let id = new.style.as_ref().map(|id| {
+            let id = xml::escape_text(id);
+            format!("<a:tableStyleId>{id}</a:tableStyleId>")
+        });
+        let names = ["tableStyleId", "tableStyle"];
+        let order = ["tableStyleId", "extLst"];
+        let before = [
+            "noFill",
+            "solidFill",
+            "gradFill",
+            "blipFill",
+            "pattFill",
+            "grpFill",
+            "effectLst",
+            "effectDag",
+        ];
+        let order = [&before[..], &order[..]].concat();
+        s = set_children(&s, &names, &id.unwrap_or_default(), &order)?;
     }
+    Ok(s)
+}
+
+/// A whole `a:tbl` with this `a:tblPr`.
+fn table_xml(t: &SlideTable, props: &str, out: &mut ShapeOut) -> Result<String, Error> {
+    let mut s = String::from("<a:tbl>");
+    s.push_str(props);
     s.push_str("<a:tblGrid>");
     for w in &t.columns {
         s.push_str(&format!(r#"<a:gridCol w="{w}"/>"#));
@@ -860,9 +943,10 @@ fn table_xml(t: &SlideTable, props: Option<&str>, out: &mut ShapeOut) -> Result<
             if c.v_merge {
                 a.push_str(r#" vMerge="1""#);
             }
-            let body = text::write_body("a:txBody", None, None, &c.text, &mut out.text)?;
-            let fill = c.fill.as_ref().map(props::fill_xml).unwrap_or_default();
-            s.push_str(&format!("<a:tc{a}>{body}<a:tcPr>{fill}</a:tcPr></a:tc>"));
+            let words = form_cell::only_text(&c.text);
+            let body = text::write_body("a:txBody", None, None, &words, &mut out.text)?;
+            let look = form_cell::write(c, out.text.ctx)?;
+            s.push_str(&format!("<a:tc{a}>{body}{look}</a:tc>"));
         }
         s.push_str("</a:tr>");
     }
@@ -882,14 +966,17 @@ fn patch_table(
     let Some(tbl) = tree.nodes.iter().position(|n| n.local == "tbl") else {
         return Ok(None);
     };
+    let had = tree.children(tbl).find(|n| n.local == "tblPr");
+    let props = match had {
+        Some(n) if (&old.style, &old.options) == (&new.style, &new.options) => {
+            n.text(frame).to_string()
+        }
+        Some(n) => table_props(n.text(frame), old, new)?,
+        None => table_props("<a:tblPr/>", old, new)?,
+    };
     if grid(old) != grid(new) {
         let n = &tree.nodes[tbl];
-        let props = tree
-            .children(tbl)
-            .find(|n| n.local == "tblPr")
-            .filter(|_| (&old.style, &old.options) == (&new.style, &new.options))
-            .map(|n| n.text(frame));
-        return Ok(Some((n.range(), table_xml(new, props, out)?)));
+        return Ok(Some((n.range(), table_xml(new, &props, out)?)));
     }
     let rows: Vec<usize> = tree.nodes[tbl]
         .children
@@ -898,6 +985,14 @@ fn patch_table(
         .filter(|c| tree.nodes[*c].local == "tr")
         .collect();
     let mut edits = Vec::new();
+    match had {
+        Some(n) if n.text(frame) != props => edits.push((n.range(), props)),
+        None if props != "<a:tblPr/>" => {
+            let at = tree.nodes[tbl].tag_end;
+            edits.push((at..at, props));
+        }
+        _ => {}
+    }
     for (r, (a, b)) in old.rows.iter().zip(&new.rows).enumerate() {
         let Some(&tr) = rows.get(r) else { continue };
         let cells: Vec<usize> = tree.nodes[tr]
@@ -907,10 +1002,28 @@ fn patch_table(
             .filter(|c| tree.nodes[*c].local == "tc")
             .collect();
         for (c, (ca, cb)) in a.cells.iter().zip(&b.cells).enumerate() {
-            if ca.text == cb.text {
+            if ca == cb {
                 continue;
             }
             let Some(&tc) = cells.get(c) else { continue };
+            let look = form_cell::write(cb, out.text.ctx)?;
+            let mut had = tree.nodes[tc].children.iter().map(|k| &tree.nodes[*k]);
+            let look = match had.find(|n| n.local == "tcPr") {
+                Some(n) if n.text(frame) != look => Some((n.range(), look)),
+                None if look != "<a:tcPr/>" => {
+                    let at = tree.nodes[tc].inner_end;
+                    Some((at..at, look))
+                }
+                _ => None,
+            };
+            let (was, now) = (
+                form_cell::only_text(&ca.text),
+                form_cell::only_text(&cb.text),
+            );
+            if was == now {
+                edits.extend(look);
+                continue;
+            }
             let body = tree.child(tc, "a", "txBody").or_else(|| {
                 tree.nodes[tc]
                     .children
@@ -924,18 +1037,19 @@ fn patch_table(
                     let s = text::write_body(
                         "a:txBody",
                         Some(n.text(frame)),
-                        Some(&ca.text),
-                        &cb.text,
+                        Some(&was),
+                        &now,
                         &mut out.text,
                     )?;
                     edits.push((n.range(), s));
                 }
                 None => {
-                    let s = text::write_body("a:txBody", None, None, &cb.text, &mut out.text)?;
+                    let s = text::write_body("a:txBody", None, None, &now, &mut out.text)?;
                     let at = tree.nodes[tc].tag_end;
                     edits.push((at..at, s));
                 }
             }
+            edits.extend(look);
         }
     }
     let n = &tree.nodes[tbl];
@@ -1025,11 +1139,22 @@ fn generate(shape: &Shape, out: &mut ShapeOut) -> Result<String, Error> {
         }
         ShapeKind::Picture(p) => {
             let rid = (out.media_id)(&p.media);
+            let mut own = (c_nv_pr(shape, id), nv_pr(shape));
+            if let Some(clip) = &p.clip
+                && let Some(ids) = (out.clip_ids)(clip)
+            {
+                let tag = xml::open_tag(&own.0);
+                own.0 = format!(
+                    r#"{tag}<a:hlinkClick r:id="" action="{}"/></p:cNvPr>"#,
+                    clips::ACTION
+                );
+                own.1 = clips::write(&own.1, clip, &ids)?;
+            }
             let crop = look::crop_xml(&p.crop);
             format!(
                 r#"<p:pic><p:nvPicPr>{}<p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>{}</p:nvPicPr><p:blipFill><a:blip r:embed="{rid}"/>{crop}<a:stretch><a:fillRect/></a:stretch></p:blipFill>{}{style}</p:pic>"#,
-                c_nv_pr(shape, id),
-                nv_pr(shape),
+                own.0,
+                own.1,
                 sp_pr(shape, out.media_id)?
             )
         }
@@ -1041,7 +1166,8 @@ fn generate(shape: &Shape, out: &mut ShapeOut) -> Result<String, Error> {
                 nv_pr(shape),
                 xfrm_xml("p:xfrm", &tr)
             );
-            s.push_str(&table_xml(t, None, out)?);
+            let props = table_props("<a:tblPr/>", &SlideTable::default(), t)?;
+            s.push_str(&table_xml(t, &props, out)?);
             s.push_str("</a:graphicData></a:graphic></p:graphicFrame>");
             s
         }

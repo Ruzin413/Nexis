@@ -4,6 +4,7 @@ use ed_model::sheet_ops::Axis;
 use gpui::{Context, IntoElement, Pixels, Point, anchored, deferred, div, prelude::*, px, rgb};
 
 use crate::filter::FilterOf;
+use crate::names::Named;
 use crate::nav::{Dir, Rect};
 use crate::shape::Merge;
 use crate::sort::SortKey;
@@ -136,6 +137,7 @@ fn items(menu: ContextMenu, on: On, more: Vec<Item>) -> Vec<Item> {
 impl SheetView {
     pub(crate) fn open_menu(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
         let hit = self.hit(pos);
+        self.press_part(pos);
         if matches!(hit, Hit::Outside) || !self.finish_edit(cx) {
             return;
         }
@@ -177,7 +179,7 @@ impl SheetView {
                 }
                 ContextMenu::Drawing
             }
-            Hit::Outside | Hit::Button(_) => return,
+            Hit::Outside | Hit::Button(_) | Hit::Bar(..) => return,
         };
         self.close_panels();
         self.menu = Some((menu, pos));
@@ -227,6 +229,7 @@ impl SheetView {
                         .into_any_element();
                 };
                 let row = div().id(("sheet-menu", i)).px_3().py_1().rounded_sm();
+                let row = row.named_as(gpui::Role::MenuItem, label);
                 if fixed {
                     return row
                         .text_color(rgb(theme::MUTED))

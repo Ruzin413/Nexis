@@ -7,6 +7,8 @@ pub enum SlideViewCommand {
     /// The next round number up or down.
     ZoomStep(bool),
     Ruler,
+    /// The slides as they are, or without colors.
+    Tones(SlideTones),
     /// The slide show in a window of its own.
     Reading,
     /// The slide on a page, with its notes below it.
@@ -16,6 +18,15 @@ pub enum SlideViewCommand {
     /// Only the titles in it, or all text.
     OutlineTitles,
     Master(MasterCommand),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SlideTones {
+    #[default]
+    Color,
+    Gray,
+    /// Black lines and letters on white, without any gray but in pictures.
+    Pure,
 }
 
 /// The Slide Master view: about the layout or master shown there.
@@ -55,6 +66,7 @@ pub struct SlideViewState {
     pub notes_page: bool,
     pub outline: bool,
     pub titles_only: bool,
+    pub tones: SlideTones,
     /// While the Slide Master view is open.
     pub master: Option<SlideMasterState>,
 }

@@ -95,6 +95,22 @@ impl Shell {
                         .does(C::Refs(R::Contents)),
                 )
                 .item(
+                    Button::new("add-text", "list-tree", "Add Text")
+                        .letters("A")
+                        .help("Show this paragraph in the table of contents, or no more.")
+                        .drop(|_, _| {
+                            let entry = |name: &str, level| {
+                                Entry::new(name.to_string()).does(C::Refs(R::AddText(level)))
+                            };
+                            Choices::new([
+                                entry("Do Not Show in Table of Contents", None),
+                                entry("Level 1", Some(1)),
+                                entry("Level 2", Some(2)),
+                                entry("Level 3", Some(3)),
+                            ])
+                        }),
+                )
+                .item(
                     Button::new("update-fields", "refresh", "Update All")
                         .big()
                         .keys("F9")
@@ -202,6 +218,21 @@ impl Shell {
                         .letters("X")
                         .help("Put the index at the caret: everything that is marked, from A to Z.")
                         .does(C::Refs(R::Index)),
+                ),
+            Group::new("authorities-group", "Table of Authorities", "scales")
+                .item(
+                    Button::new("mark-citation", "scales", "Mark Citation")
+                        .big()
+                        .keys("Alt+Shift+I")
+                        .letters("I")
+                        .help("List the selected law or judgment in the table of authorities, with its pages.")
+                        .does(C::Refs(R::MarkCitation)),
+                )
+                .item(
+                    Button::new("authorities", "list", "Insert Table of Authorities")
+                        .letters("Z")
+                        .help("List the laws and judgments that the text cites with their pages, at the caret.")
+                        .does(C::Refs(R::Authorities)),
                 ),
         ]
     }

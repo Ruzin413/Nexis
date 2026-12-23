@@ -233,7 +233,7 @@ impl DocumentView {
     }
 
     pub(super) fn render_ruler(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.ruler.shown {
+        if !self.ruler.shown || !self.on_paper() || self.spread.is_some() {
             return None;
         }
         let bar = div()

@@ -40,6 +40,8 @@ pub(crate) struct FontEntry {
     pub resource: String,
     /// How far the glyphs lean right per unit of height.
     pub slant: f64,
+    /// How much thicker the glyphs are drawn, in sizes.
+    pub thicker: f64,
     used_glyphs: BTreeSet<u16>,
     /// The code of each glyph with the text it stands for. The first text of a
     /// glyph gets the number of the glyph as its code, others get codes after
@@ -142,6 +144,7 @@ impl FontEntry {
             flags,
             resource,
             slant: 0.0,
+            thicker: 0.0,
             used_glyphs: BTreeSet::new(),
             codes: BTreeMap::new(),
             extra: Vec::new(),

@@ -1,16 +1,16 @@
 //! Going from header to header, which pages have their own, and page numbers.
 
 use ed_model::doc::{
-    Align, Block, BlockId, BoxId, Container, Doc, Fragment, HeaderKind, HeaderPages, HeaderPlace,
-    Inline, PageField, PageNumbers, PageSetup, ParaFormat, Paragraph, Pos, RichText, Section,
-    Twips,
+    Align, Block, BlockId, BoxId, Container, Doc, DocError, Fragment, HeaderKind, HeaderPages,
+    HeaderPlace, Inline, PageField, PageNumbers, PageSetup, ParaFormat, Paragraph, Pos, RichText,
+    Section, Twips,
 };
 use ed_model::doc_ops::DocOp;
 use ed_text::Shaper;
 
 use super::core::Core;
 use super::edit::Plan;
-use super::{DocEditor, Selection};
+use super::{DocEditor, EdOp, Selection};
 
 /// How a page number is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -236,7 +236,13 @@ impl<S: Shaper> DocEditor<S> {
             && let Some((page, place)) = here
             && self.core.header_at(page, place.kind) != Some(place)
         {
+            let steps = self.history.steps();
             self.edit_header(page, place.kind);
+            // A header made for that page is part of the same step.
+            if self.history.steps() > steps {
+                self.history.join_steps(steps - 1, label);
+                self.made_header = None;
+            }
             self.core.reveal();
         }
     }
@@ -309,13 +315,27 @@ impl<S: Shaper> DocEditor<S> {
             return;
         }
         let own = self.core.header_place(page, place.kind);
-        self.close_header();
+        let head = self.core.sel.head;
         let doc = &mut self.core.doc;
+        let from = doc.children(Container::Header(place));
+        let from = from.unwrap_or_default().to_vec();
+        // The caret stays at the same letter.
+        let same = |blocks: &[BlockId]| {
+            let nth = from.iter().position(|b| *b == head.block);
+            let there = nth.and_then(|n| blocks.get(n));
+            there.map(|b| Pos::new(*b, head.offset))
+        };
+        let after;
         let ops = if on {
+            let sections = doc.sections();
+            let nth = sections.iter().position(|s| *s == own.section);
+            let shown = nth
+                .and_then(|n| sections.get(n.checked_sub(1)?))
+                .and_then(|s| doc.header_for(*s, own.kind, own.pages))
+                .and_then(|p| doc.children(Container::Header(p)));
+            after = same(shown.unwrap_or_default());
             doc.remove_header(own)
         } else {
-            let from = doc.children(Container::Header(place));
-            let from = from.unwrap_or_default().to_vec();
             let mut blocks = Fragment::default();
             let mut ops = Vec::new();
             blocks.top = copies(doc, &from, &mut blocks.blocks, &mut ops);
@@ -325,12 +345,45 @@ impl<S: Shaper> DocEditor<S> {
                 let empty = Block::Paragraph(Paragraph::default());
                 blocks.blocks.push((id, empty));
             }
+            after = same(&blocks.top);
             ops.splice(0..0, doc.set_header(own, blocks));
             ops
         };
-        let _ = self.apply_ops("Link to previous", ops);
+        self.apply_outside("Link to previous", ops);
         self.edit_header(page, place.kind);
+        if let Some(head) = after {
+            let head = self.core.valid(head);
+            self.core.sel = Selection { anchor: head, head };
+        }
         self.core.reveal();
+    }
+
+    /// Applies operations that may take the open header away, from the text
+    /// of the page. Undo goes back to where the selection is now.
+    fn apply_outside(&mut self, label: &str, ops: Vec<DocOp>) {
+        if self.check_protection().is_err() {
+            return;
+        }
+        let before = self.core.sel;
+        let outside = match self.core.editing {
+            Some(_) => self.core.body_sel,
+            None => before,
+        };
+        self.core.composition = None;
+        self.history.end_merge();
+        let done = self.history.transact(&mut self.core, label, |tx| {
+            tx.apply(&EdOp::Select(before))?;
+            tx.apply(&EdOp::Select(outside))?;
+            for op in ops {
+                tx.apply(&EdOp::Doc(Box::new(op)))?;
+            }
+            Ok::<_, DocError>(())
+        });
+        self.changes += u64::from(done.is_ok());
+        self.history.end_merge();
+        self.core.pending = None;
+        self.core.sync();
+        self.core.repair_positions();
     }
 
     /// Goes from the open header to the next that differs, or to the one
@@ -437,12 +490,11 @@ impl<S: Shaper> DocEditor<S> {
     /// Takes away every such line in headers and footers.
     pub fn remove_page_numbers(&mut self) {
         let kind = self.header_here();
-        self.close_header();
         let doc = &self.core.doc;
         let ops = doc.headers().into_iter().flat_map(|p| numbers(doc, p));
         let ops = ops.map(|first| DocOp::DeleteBlocks { first, count: 1 });
         let ops: Vec<_> = ops.collect();
-        let _ = self.apply_ops("Remove page numbers", ops);
+        self.apply_outside("Remove page numbers", ops);
         if let Some((page, place)) = kind {
             self.edit_header(page, place.kind);
         }
@@ -573,7 +625,7 @@ mod tests {
         assert!(others(&mut e).iter().all(|p| *p == ["Both"]));
         e.link_header(false);
         assert_eq!(e.header_look().unwrap().linked, Some(false));
-        e.move_cursor(crate::Motion::LineEnd, false);
+        // The caret is still behind "Both".
         e.type_text("!");
         let pages = others(&mut e);
         assert_eq!(pages.first().unwrap(), &["Both"]);
@@ -581,6 +633,34 @@ mod tests {
         e.link_header(true);
         assert_eq!(e.header_open(), Some(HeaderKind::Header));
         assert!(others(&mut e).iter().all(|p| *p == ["Both"]));
+        // Undo gives it back and stays in it.
+        e.undo();
+        assert_eq!(e.header_open(), Some(HeaderKind::Header));
+        assert_eq!(e.header_look().unwrap().linked, Some(false));
+        assert_eq!(others(&mut e).last().unwrap(), &["Both!"]);
+        e.type_text("?");
+        assert_eq!(others(&mut e).last().unwrap(), &["Both!?"]);
+        e.undo();
+        e.redo();
+        assert_eq!(others(&mut e).last().unwrap(), &["Both!?"]);
+    }
+
+    #[test]
+    fn the_next_header_is_scrolled_into_view() {
+        let mut e = editor(doc(400));
+        let middle = e.doc().body()[300];
+        e.select_range(Pos::new(middle, 0), Pos::new(middle, 0));
+        assert!(e.insert_section_break(SectionStart::NextPage));
+        let doc = e.doc().clone();
+        // Opened again, only the first pages are laid out.
+        let mut e = DocEditor::new(ed_text::FakeShaper, doc);
+        e.set_viewport(600.0);
+        e.open_header(HeaderKind::Header);
+        assert!(e.next_header(true));
+        assert_eq!(e.header_look().unwrap().section, Some(2));
+        let (_, y, h) = e.core.caret(e.core.sel.head, false);
+        let y = y - e.core.view_top();
+        assert!(y >= 0.0 && y + h as f64 <= 600.0, "{y}");
     }
 
     #[test]
@@ -672,6 +752,31 @@ mod tests {
                 let y = e.core.caret(e.core.sel.head, false).1 - e.core.view_top();
                 assert!((0.0..500.0).contains(&y), "{on}: {y}");
             }
+        }
+    }
+
+    #[test]
+    fn an_option_and_the_header_it_makes_are_one_step() {
+        for (page, pages) in [(0, HeaderPages::First), (1, HeaderPages::Even)] {
+            let mut e = editor(doc(120));
+            e.open_header(HeaderKind::Footer);
+            e.type_text("All");
+            e.edit_header(page, HeaderKind::Footer);
+            let steps = e.history.steps();
+            let made = HeaderPlace::new(Section::Last, HeaderKind::Footer, pages);
+            let is_there = |e: &Ed| e.doc().children(Container::Header(made)).is_some();
+            match pages {
+                HeaderPages::First => e.set_first_page_header(true),
+                _ => e.set_even_and_odd(true),
+            }
+            assert!(is_there(&e));
+            assert_eq!(e.history.steps(), steps + 1);
+            e.undo();
+            let setup = e.doc().page;
+            assert!(!is_there(&e) && !setup.first_page && !setup.even_and_odd);
+            e.redo();
+            let setup = e.doc().page;
+            assert!(is_there(&e) && (setup.first_page || setup.even_and_odd));
         }
     }
 

@@ -20,6 +20,22 @@ pub enum SheetMoreCommand {
     NextComment {
         back: bool,
     },
+    Review(SheetReview),
+}
+
+/// The checks of a workbook, and what shows of its notes and comments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SheetReview {
+    /// Opens the spelling beside the sheet, or goes to the next mistake.
+    Spelling,
+    Thesaurus,
+    /// How many cells, formulas and tables there are.
+    Statistics,
+    Accessibility,
+    /// The list of all comments beside the sheet.
+    Comments,
+    /// All notes of the sheet over the cells.
+    AllNotes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,6 +132,11 @@ pub struct SheetMore {
     pub comment: bool,
     pub sheet_protected: bool,
     pub book_protected: bool,
+    /// The panes beside the sheet.
+    pub spelling: bool,
+    pub accessibility: bool,
+    pub comments: bool,
+    pub all_notes: bool,
     pub locked: bool,
     pub formula_hidden: bool,
     pub spark: Option<SheetSpark>,

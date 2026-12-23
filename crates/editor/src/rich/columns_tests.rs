@@ -1,6 +1,8 @@
 //! Text in columns: where it goes, how it is painted, and finding it again.
 
-use ed_model::doc::{Column, Columns, Container, NoteKind, PageSetup, Pos, SectionStart};
+use ed_model::doc::{
+    Column, Columns, Container, NoteKind, PageNumbers, PageSetup, Pos, SectionStart,
+};
 use ed_render::Item;
 
 use super::header_tests::doc;
@@ -496,4 +498,53 @@ fn pages_are_counted_in_the_pauses() {
     assert!(!e.is_page_count_open(1000));
     e.type_text("x");
     assert!(e.is_page_count_open(1000));
+}
+
+/// The sheet and the number of every section of one page, as real Word gives
+/// them, without and with other headers on even pages.
+#[test]
+fn an_empty_page_keeps_odd_pages_on_the_front() {
+    use SectionStart::{EvenPage as V, NextPage as N, OddPage as O};
+    type Row = (SectionStart, Option<u32>, (usize, usize), (usize, usize));
+    let numbers: [Row; 6] = [
+        (N, Some(1), (2, 1), (3, 1)),
+        (N, Some(2), (3, 2), (4, 2)),
+        (N, Some(4), (4, 4), (6, 4)),
+        (N, None, (5, 5), (7, 5)),
+        (N, Some(1), (6, 1), (9, 1)),
+        (N, Some(3), (7, 3), (11, 3)),
+    ];
+    let sides: [Row; 8] = [
+        (O, None, (3, 3), (3, 3)),
+        (O, Some(1), (4, 1), (5, 1)),
+        (V, None, (5, 2), (6, 2)),
+        (N, None, (6, 3), (7, 3)),
+        (V, None, (7, 4), (8, 4)),
+        (O, Some(2), (8, 3), (9, 3)),
+        (V, Some(2), (9, 2), (10, 2)),
+        (N, None, (10, 3), (11, 3)),
+    ];
+    let moved: [Row; 3] = [
+        (O, Some(4), (2, 5), (3, 5)),
+        (V, Some(3), (3, 4), (4, 4)),
+        (O, None, (4, 5), (5, 5)),
+    ];
+    for rows in [&numbers[..], &sides, &moved] {
+        let mut e = text(rows.len() + 1);
+        for (i, row) in rows.iter().enumerate() {
+            section(&mut e, i + 1, row.0);
+            e.set_page_numbering(PageNumbers::Decimal, row.1);
+        }
+        for differ in [false, true] {
+            e.set_even_and_odd(differ);
+            e.lay_out_all();
+            for (i, row) in rows.iter().enumerate() {
+                let b = e.doc().body()[i + 1];
+                e.select_range(Pos::new(b, 0), Pos::new(b, 0));
+                let sheet = e.page_info().0;
+                let is = (sheet, e.core.page_number(sheet - 1));
+                assert_eq!(is, if differ { row.3 } else { row.2 }, "{row:?} {differ}");
+            }
+        }
+    }
 }

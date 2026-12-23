@@ -165,13 +165,16 @@ impl NamedStyle {
             to.font_color = from.font_color;
             (to.bold, to.italic) = (from.bold, from.italic);
             (to.underline, to.strike) = (from.underline, from.strike);
+            (to.themed.font, to.themed.face) = (from.themed.font, from.themed.face);
         }
         if self.sets.fill {
             to.fill_color = from.fill_color;
             to.pattern = from.pattern;
+            (to.themed.fill, to.themed.pattern) = (from.themed.fill, from.themed.pattern);
         }
         if self.sets.border {
             to.borders = from.borders;
+            to.themed.lines = from.themed.lines;
         }
         if self.sets.alignment {
             (to.h_align, to.v_align) = (from.h_align, from.v_align);
@@ -230,6 +233,7 @@ impl NamedStyle {
             right: line(kind, color),
             top: line(kind, color),
             bottom: line(kind, color),
+            ..Borders::default()
         };
         let below = |kind, color| Borders {
             bottom: line(kind, color),
@@ -300,7 +304,7 @@ impl NamedStyle {
         add("Heading 1", 16, lined, first);
         let second = below(Thick, apply_tint(accent, 0.499984740745262));
         add("Heading 2", 17, lined, heading(13.0, second));
-        let third = below(Medium, apply_tint(accent, 0.39997558519241921));
+        let third = below(Medium, apply_tint(accent, 0.3999755851924192));
         add("Heading 3", 18, lined, heading(11.0, third));
         add("Heading 4", 19, FONT, heading(11.0, Borders::default()));
         let total = Style {
@@ -313,9 +317,9 @@ impl NamedStyle {
         };
         add("Total", 25, lined, total);
         for (share, tint, first) in [
-            ("20% - ", 0.79998168889431442, 30),
-            ("40% - ", 0.59999389629810485, 31),
-            ("60% - ", 0.39997558519241921, 32),
+            ("20% - ", 0.7999816888943144, 30),
+            ("40% - ", 0.5999938962981048, 31),
+            ("60% - ", 0.3999755851924192, 32),
             ("", 0.0, 29),
         ] {
             for i in 0..6 {
@@ -334,6 +338,7 @@ impl NamedStyle {
         add("Currency", 4, NUMBER, number(CURRENCY));
         add("Currency [0]", 7, NUMBER, number(CURRENCY_WHOLE));
         add("Percent", 5, NUMBER, number("0%"));
+        super::pages_theme::mark_built_in(&mut out, theme);
         out
     }
 }

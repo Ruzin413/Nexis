@@ -16,9 +16,9 @@ use ed_formula::{
 };
 use ed_model::history::{Document, History, Transaction};
 use ed_model::sheet::{
-    Border, Borders, Cell, CellRange, CellRef, CellValue, DEFAULT_FONT_NAME, DEFAULT_FONT_SIZE,
-    HAlign, PartKind, Permission, Sheet, SheetPart, Spill, Style, StyleId, VAlign, Workbook,
-    cut_ranges, origin,
+    BookDesign, Border, Borders, Cell, CellRange, CellRef, CellValue, DEFAULT_FONT_NAME,
+    DEFAULT_FONT_SIZE, HAlign, PartKind, Permission, Sheet, SheetPart, Spill, Style, StyleId,
+    VAlign, Workbook, cut_ranges, origin,
 };
 use ed_model::sheet_ops::{
     Axis, Formulas, MAX_COLS, MAX_ROWS, SheetError, SheetOp, SheetTarget, SheetValue,
@@ -26,6 +26,7 @@ use ed_model::sheet_ops::{
 };
 use ed_model::suggest::{Inspect, Proposed};
 
+use crate::changed::Changed as Touched;
 use crate::charts::ChartCache;
 use crate::clip::shift_formula;
 use crate::entry::{Entry, EntryError, edit_text, parse_entry};
@@ -140,6 +141,8 @@ pub struct Tracked {
     tables: TableIndex,
     /// Every sheet added, removed or moved, in the order applied.
     sheet_moves: Vec<SheetMove>,
+    /// What undo or redo changes, while it does.
+    changed: Option<Touched>,
     /// The protection is heeded: off while something is undone.
     guard: Arc<AtomicBool>,
     opened: Opened,
@@ -181,6 +184,9 @@ impl Document for Tracked {
         }
         let inverse = self.wb.apply(op)?;
         self.note(op);
+        if let Some(changed) = &mut self.changed {
+            changed.note(op);
+        }
         Ok(inverse)
     }
 }
@@ -270,6 +276,7 @@ impl Tracked {
             | SheetOp::RemoveLastStyle
             | SheetOp::SetColWidth { .. }
             | SheetOp::SetBandStyle { .. }
+            | SheetOp::SetDesign(_)
             | SheetOp::SetBookProtection(_) => Touch::Other,
         });
     }
@@ -521,7 +528,9 @@ static DEFAULT_STYLE: Style = Style {
     font_name: None,
     font_size: None,
     underline: false,
+    underline_kind: ed_model::sheet::UnderlineKind::Single,
     strike: false,
+    script: ed_model::sheet::Script::Normal,
     h_align: HAlign::General,
     indent: 0,
     v_align: VAlign::Bottom,
@@ -531,6 +540,7 @@ static DEFAULT_STYLE: Style = Style {
         right: None,
         top: None,
         bottom: None,
+        diagonal: None,
     },
     unlocked: false,
     formula_hidden: false,
@@ -538,6 +548,7 @@ static DEFAULT_STYLE: Style = Style {
     shrink: false,
     pattern: None,
     cell_style: None,
+    themed: ed_model::sheet::Themed::NONE,
 };
 
 /// Most cells formatting creates in a range that is not made of whole rows
@@ -588,6 +599,10 @@ pub struct Book {
     pub(crate) charts: std::cell::RefCell<ChartCache>,
     pub(crate) spark_cache: std::cell::RefCell<SparkCache>,
     pub(crate) looks: Looks,
+    /// What was there before a theme on trial.
+    before_trial: Option<Box<BookDesign>>,
+    /// What the last undo or redo changed.
+    changed: Option<Touched>,
     pub(crate) stale: Stale,
 }
 
@@ -645,6 +660,7 @@ impl Book {
                 tables: TableIndex::new(&wb),
                 wb,
                 sheet_moves: Vec::new(),
+                changed: None,
                 guard: Arc::default(),
                 opened: Opened::default(),
             },
@@ -662,6 +678,8 @@ impl Book {
             charts: Default::default(),
             spark_cache: Default::default(),
             looks: Default::default(),
+            before_trial: None,
+            changed: None,
             stale: Default::default(),
         };
         book.doc.names = parse_names(&book.doc.wb);
@@ -714,6 +732,19 @@ impl Book {
     /// How a sheet is shown, for changes that are no step to undo.
     pub(crate) fn screen_mut(&mut self, sheet: usize) -> Option<&mut ed_model::sheet::Screen> {
         self.doc.wb.sheets.get_mut(sheet).map(|s| &mut s.screen)
+    }
+
+    /// Where the user is on a sheet, for changes that are none of the
+    /// workbook.
+    pub(crate) fn spot_mut(
+        &mut self,
+        sheet: usize,
+    ) -> Option<(
+        &mut ed_model::sheet::Spot,
+        Option<&mut ed_model::sheet::Split>,
+    )> {
+        let s = self.doc.wb.sheets.get_mut(sheet)?;
+        Some((&mut s.spot, s.screen.split.as_mut()))
     }
 
     pub fn sheet(&self, sheet: usize) -> Option<&Sheet> {
@@ -894,6 +925,7 @@ impl Book {
         label: &str,
         f: impl FnOnce(&mut Transaction<'_, Tracked>) -> Result<T, E>,
     ) -> Result<T, E> {
+        self.try_design(None);
         let guard = self.doc.guard.clone();
         guard.store(true, Ordering::Relaxed);
         let r = self.history.transact(&mut self.doc, label, |tx| {
@@ -922,14 +954,39 @@ impl Book {
         self.history.join_steps(keep, label);
     }
 
+    /// Shows the workbook in another theme; `None` ends that. No step to
+    /// undo: whatever is done next ends it first.
+    pub fn try_design(&mut self, design: Option<ed_model::doc::Theme>) {
+        if let Some(old) = self.before_trial.take() {
+            self.doc.wb.swap_design(*old);
+            self.version += 1;
+        }
+        if let Some(design) = design {
+            let new = self.doc.wb.designed(design);
+            self.before_trial = Some(Box::new(self.doc.wb.swap_design(new)));
+            self.version += 1;
+        }
+    }
+
+    /// What the last undo or redo changed, once.
+    pub(crate) fn take_changed(&mut self) -> Option<Touched> {
+        self.changed.take()
+    }
+
     pub fn undo(&mut self) -> bool {
+        self.try_design(None);
+        self.doc.changed = Some(Touched::default());
         let done = self.history.undo(&mut self.doc).unwrap_or(false);
+        self.changed = self.doc.changed.take();
         self.sync();
         done
     }
 
     pub fn redo(&mut self) -> bool {
+        self.try_design(None);
+        self.doc.changed = Some(Touched::default());
         let done = self.history.redo(&mut self.doc).unwrap_or(false);
+        self.changed = self.doc.changed.take();
         self.sync();
         done
     }
@@ -1357,6 +1414,8 @@ impl Book {
                 right: line,
                 top: line,
                 bottom: line,
+                // Only the lines around go or change, but for no lines at all.
+                diagonal: s.borders.diagonal.filter(|_| line.is_some()),
             }
         };
         let left = move |s: &mut Style| s.borders.left = line;

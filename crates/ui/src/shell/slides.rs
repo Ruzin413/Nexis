@@ -5,9 +5,10 @@
 use gpui::{Context, Div, SharedString, Stateful, div, prelude::*, px};
 
 use super::home_slides::GRADIENTS;
+use super::slides_object::object_tabs;
 use super::slides_view_master::MASTER_TAB;
 use super::{SHAPE_COLORS, Shell, enable};
-use crate::actions::{EffectStart, SlideCommand, SlideState, TableCommand};
+use crate::actions::{EffectStart, SlideCommand, SlideObjectState, SlideState, TableCommand};
 use crate::theme::{self, rgb};
 
 /// Places of the tabs in the ribbon; those only presentations have come after
@@ -34,16 +35,18 @@ const TABS: [(usize, &str); 9] = [
 ];
 
 /// The tabs that can do something.
-pub(super) fn tabs(master: bool) -> Vec<(usize, &'static str)> {
+pub(super) fn tabs(master: bool, object: &SlideObjectState) -> Vec<(usize, &'static str)> {
     if master {
         // What the others do is not for masters and layouts.
         let shown = |t: &(usize, &str)| [0, 1, INSERT_TAB, VIEW_TAB].contains(&t.0);
         let mut all: Vec<_> = TABS.into_iter().filter(shown).collect();
         all.insert(1, (MASTER_TAB, "Slide Master"));
+        all.extend(object_tabs(object));
         return all;
     }
     let shown = |t: &(usize, &str)| t.0 != REVIEW_TAB || super::slides_review::READY;
-    TABS.into_iter().filter(shown).collect()
+    let all = TABS.into_iter().filter(shown);
+    all.chain(object_tabs(object)).collect()
 }
 
 /// What the presentation's ribbon shows.
@@ -143,7 +146,7 @@ impl Shell {
             TRANSITIONS_TAB => Some(self.slide_transition_groups()),
             ANIMATIONS_TAB => Some(self.slide_animation_groups()),
             SHOW_TAB => Some(self.slide_show_groups()),
-            _ => None,
+            _ => self.slide_object_groups(tab),
         }
     }
 
@@ -151,8 +154,10 @@ impl Shell {
     pub fn set_slide_state(&mut self, state: SlideState, cx: &mut Context<Self>) {
         if self.slide_ribbon.state != state {
             let master = self.slide_ribbon.state.view.master.is_some();
+            let opened = self.slide_ribbon.state.object.opened;
             self.slide_ribbon.state = state;
             self.follow_master_view(master);
+            self.follow_object(opened);
             cx.notify();
         }
     }

@@ -194,7 +194,7 @@ impl ParaLayout {
             self.lines.truncate(k);
             cur = self.rows_around(text, start, y, cur, &mut pages, zones);
         }
-        cur += f64::from(self.after);
+        cur += f64::from(self.fall + self.after);
         self.foot = pages.foot;
         self.height = ((cur - y) as f32).max(1.0);
         self.height

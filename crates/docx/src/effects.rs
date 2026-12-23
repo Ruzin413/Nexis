@@ -43,7 +43,7 @@ pub(crate) fn read(
 ) -> Result<Option<Arc<LetterLook>>, Error> {
     let mut out = LetterLook::default();
     for n in nodes.iter().filter(|n| n.prefix == PREFIX) {
-        if !["shadow", "textOutline", "textFill"].contains(&n.local.as_str()) {
+        if !ORDER[..5].contains(&n.local.as_str()) {
             continue;
         }
         let text = turned(n.text(element), part)?;
@@ -53,6 +53,8 @@ pub(crate) fn read(
             tree: &tree,
         };
         match n.local.as_str() {
+            "glow" => out.glow = view.glow_in(0),
+            "reflection" => out.reflection = Some(view.reflection_in(0)),
             "shadow" => out.shadow = view.shadow_in(0).map(ShadowSetting::On),
             "textOutline" => {
                 out.outline = match view.fill(0) {
@@ -121,8 +123,12 @@ pub(crate) fn write(rpr: &str, w: &W, f: &CharFormat, was: &CharFormat) -> Resul
             own.map(|g| format!("<a:textFill>{g}</a:textFill>")),
         ));
     }
-    if f.look.is_none() && was.look.is_some() {
-        new.extend([("glow", None), ("reflection", None)]);
+    if now.glow != then.glow {
+        new.push(("glow", now.glow.as_ref().map(drawing::glow)));
+    }
+    if now.reflection != then.reflection {
+        let own = now.reflection.as_ref().map(drawing::reflection);
+        new.push(("reflection", own));
     }
     let mut own: Vec<(&str, String)> = Vec::new();
     for (local, markup) in &new {

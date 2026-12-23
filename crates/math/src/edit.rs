@@ -518,6 +518,27 @@ impl Editor {
         change
     }
 
+    /// Letters that an input method is still changing: puts `text` in place of
+    /// the `before` bytes that it gave last, without building anything.
+    /// Returns how many bytes there are now.
+    pub fn compose(&mut self, before: usize, text: &str) -> usize {
+        if before > 0 && before <= self.caret.at {
+            let from = Place {
+                at: self.caret.at - before,
+                ..self.caret.clone()
+            };
+            self.anchor = Some(from);
+        }
+        if self.selection().is_some() {
+            self.cut();
+        }
+        self.anchor = None;
+        let from = self.caret.at;
+        let letters = text.chars().filter(|c| !c.is_control());
+        letters.for_each(|c| self.put(c));
+        self.caret.at - from
+    }
+
     /// Builds what stands before the caret, as before leaving the equation.
     pub fn finish(&mut self) -> Change {
         let is_named = self.build_name();

@@ -14,11 +14,14 @@ use crate::model::*;
 use crate::read::{decode, read_node};
 use crate::xml::{self, Node};
 
-const HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
+pub(crate) const HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
 const ROOT: &str = "c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
 
 /// A chart part, such as `ppt/charts/chart1.xml`.
 pub fn write(chart: &Chart) -> String {
+    if chart.is_special() {
+        return crate::special::write_part(chart);
+    }
     format!("{HEAD}{}", chart_space(None, chart))
 }
 
@@ -31,7 +34,10 @@ pub fn update(old: &[u8], chart: &Chart) -> Result<String, Error> {
     }
     // What is written names its elements `c:` and `a:`.
     let names = ["xmlns:c", "xmlns:a"];
-    if !root.tag.starts_with("c:") || names.iter().any(|n| !root.tag.contains(n)) {
+    if chart.is_special()
+        || !root.tag.starts_with("c:")
+        || names.iter().any(|n| !root.tag.contains(n))
+    {
         return Ok(write(chart));
     }
     let before = read_node(&root);
@@ -103,7 +109,7 @@ pub(crate) fn escape(text: &str) -> String {
     out
 }
 
-fn num(v: f64) -> String {
+pub(crate) fn num(v: f64) -> String {
     if v != 0.0 && !(1e-5..1e15).contains(&v.abs()) {
         format!("{v:E}")
     } else {
@@ -312,6 +318,8 @@ fn plot_name(p: &Plot) -> &str {
         (PlotKind::Radar { .. }, _) => "radarChart",
         (PlotKind::Stock, _) => "stockChart",
         (PlotKind::Unsupported(name), _) => name,
+        // These have a part of another format.
+        (PlotKind::Special(_), _) => "barChart",
     }
 }
 
@@ -1246,6 +1254,10 @@ const FILLS: [&str; 6] = [
     "grpFill",
 ];
 
+pub(crate) fn shape_xml(s: &Shape) -> String {
+    shape(None, s)
+}
+
 /// `c:spPr`, or nothing when all is left to Office.
 fn shape(old: Old<Shape>, s: &Shape) -> String {
     if old.is_none() && *s == Shape::default() {
@@ -1389,7 +1401,7 @@ fn color(c: &ChartColor) -> String {
 }
 
 /// `a:defRPr` or `a:rPr`.
-fn run_props(tag: &str, s: &TextStyle) -> String {
+pub(crate) fn run_props(tag: &str, s: &TextStyle) -> String {
     let mut out = format!("<a:{tag}");
     if let Some(v) = s.size {
         let _ = write!(out, " sz=\"{}\"", (v * 100.0).round());
@@ -1432,7 +1444,7 @@ fn text_props(s: &TextStyle) -> String {
     )
 }
 
-fn rich(text: &str, s: &TextStyle) -> String {
+pub(crate) fn rich(text: &str, s: &TextStyle) -> String {
     let mut out = format!("<c:rich>{}", body(s));
     for line in text.split('\n') {
         let _ = write!(

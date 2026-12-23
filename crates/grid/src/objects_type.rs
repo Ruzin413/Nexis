@@ -386,7 +386,7 @@ impl SheetView {
         };
         let text = t.stage.selected_text();
         if !text.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            crate::clipboard::write(cx, ClipboardItem::new_string(text));
             if cut {
                 self.typed(cx, |e| e.delete_text_selection("Cut"));
             }

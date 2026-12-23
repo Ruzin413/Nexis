@@ -124,6 +124,15 @@ impl SheetView {
         all
     }
 
+    /// Selects these too, next to the range with the active cell.
+    pub(crate) fn select_too(&mut self, list: Vec<Rect>) {
+        self.others = Others {
+            of: (self.sheet, self.sel),
+            list,
+            takes: false,
+        };
+    }
+
     /// Forgets the others once the selection is another one.
     pub(crate) fn drop_others(&mut self) {
         if self.others.of != (self.sheet, self.sel) {

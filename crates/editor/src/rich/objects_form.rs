@@ -107,7 +107,7 @@ pub(super) fn gradient(
 
 pub(super) fn stroke(doc: &Doc, l: &ShapeLine, path: &[PathCmd], out: &mut Vec<Item>) {
     // As wide as a file says 0 is drawn: the thinnest there is.
-    let width = emu(l.width).clamp(0.5, 500.0);
+    let width = emu(doc.theme.line_width(l)).clamp(0.5, 500.0);
     let color = rgb(doc.color_rgb(&l.color));
     ed_shapes::stroke(path, color, width, l.dash, [l.ends.start, l.ends.end], out);
 }
@@ -140,7 +140,7 @@ pub(crate) fn draw_shape(
         let parts = parts.iter().filter(|p| p.stroke);
         parts.for_each(|p| stroke(doc, l, &p.cmds, &mut lines));
     }
-    if let Some(shadow) = &s.shadow {
+    if let Some(shadow) = doc.theme.shape_shadow(s) {
         let (color, alpha) = (doc.color_rgb(&shadow.color), shadow.alpha as f32 / 1e5);
         let filled = parts.iter().find(|p| p.fill != Fill::None);
         let cast = match filled.filter(|_| s.fill != ShapeFill::None) {

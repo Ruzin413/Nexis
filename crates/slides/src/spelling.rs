@@ -4,14 +4,14 @@
 use std::ops::Range;
 
 use ed_editor::rich::{ProofText, UNCHECKED};
-use ed_model::doc::{CharProp, VerticalAlign};
+use ed_model::doc::{CharFormat, CharProp, VerticalAlign};
 use ed_model::slide_ops::SlideOp;
-use ed_model::slides::{SlideError, SlideId, TextLoc, TextPos};
+use ed_model::slides::{ShapeId, SlideError, SlideId, TextLoc, TextPos};
 use ed_render::{Color, Item, PathCmd, Point, Rect, Scale};
 use ed_text::Shaper;
 
 use crate::editor::{SlideEditor, View};
-use crate::find::{Found, texts};
+use crate::find::{Found, clean, texts};
 use crate::scene::ShapeBox;
 
 const WRONG: Color = Color(0xD1242FFF);
@@ -20,6 +20,9 @@ const GRAMMAR: Color = Color(0x2F6FDEFF);
 const STEP: f32 = 2.0;
 /// Text before the caret further away than this is not looked at.
 const NEAR: usize = 4_000;
+
+/// Stands for the speaker notes of a slide, whose lines are its paragraphs.
+pub const NOTES: ShapeId = ShapeId(u64::MAX);
 
 /// Something wrong in the text of the slide shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,7 +53,10 @@ fn wave(x0: f32, x1: f32, y: f32, px: f32, grammar: bool) -> Item {
 }
 
 fn waves(sb: &ShapeBox, m: &ProofMark, px: f32, out: &mut Vec<Item>) {
-    let Some(b) = sb.text_at(m.loc).and_then(|t| t.paras.get(m.para)) else {
+    let Some(text) = sb.text_at(m.loc) else {
+        return;
+    };
+    let Some(b) = text.paras.get(m.para) else {
         return;
     };
     let mut items = Vec::new();
@@ -65,11 +71,12 @@ fn waves(sb: &ShapeBox, m: &ProofMark, px: f32, out: &mut Vec<Item>) {
         let y = (b.y + line.top + line.baseline + 3.0 * px).min(foot - px);
         items.push(wave(a.min(e), a.max(e), y, px, m.grammar));
     }
-    match sb.degrees.rem_euclid(360.0) == 0.0 {
+    let mut items = text.turned(items);
+    match sb.text_degrees().rem_euclid(360.0) == 0.0 {
         true => out.append(&mut items),
         false => out.push(Item::Rotated {
             center: Point::new(sb.frame.x + sb.frame.w / 2.0, sb.frame.y + sb.frame.h / 2.0),
-            degrees: sb.degrees,
+            degrees: sb.text_degrees(),
             flip_h: false,
             flip_v: false,
             items,
@@ -78,16 +85,45 @@ fn waves(sb: &ShapeBox, m: &ProofMark, px: f32, out: &mut Vec<Item>) {
 }
 
 impl<S: Shaper> SlideEditor<S> {
-    /// Every paragraph with text, in reading order.
+    /// Every paragraph with text, in reading order, the notes of a slide
+    /// after it.
     pub fn proof_order(&self) -> Vec<(TextLoc, usize)> {
         let mut out = Vec::new();
         for &id in self.deck.pres.slide_ids() {
             self.full_paragraphs(id, &mut out);
+            let lines = self.notes_of(id).split('\n').enumerate();
+            let full = lines.filter(|(_, l)| !l.is_empty());
+            out.extend(full.map(|(i, _)| (TextLoc::shape(id, NOTES), i)));
         }
         out
     }
 
-    /// The same of the slide shown only.
+    fn notes_of(&self, slide: SlideId) -> &str {
+        let slide = self.deck.pres.slide(slide);
+        slide.and_then(|s| s.notes.as_deref()).unwrap_or("")
+    }
+
+    /// The text of a paragraph or a line of notes.
+    fn proof_words(&self, loc: TextLoc, para: usize) -> &str {
+        match loc.shape == NOTES {
+            true => self.notes_of(loc.slide).split('\n').nth(para),
+            false => Some(self.para_text(loc, para)),
+        }
+        .unwrap_or("")
+    }
+
+    /// What to check of the lines of the notes of the slide shown.
+    pub fn proof_notes(&self) -> Vec<((TextLoc, usize), ProofText)> {
+        let Some(slide) = self.current_slide() else {
+            return Vec::new();
+        };
+        let lines = self.notes_of(slide).split('\n').enumerate();
+        let full = lines.filter(|(_, l)| !l.is_empty());
+        full.map(|(i, l)| ((TextLoc::shape(slide, NOTES), i), plain(l)))
+            .collect()
+    }
+
+    /// The same of the slide shown only, without its notes.
     pub fn proof_shown(&self) -> Vec<(TextLoc, usize)> {
         let mut out = Vec::new();
         if let Some(id) = self.current_slide() {
@@ -109,6 +145,9 @@ impl<S: Shaper> SlideEditor<S> {
 
     /// What to check of a paragraph, with the languages it is marked as.
     pub fn proof_text(&self, loc: TextLoc, para: usize) -> Option<ProofText> {
+        if loc.shape == NOTES {
+            return Some(plain(self.proof_words(loc, para)));
+        }
         self.proof_part(loc, para, 0, usize::MAX)
     }
 
@@ -142,10 +181,18 @@ impl<S: Shaper> SlideEditor<S> {
         Some(out)
     }
 
-    /// Selects a part of a paragraph and shows its slide.
+    /// Selects a part of a paragraph and shows its slide; of notes, only
+    /// shows the slide.
     pub fn show_part(&mut self, loc: TextLoc, para: usize, range: Range<usize>) -> bool {
-        if self.para_text(loc, para).get(range.clone()).is_none() || range.is_empty() {
+        if self.proof_words(loc, para).get(range.clone()).is_none() || range.is_empty() {
             return false;
+        }
+        if loc.shape == NOTES {
+            self.end_text();
+            if let Some(i) = self.deck.pres.slide_index(loc.slide) {
+                self.go_to(i);
+            }
+            return true;
         }
         self.edit_text_at(loc.at(para, range.start));
         self.deck.view.text = Some((loc.at(para, range.start), loc.at(para, range.end)));
@@ -153,7 +200,7 @@ impl<S: Shaper> SlideEditor<S> {
     }
 
     fn holds(&self, f: &Found) -> bool {
-        let text = self.para_text(f.loc, f.para);
+        let text = self.proof_words(f.loc, f.para);
         !f.range.is_empty() && text.get(f.range.clone()).is_some()
     }
 
@@ -163,9 +210,34 @@ impl<S: Shaper> SlideEditor<S> {
         if !self.holds(f) {
             return Ok(());
         }
+        if f.loc.shape == NOTES {
+            return self.correct_all(std::slice::from_ref(f), with).map(|_| ());
+        }
         let ops = self.replacing(f, with);
         let end = f.loc.at(f.para, f.range.start + added(&ops));
         self.correction("Correct", ops, end)
+    }
+
+    /// New notes for every slide with places in them. `places` are of notes,
+    /// from the last one of a line on.
+    fn replacing_notes(&self, places: &[&Found], with: &str) -> Vec<SlideOp> {
+        let mut slides: Vec<(SlideId, Vec<String>)> = Vec::new();
+        for f in places {
+            let slide = f.loc.slide;
+            let i = slides.iter().position(|s| s.0 == slide).unwrap_or_else(|| {
+                let lines = self.notes_of(slide).split('\n').map(str::to_owned);
+                slides.push((slide, lines.collect()));
+                slides.len() - 1
+            });
+            if let Some(line) = slides[i].1.get_mut(f.para) {
+                line.replace_range(f.range.clone(), &clean(with));
+            }
+        }
+        let new = slides.into_iter().map(|(slide, lines)| SlideOp::SetNotes {
+            slide,
+            notes: Some(lines.join("\n")),
+        });
+        new.collect()
     }
 
     fn correction(
@@ -179,6 +251,7 @@ impl<S: Shaper> SlideEditor<S> {
             slide: Some(caret.loc.slide),
             shapes: vec![caret.loc.shape],
             text: Some((caret, caret)),
+            cells: None,
         })?;
         self.reset_typing();
         Ok(())
@@ -190,15 +263,19 @@ impl<S: Shaper> SlideEditor<S> {
         let mut places: Vec<&Found> = places.iter().filter(|f| self.holds(f)).collect();
         // From the last one on, so that the places before it stay right.
         places.sort_by_key(|f| std::cmp::Reverse(f.range.start));
-        let ops = places.iter().flat_map(|f| self.replacing(f, with));
-        let ops: Vec<SlideOp> = ops.collect();
+        let count = places.len();
+        let (notes, texts): (Vec<&Found>, Vec<&Found>) =
+            places.into_iter().partition(|f| f.loc.shape == NOTES);
+        let ops = texts.iter().flat_map(|f| self.replacing(f, with));
+        let mut ops: Vec<SlideOp> = ops.collect();
+        ops.extend(self.replacing_notes(&notes, with));
         self.history.end_merge();
         self.edit("Correct all", None, ops, |_, v| View {
             text: None,
             ..v.clone()
         })?;
         self.reset_typing();
-        Ok(places.len())
+        Ok(count)
     }
 
     /// Corrects what was just typed: `range` is before the caret, which stays
@@ -324,9 +401,16 @@ impl<S: Shaper> SlideEditor<S> {
             true => sb.text.as_ref()?,
             false => sb.cells.iter().find(|c| inside(&c.frame))?,
         };
-        let (para, offset) = text.hit(q);
+        let (para, offset) = text.hit(text.upright(q));
         Some(text.loc?.at(para, offset))
     }
+}
+
+/// Text without a language of its own.
+fn plain(line: &str) -> ProofText {
+    let mut out = ProofText::default();
+    out.push_as(line, 0, &CharFormat::default());
+    out
 }
 
 /// How long the text is that the operations put in.

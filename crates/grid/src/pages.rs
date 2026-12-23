@@ -23,8 +23,6 @@ const PER_POINT: f64 = DOTS / 72.0;
 const PER_EMU: f64 = DOTS / 914_400.0;
 /// Space at each side of a cell's text, 3 pixels.
 pub(crate) const PAD: f64 = 19.0;
-/// What Excel writes for a column of the usual width.
-const DEFAULT_WIDTH: f64 = 9.140625;
 /// Rows that Excel makes as high as their text are this much lower on paper
 /// than on a screen with 96 dots to an inch.
 const ROW_ON_PAPER: f64 = 0.968;
@@ -42,6 +40,8 @@ pub struct SheetPages {
     pub scale: f64,
     /// Areas start on pages of their own.
     pub areas: Vec<PageArea>,
+    /// All that is used is printed: there is no print area.
+    pub all: bool,
     pub titles: PrintTitles,
     /// Across the sheet first, then down.
     pub across: bool,
@@ -115,7 +115,10 @@ impl SheetPages {
     pub fn page_of(&self, at: CellRef) -> Option<usize> {
         let mut before = 0;
         for a in &self.areas {
-            let find = |spans: &[Span], i| spans.iter().position(|s| (s.0..=s.1).contains(&i));
+            let find = |spans: &[Span], i| {
+                let at = spans.partition_point(|s| s.1 < i);
+                spans.get(at).is_some_and(|s| s.0 <= i).then_some(at)
+            };
             if let (Some(row), Some(col)) = (find(&a.rows, at.row), find(&a.cols, at.col)) {
                 let place = match self.across {
                     true => row * a.cols.len() + col,
@@ -130,7 +133,7 @@ impl SheetPages {
 }
 
 /// The titles above a page that starts at `start`.
-fn repeated(titles: Option<Span>, start: u32) -> Option<Span> {
+pub(crate) fn repeated(titles: Option<Span>, start: u32) -> Option<Span> {
     titles
         .filter(|t| t.0 < start)
         .map(|t| (t.0, t.1.min(start - 1)))
@@ -143,6 +146,8 @@ pub(crate) struct Sizes<'a> {
     shaper: &'a dyn Shaper,
     /// Of the widest digit of the workbook's font.
     digit: f64,
+    /// The width of a column that says nothing, in digits.
+    usual: f64,
     styles: HashMap<StyleId, StyleSize>,
 }
 
@@ -160,13 +165,19 @@ pub(crate) fn line_height(points: f64) -> u32 {
     (pixels * DOTS / 96.0 * ROW_ON_PAPER).round() as u32
 }
 
+/// The height of a row with text in this font.
+fn row_height((name, points): (&str, f64)) -> u32 {
+    let pixels = f64::from(crate::fonts::row_px(name, points));
+    (pixels * DOTS / 96.0 * ROW_ON_PAPER).round() as u32
+}
+
 /// How a font of `points` is shaped, its size in dots.
 pub(crate) fn run_style(shaper: &dyn Shaper, name: &str, points: f64, style: &Style) -> RunStyle {
     RunStyle {
         family: shaper.match_font(name).family,
         bold: style.bold,
         italic: style.italic,
-        ..RunStyle::new((points * PER_POINT) as f32)
+        ..RunStyle::new((points * PER_POINT) as f32 * style.script.scale())
     }
 }
 
@@ -185,6 +196,7 @@ impl<'a> Sizes<'a> {
             sheet,
             shaper,
             digit: f64::from(digit),
+            usual: crate::fonts::default_width(name, points),
             styles: HashMap::new(),
         }
     }
@@ -194,14 +206,14 @@ impl<'a> Sizes<'a> {
             return 0;
         }
         let width = self.sheet.col_widths.get(&col);
-        (width.copied().unwrap_or(DEFAULT_WIDTH).clamp(0.0, 256.0) * self.digit).round() as u32
+        (width.copied().unwrap_or(self.usual).clamp(0.0, 256.0) * self.digit).round() as u32
     }
 
     /// The heading above the columns, and the one left of rows up to `last`.
     pub fn headings(&self, last: u32) -> (u32, u32) {
         let digits = f64::from((last + 1).ilog10() + 1).max(3.0);
         let side = digits * self.digit + 32.0;
-        (line_height(self.book.default_font().1), side as u32)
+        (row_height(self.book.default_font()), side as u32)
     }
 
     fn style(&mut self, id: StyleId) -> StyleSize {
@@ -209,7 +221,7 @@ impl<'a> Sizes<'a> {
         *self.styles.entry(id).or_insert_with(|| {
             let style = book.style(id);
             StyleSize {
-                line: line_height(book.font_of(style).1),
+                line: row_height(book.font_of(style)),
                 wraps: style.wrap || style.h_align == HAlign::Justify,
                 seen: style.shown_fill().is_some() || style.borders != Borders::default(),
             }
@@ -496,7 +508,7 @@ pub(crate) fn scaled(size: u32, scale: f64) -> u32 {
 }
 
 /// Divides lines into pages of `room` dots.
-fn divide(
+pub(crate) fn divide(
     lines: &[Line],
     titles: &[Line],
     room: u32,
@@ -569,6 +581,7 @@ impl Book {
         };
         let wb = self.workbook();
         let area = wb.print_area(sheet).unwrap_or_default();
+        let all = area.is_empty();
         let mut sizes = Sizes::new(self, s, shaper);
         let used = sizes.used();
         let areas: Vec<Rect> = match area.is_empty() {
@@ -618,6 +631,7 @@ impl Book {
             scale,
             // Excel leaves breaks by hand out when it fits a sheet.
             areas: divided(scale, !page.fit.on),
+            all,
             titles,
             across: page.across,
             notes,

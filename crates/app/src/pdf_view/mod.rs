@@ -1197,7 +1197,7 @@ impl PdfView {
                 out.replace('\n', "\r\n")
             });
             let text = text.await;
-            cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(text)));
+            cx.update(|cx| ed_ui::clipboard::write(cx, ClipboardItem::new_string(text)));
         })
         .detach();
     }

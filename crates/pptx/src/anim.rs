@@ -1,17 +1,17 @@
-//! Animations: the main sequence of a slide's `p:timing`.
+//! Animations: the sequences of a slide's `p:timing`.
 //!
 //! The file nests time nodes: a `p:par` per click, in it one per group of
 //! effects that start together, in it one per effect, whose `presetClass`
 //! and `presetID` say what it is. Effects the model does not know keep
-//! their markup. Sequences other than the main one (on a click on a shape)
-//! stay as they are.
+//! their markup. After the main sequence there is one for every shape that
+//! plays effects when clicked. Those begun by anything else stay as they are.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use ed_model::slides::{
     Animation, AnimationEffect, AnimationKind, AnimationStart, Edge, FOREVER, MAX_ANIMATIONS,
-    ShapeId,
+    ShapeId, sort_by_trigger,
 };
 
 use crate::props::{attrs, toggle, u32v};
@@ -29,7 +29,7 @@ const APPEAR: u32 = 1;
 const FLY: u32 = 2;
 const FADE: u32 = 10;
 
-fn parse(element: &str) -> Result<Tree, Error> {
+pub(crate) fn parse(element: &str) -> Result<Tree, Error> {
     Tree::parse(element, 0..element.len(), "p:timing")
 }
 
@@ -38,12 +38,12 @@ fn child(tree: &Tree, i: usize, local: &str) -> Option<usize> {
     kids.find(|c| tree.nodes[*c].local == local)
 }
 
-fn number(element: &str, tree: &Tree, i: usize, name: &str) -> Option<u32> {
+pub(crate) fn number(element: &str, tree: &Tree, i: usize, name: &str) -> Option<u32> {
     u32v(xml::attr(element, &tree.nodes[i], name).as_deref())
 }
 
 /// Everything under a node, itself first.
-fn under(tree: &Tree, i: usize) -> Vec<usize> {
+pub(crate) fn under(tree: &Tree, i: usize) -> Vec<usize> {
     let mut all = vec![i];
     let mut k = 0;
     while k < all.len() {
@@ -61,27 +61,73 @@ fn main_sequence(element: &str, tree: &Tree) -> Option<usize> {
     })
 }
 
-/// The effects of a `p:timing`, in order. `shape` gives the shape with an id
+/// The `p:cond` of a sequence that a click on a shape plays.
+pub(crate) fn trigger_node(tree: &Tree, seq: usize) -> Option<usize> {
+    let node = child(tree, seq, "cTn")?;
+    child(tree, child(tree, node, "stCondLst")?, "cond")
+}
+
+/// The id of the shape whose click plays a sequence.
+fn trigger(element: &str, tree: &Tree, seq: usize) -> Option<u32> {
+    let node = &tree.nodes[child(tree, seq, "cTn")?];
+    if tree.nodes[seq].local != "seq"
+        || xml::attr(element, node, "nodeType").as_deref() != Some("interactiveSeq")
+    {
+        return None;
+    }
+    let cond = trigger_node(tree, seq)?;
+    if xml::attr(element, &tree.nodes[cond], "evt").as_deref() != Some("onClick") {
+        return None;
+    }
+    let shape = child(tree, child(tree, cond, "tgtEl")?, "spTgt")?;
+    // On a part of its text it is another thing.
+    if !tree.nodes[shape].children.is_empty() {
+        return None;
+    }
+    number(element, tree, shape, "spid")
+}
+
+/// The list of sequences.
+pub(crate) fn root_list(element: &str, tree: &Tree) -> Option<usize> {
+    let root = (0..tree.nodes.len()).find(|i| {
+        tree.nodes[*i].local == "cTn"
+            && xml::attr(element, &tree.nodes[*i], "nodeType").as_deref() == Some("tmRoot")
+    })?;
+    child(tree, root, "childTnLst")
+}
+
+/// The effects of a `p:timing`, in order: the main ones, then those of each
+/// trigger. `shape` gives the shape with an id
 /// in the file.
 pub(crate) fn read(element: &str, shape: &HashMap<u32, ShapeId>) -> Vec<Animation> {
     let Ok(tree) = parse(element) else {
         return Vec::new();
     };
-    let Some(main) = main_sequence(element, &tree) else {
-        return Vec::new();
-    };
-    let mut inside: Vec<usize> = under(&tree, main);
-    // Nodes are numbered in the order of the file.
-    inside.sort_unstable();
-    inside
-        .into_iter()
-        .filter(|i| tree.nodes[*i].local == "par")
-        .filter_map(|par| {
-            let node = child(&tree, par, "cTn")?;
-            effect(element, &tree, par, node, shape)
-        })
-        .take(MAX_ANIMATIONS)
-        .collect()
+    let main = main_sequence(element, &tree).map(|i| (i, None));
+    let list = root_list(element, &tree);
+    let others = list.map_or(&[][..], |i| &tree.nodes[i].children);
+    let others = others.iter().filter_map(|i| {
+        let id = trigger(element, &tree, *i)?;
+        Some((*i, Some(*shape.get(&id)?)))
+    });
+    let mut all = Vec::new();
+    for (sequence, trigger) in main.into_iter().chain(others) {
+        let mut inside: Vec<usize> = under(&tree, sequence);
+        // Nodes are numbered in the order of the file.
+        inside.sort_unstable();
+        let effects = inside
+            .into_iter()
+            .filter(|i| tree.nodes[*i].local == "par")
+            .filter_map(|par| {
+                let node = child(&tree, par, "cTn")?;
+                effect(element, &tree, par, node, shape)
+            });
+        all.extend(effects.map(|a| Animation { trigger, ..a }));
+    }
+    // Two sequences of one shape are one here.
+    sort_by_trigger(&mut all);
+    all.truncate(MAX_ANIMATIONS);
+    all
 }
 
 fn effect(
@@ -170,6 +216,7 @@ fn effect(
             v => u32v(v).unwrap_or(1000).min(100_000_000),
         },
         back: toggle(xml::get(&a, "autoRev")).unwrap_or(false),
+        trigger: None,
         effect,
     })
 }
@@ -351,8 +398,9 @@ impl Writer {
         Ok(xml::splice(raw, edits))
     }
 
-    /// The steps of the main sequence, whose node has the id `main`.
-    fn steps(&mut self, list: &[(&Animation, Target)], main: u32) -> Result<String, Error> {
+    /// The steps of a sequence: of the main one, whose node has the id
+    /// `main`, or of one that begins with a click on a shape.
+    fn steps(&mut self, list: &[(&Animation, Target)], main: Option<u32>) -> Result<String, Error> {
         let mut out = String::new();
         let mut i = 0;
         while i < list.len() {
@@ -361,14 +409,17 @@ impl Writer {
                 .iter()
                 .take_while(|a| a.0.start != AnimationStart::OnClick)
                 .count();
-            // The first step may start by itself with the slide.
-            let begin = if click {
-                String::new()
-            } else {
-                format!(r#"<p:cond evt="onBegin" delay="0"><p:tn val="{main}"/></p:cond>"#)
+            let begin = match main {
+                // The click that begins the sequence plays its first step.
+                None if i == 0 => r#"<p:cond delay="0"/>"#.to_string(),
+                // The first step may start by itself with the slide.
+                Some(main) if !click => format!(
+                    r#"<p:cond delay="indefinite"/><p:cond evt="onBegin" delay="0"><p:tn val="{main}"/></p:cond>"#
+                ),
+                _ => r#"<p:cond delay="indefinite"/>"#.to_string(),
             };
             out.push_str(&format!(
-                r#"<p:par><p:cTn id="{}" fill="hold"><p:stCondLst><p:cond delay="indefinite"/>{begin}</p:stCondLst><p:childTnLst>"#,
+                r#"<p:par><p:cTn id="{}" fill="hold"><p:stCondLst>{begin}</p:stCondLst><p:childTnLst>"#,
                 self.id()
             ));
             let (mut from, mut end) = (0u32, 0u32);
@@ -386,7 +437,11 @@ impl Writer {
                 }
                 let long = from.saturating_add(a.delay).saturating_add(a.length());
                 end = end.max(long);
-                out.push_str(&self.effect(a, *to, a.start)?);
+                let start = match main {
+                    None if i + k == 0 => AnimationStart::OnClick,
+                    _ => a.start,
+                };
+                out.push_str(&self.effect(a, *to, start)?);
             }
             out.push_str("</p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par>");
             i += len + 1;
@@ -396,7 +451,7 @@ impl Writer {
 
     fn sequence(&mut self, list: &[(&Animation, Target)]) -> Result<String, Error> {
         let main = self.id();
-        let steps = self.steps(list, main)?;
+        let steps = self.steps(list, Some(main))?;
         let turn = |list: &str, event: &str| {
             format!(
                 r#"<p:{list}><p:cond evt="{event}" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:{list}>"#
@@ -407,6 +462,46 @@ impl Writer {
             turn("prevCondLst", "onPrev"),
             turn("nextCondLst", "onNext")
         ))
+    }
+
+    /// The effects that a click on the shape `trigger` plays.
+    fn triggered(&mut self, list: &[(&Animation, Target)], trigger: u32) -> Result<String, Error> {
+        let id = self.id();
+        let steps = self.steps(list, None)?;
+        let click = format!(
+            r#"<p:cond evt="onClick" delay="0"><p:tgtEl><p:spTgt spid="{trigger}"/></p:tgtEl></p:cond>"#
+        );
+        Ok(format!(
+            r#"<p:seq concurrent="1" nextAc="seek"><p:cTn id="{id}" restart="whenNotActive" fill="hold" evtFilter="cancelBubble" nodeType="interactiveSeq"><p:stCondLst>{click}</p:stCondLst><p:endSync evt="end" delay="0"><p:rtn val="all"/></p:endSync><p:childTnLst>{steps}</p:childTnLst></p:cTn><p:nextCondLst>{click}</p:nextCondLst></p:seq>"#
+        ))
+    }
+
+    /// The main sequence, when it has effects, then one for each trigger.
+    /// `ids` gives the shapes' ids in the file.
+    fn sequences(
+        &mut self,
+        list: &[(&Animation, Target)],
+        ids: &HashMap<ShapeId, u32>,
+    ) -> Result<String, Error> {
+        let mut groups: Vec<(Option<u32>, Vec<(&Animation, Target)>)> = vec![(None, Vec::new())];
+        let mut places: HashMap<Option<u32>, usize> = HashMap::from([(None, 0)]);
+        for (a, to) in list {
+            // A trigger that is gone leaves its effects to the slide.
+            let trigger = a.trigger.and_then(|t| ids.get(&t)).copied();
+            let at = *places.entry(trigger).or_insert_with(|| {
+                groups.push((trigger, Vec::new()));
+                groups.len() - 1
+            });
+            groups[at].1.push((a, *to));
+        }
+        let mut out = String::new();
+        for (trigger, effects) in groups.iter().filter(|g| !g.1.is_empty()) {
+            out.push_str(&match trigger {
+                None => self.sequence(effects)?,
+                Some(id) => self.triggered(effects, *id)?,
+            });
+        }
+        Ok(out)
     }
 }
 
@@ -431,10 +526,14 @@ fn part_group(a: &Animation) -> Option<u32> {
 
 /// Gives every effect on a whole shape with text a build of its own:
 /// PowerPoint drops the second effect with the same number.
-fn grouped<'a>(list: &[(&'a Animation, Target)]) -> Vec<(&'a Animation, Target)> {
+/// `taken` are the builds, by shape and number, of effects that stay.
+fn grouped<'a>(
+    list: &[(&'a Animation, Target)],
+    taken: &HashSet<(u32, u32)>,
+) -> Vec<(&'a Animation, Target)> {
     let parts = list.iter().map(|(a, to)| Some((to.id, part_group(a)?)));
     let parts: Vec<Option<(u32, u32)>> = parts.collect();
-    let mut used: HashSet<(u32, u32)> = parts.iter().flatten().copied().collect();
+    let mut used: HashSet<(u32, u32)> = parts.iter().flatten().chain(taken).copied().collect();
     let mut next: HashMap<u32, u32> = HashMap::new();
     let mut out = Vec::with_capacity(list.len());
     for ((a, to), part) in list.iter().zip(&parts) {
@@ -454,7 +553,11 @@ fn grouped<'a>(list: &[(&'a Animation, Target)]) -> Vec<(&'a Animation, Target)>
 }
 
 /// The builds of the animated shapes, as they were where there are such.
-fn builds(old: Option<(&str, &Tree)>, list: &[(&Animation, Target)]) -> String {
+fn builds(
+    old: Option<(&str, &Tree)>,
+    list: &[(&Animation, Target)],
+    taken: &HashSet<(u32, u32)>,
+) -> String {
     let animated: HashSet<u32> = list.iter().map(|a| a.1.id).collect();
     let mut had: BTreeMap<(u32, u32), &str> = BTreeMap::new();
     if let Some((element, tree)) = old
@@ -462,17 +565,18 @@ fn builds(old: Option<(&str, &Tree)>, list: &[(&Animation, Target)]) -> String {
     {
         for i in &tree.nodes[all].children {
             if let Some(id) = number(element, tree, *i, "spid")
-                && animated.contains(&id)
+                && let group = number(element, tree, *i, "grpId").unwrap_or(0)
+                && (animated.contains(&id) || taken.contains(&(id, group)))
             {
-                let group = number(element, tree, *i, "grpId").unwrap_or(0);
                 had.insert((id, group), tree.nodes[*i].text(element));
             }
         }
     }
     let mut out: BTreeMap<(u32, u32), String> = BTreeMap::new();
-    // Those of charts and other frames, which are not numbered here.
+    // Those of charts and other frames, which are not numbered here, and of
+    // effects that stay.
     for (key, text) in &had {
-        if !text.starts_with("<p:bldP ") {
+        if !text.starts_with("<p:bldP ") || taken.contains(key) {
             out.insert(*key, text.to_string());
         }
     }
@@ -493,12 +597,43 @@ fn builds(old: Option<(&str, &Tree)>, list: &[(&Animation, Target)]) -> String {
     format!("<p:bldLst>{out}</p:bldLst>")
 }
 
-/// `p:timing` with these effects as its main sequence. `old` is what the
-/// slide has now. Empty when nothing is left.
-pub(crate) fn write(old: Option<&str>, list: &[(&Animation, Target)]) -> Result<String, Error> {
+/// `p:timing` with these effects. `old` is what the slide has now, and `ids`
+/// the shapes' ids in the file. Empty when nothing is left.
+pub(crate) fn write(
+    old: Option<&str>,
+    list: &[(&Animation, Target)],
+    ids: &HashMap<ShapeId, u32>,
+) -> Result<String, Error> {
     let tree = old.map(parse).transpose()?;
     let old = old.zip(tree.as_ref());
-    let list = &grouped(list);
+    let root_list = old.and_then(|(element, tree)| root_list(element, tree));
+    // The sequences that are written anew, and the builds of the others.
+    let mut own: Vec<usize> = Vec::new();
+    let mut taken: HashSet<(u32, u32)> = HashSet::new();
+    let mut others = 0;
+    if let (Some((element, tree)), Some(list)) = (old, root_list) {
+        for i in tree.nodes[list].children.iter().copied() {
+            let node = child(tree, i, "cTn").map(|c| &tree.nodes[c]);
+            let main = node
+                .is_some_and(|c| xml::attr(element, c, "nodeType").as_deref() == Some("mainSeq"));
+            let known = |id| ids.values().any(|v| *v == id);
+            if main || trigger(element, tree, i).is_some_and(known) {
+                own.push(i);
+                continue;
+            }
+            others += 1;
+            for n in under(tree, i) {
+                if let Some(group) = number(element, tree, n, "grpId") {
+                    let shapes = under(tree, n);
+                    let shapes = shapes.iter().filter(|s| tree.nodes[**s].local == "spTgt");
+                    taken.extend(
+                        shapes.filter_map(|s| Some((number(element, tree, *s, "spid")?, group))),
+                    );
+                }
+            }
+        }
+    }
+    let list = &grouped(list, &taken);
     let highest = old.map_or(0, |(element, tree)| {
         (0..tree.nodes.len())
             .filter(|i| tree.nodes[*i].local == "cTn")
@@ -510,42 +645,26 @@ pub(crate) fn write(old: Option<&str>, list: &[(&Animation, Target)]) -> Result<
         // Ids need only differ; a damaged file must not run them over.
         next: if highest > u32::MAX / 2 { 0 } else { highest },
     };
-    let root_list = old.and_then(|(element, tree)| {
-        let root = (0..tree.nodes.len()).find(|i| {
-            tree.nodes[*i].local == "cTn"
-                && xml::attr(element, &tree.nodes[*i], "nodeType").as_deref() == Some("tmRoot")
-        })?;
-        child(tree, root, "childTnLst")
-    });
-    let builds = builds(old, list);
+    let builds = builds(old, list, &taken);
     let (Some((element, tree)), Some(root_list)) = (old, root_list) else {
         if list.is_empty() {
             return Ok(old.map_or(String::new(), |o| o.0.to_string()));
         }
         let root = w.id();
-        let sequence = w.sequence(list)?;
+        let sequence = w.sequences(list, ids)?;
         return Ok(format!(
             r#"<p:timing><p:tnLst><p:par><p:cTn id="{root}" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst>{sequence}</p:childTnLst></p:cTn></p:par></p:tnLst>{builds}</p:timing>"#
         ));
     };
-    let main = tree.nodes[root_list].children.iter().copied().find(|i| {
-        let node = child(tree, *i, "cTn").map(|c| &tree.nodes[c]);
-        node.is_some_and(|c| xml::attr(element, c, "nodeType").as_deref() == Some("mainSeq"))
-    });
-    let others = tree.nodes[root_list].children.len() - usize::from(main.is_some());
     if list.is_empty() && others == 0 {
         return Ok(String::new());
     }
-    let sequence = if list.is_empty() {
-        String::new()
-    } else {
-        w.sequence(list)?
-    };
+    let sequences = w.sequences(list, ids)?;
     let start = tree.nodes[root_list].tag_end;
-    let mut edits = vec![(
-        main.map_or(start..start, |i| tree.nodes[i].range()),
-        sequence,
-    )];
+    let first = own.first().map(|i| tree.nodes[*i].range());
+    let mut edits = vec![(first.unwrap_or(start..start), sequences)];
+    let rest = own.iter().skip(1);
+    edits.extend(rest.map(|i| (tree.nodes[*i].range(), String::new())));
     match tree.nodes.iter().find(|n| n.local == "bldLst") {
         Some(b) => edits.push((b.range(), builds)),
         None => {

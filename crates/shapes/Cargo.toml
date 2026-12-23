@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 ed-render.workspace = true
+quick-xml.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

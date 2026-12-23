@@ -7,10 +7,14 @@ use ed_opc::{Package, Relationship};
 use crate::links::{self, Links};
 use crate::workbook::RELS_NS;
 use crate::xml::{self, Node, escape_attr, escape_text};
-use crate::{Error, replace, shapes};
+use crate::{Error, chart_looks, replace, shapes};
 
 const DRAWING_CT: &str = "application/vnd.openxmlformats-officedocument.drawing+xml";
 const CHART_CT: &str = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml";
+/// Of the types that came later: histogram, waterfall, treemap and others.
+const NEWER_CT: &str = "application/vnd.ms-office.chartex+xml";
+const NEWER_NS: &str = "http://schemas.microsoft.com/office/drawing/2014/chartex";
+const NEWER_REL: &str = "http://schemas.microsoft.com/office/2014/relationships/chartEx";
 const MAIN_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 const CHART_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
 
@@ -130,6 +134,20 @@ fn read_anchor(text: &str, node: &Node, part: &str) -> Result<Option<Anchor>, Er
     })
 }
 
+/// Whether a chart has the format of the later types.
+fn is_newer(xml: &str) -> bool {
+    let start = xml.find("chartSpace").map_or("", |i| &xml[i..]);
+    start
+        .split('>')
+        .next()
+        .is_some_and(|t| t.contains(NEWER_NS))
+        && !start.starts_with("chartSpace xmlns:c=")
+}
+
+fn chart_type(xml: &str) -> &'static str {
+    if is_newer(xml) { NEWER_CT } else { CHART_CT }
+}
+
 /// All elements below `node` with one of these names.
 fn below(text: &str, node: &Node, part: &str, names: &[&str]) -> Result<Vec<Node>, Error> {
     let mut found = Vec::new();
@@ -155,6 +173,14 @@ fn content(
     d: &mut SheetDrawing,
 ) -> Result<(), Error> {
     for n in xml::children(text, anchor, part)? {
+        // The later charts come with a text for programs that lack them.
+        let n = match n.local.as_str() {
+            "AlternateContent" => match anchor_node(text, &n, part)? {
+                inner if inner.local == "graphicFrame" => inner,
+                _ => continue,
+            },
+            _ => n,
+        };
         let shape = matches!(n.local.as_str(), "pic" | "sp" | "cxnSp" | "grpSp");
         if !shape && n.local != "graphicFrame" {
             continue;
@@ -183,7 +209,7 @@ fn content(
             let Some(chart) = linked("chart", "id")? else {
                 continue;
             };
-            let known = package.content_type(&chart) == Some(CHART_CT);
+            let known = [Some(CHART_CT), Some(NEWER_CT)].contains(&package.content_type(&chart));
             if let Some(bytes) = package.part(&chart).filter(|_| known) {
                 let xml = xml::utf8(bytes, &chart)?;
                 let refs = chart_refs(xml, &chart)?.into_iter().map(|r| r.1).collect();
@@ -347,14 +373,19 @@ pub(crate) fn write(
             .filter(|(i, _)| !kept[*i]);
         if let Some((i, was)) = source {
             kept[i] = true;
+            let format = |k: &DrawingKind| match k {
+                DrawingKind::Chart(c) => Some(is_newer(&c.xml)),
+                _ => None,
+            };
+            let chart = format(&d.kind).is_some() && format(&d.kind) == format(&was.kind);
             if let (DrawingKind::Chart(new), DrawingKind::Chart(before)) = (&d.kind, &was.kind)
+                && chart
                 && new != before
-                && let Some(chart) = chart_part(package, &text, &nodes[i], &part)?
+                && let Some(file) = chart_part(package, &text, &nodes[i], &part)?
             {
-                replace(package, &chart, CHART_CT, chart_xml(new, &chart)?)?;
-                links.charts.push(chart);
+                replace(package, &file, chart_type(&new.xml), chart_xml(new, &file)?)?;
+                links.charts.push(file);
             }
-            let chart = matches!(d.kind, DrawingKind::Chart(_));
             let mut new = if d.kind == was.kind || chart {
                 match d.anchor == was.anchor {
                     true => text[nodes[i].range()].to_owned(),
@@ -506,6 +537,21 @@ fn added(
     let name = escape_attr(&d.name);
     let a = "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"";
     let content = match &d.kind {
+        DrawingKind::Chart(chart) if is_newer(&chart.xml) => {
+            let file = links::free_name(package, "/xl/charts/chartEx", ".xml");
+            package.set_part(&file, NEWER_CT, chart_xml(chart, &file)?)?;
+            chart_looks::add(package, &file)?;
+            let rel = links::link(package, part, &file, NEWER_REL)?;
+            links.charts.push(file);
+            // Funnels came last.
+            let (ns, need) = match chart.xml.contains("layoutId=\"funnel\"") {
+                true => ("2015/10/21/chartex", "cx2"),
+                false => ("2015/9/8/chartex", "cx1"),
+            };
+            format!(
+                "<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"><mc:Choice xmlns:{need}=\"http://schemas.microsoft.com/office/drawing/{ns}\" Requires=\"{need}\"><{p}graphicFrame macro=\"\"><{p}nvGraphicFramePr><{p}cNvPr id=\"{id}\" name=\"{name}\"/><{p}cNvGraphicFramePr/></{p}nvGraphicFramePr><{p}xfrm><a:off {a} x=\"0\" y=\"0\"/><a:ext {a} cx=\"0\" cy=\"0\"/></{p}xfrm><a:graphic {a}><a:graphicData uri=\"{NEWER_NS}\"><cx:chart xmlns:cx=\"{NEWER_NS}\" xmlns:r=\"{RELS_NS}\" r:id=\"{rel}\"/></a:graphicData></a:graphic></{p}graphicFrame></mc:Choice><mc:Fallback><{p}sp macro=\"\" textlink=\"\"><{p}nvSpPr><{p}cNvPr id=\"0\" name=\"\"/><{p}cNvSpPr/></{p}nvSpPr><{p}spPr><a:xfrm {a}><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/></a:xfrm><a:prstGeom {a} prst=\"rect\"><a:avLst/></a:prstGeom></{p}spPr><{p}txBody><a:bodyPr {a}/><a:lstStyle {a}/><a:p {a}><a:r><a:rPr lang=\"en-US\"/><a:t>This chart needs a newer version of the program.</a:t></a:r></a:p></{p}txBody></{p}sp></mc:Fallback></mc:AlternateContent>"
+            )
+        }
         DrawingKind::Chart(chart) => {
             let file = links::free_name(package, "/xl/charts/chart", ".xml");
             package.set_part(&file, CHART_CT, chart_xml(chart, &file)?)?;

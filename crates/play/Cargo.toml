@@ -1,0 +1,19 @@
+[package]
+name = "ed-play"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-media = { workspace = true, features = [
+    "Foundation",
+    "Graphics_DirectX_Direct3D11",
+    "Graphics_Imaging",
+    "Media_Core",
+    "Media_Playback",
+    "Storage_Streams",
+    "std",
+] }

@@ -3,6 +3,7 @@
 
 mod control;
 mod drawing;
+mod special;
 
 use std::cell::Cell as Counter;
 use std::collections::{HashMap, HashSet};
@@ -102,12 +103,12 @@ pub(crate) struct Writer<'a> {
     anchors: HashSet<Anchor>,
     file: &'a DocxFile,
     /// The part being written, as it was read.
-    source: &'a Source,
+    pub(crate) source: &'a Source,
     /// What the part holds: the body, or a header or footer.
     story: Container,
-    doc: &'a Doc,
+    pub(crate) doc: &'a Doc,
     package: &'a mut Package,
-    w: W,
+    pub(crate) w: W,
     rels: Vec<Relationship>,
     /// Prefix bound to the relationships namespace on the root, if any.
     r: Option<String>,
@@ -790,11 +791,18 @@ impl<'a> Writer<'a> {
             for (k, piece) in s.split(OBJECT).enumerate() {
                 if k > 0 {
                     match text.objects.get(object) {
+                        Some(Inline::Opaque(o)) if o.is_equation() => {
+                            let alone = crate::equation::is_alone(&text.text, object);
+                            out.push_str(&self.equation(&o.raw, f, alone)?);
+                        }
                         Some(Inline::Opaque(o)) => {
                             let markup = self.object(o, f)?;
                             out.push_str(&self.deleted_names(markup, struck(f)));
                         }
-                        Some(Inline::Image(i)) => out.push_str(&self.image(i, f)?),
+                        Some(Inline::Image(i)) => out.push_str(&match i.stands.as_deref() {
+                            Some(stands) => self.special(i, stands, f)?,
+                            None => self.image(i, f)?,
+                        }),
                         Some(Inline::Shape(s)) => out.push_str(&self.shape(s, f)?),
                         Some(Inline::Control(c)) => out.push_str(&self.control(c, f)?),
                         Some(Inline::Watermark(m)) => out.push_str(&self.watermark(m, f)?),
@@ -839,12 +847,9 @@ impl<'a> Writer<'a> {
             if o.kind == BOOKMARK {
                 return self.bookmark(&o.raw);
             }
-            if let Some(code) = o.field_code() {
-                let i = self.w.q("instrText");
-                let code = xml::escape_text(&code);
-                let code = format!("<{i} xml:space=\"preserve\"> {code} </{i}>");
+            if let Some(code) = o.nested_code() {
                 let mut out = String::new();
-                for part in [self.field_mark("begin"), code, self.field_mark("separate")] {
+                for part in self.field_code(&code) {
                     out.push_str(&self.run_around(&part, f)?);
                 }
                 return Ok(out);
@@ -859,7 +864,7 @@ impl<'a> Writer<'a> {
         Ok(raw)
     }
 
-    fn field_mark(&self, kind: &str) -> String {
+    pub(crate) fn field_mark(&self, kind: &str) -> String {
         let w = &self.w;
         format!("<{} {}=\"{kind}\"/>", w.q("fldChar"), w.q("fldCharType"))
     }

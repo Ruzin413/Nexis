@@ -427,6 +427,9 @@ impl<S: Shaper> Core<S> {
     }
 
     fn read_parts(&mut self) -> Vec<Part> {
+        if let Some(part) = self.view_part() {
+            return vec![part];
+        }
         let sections = self.doc.sections();
         let even_pages = self.doc.page.even_and_odd;
         let setups: Vec<PageSetup> = sections
@@ -485,7 +488,7 @@ impl<S: Shaper> Core<S> {
         out
     }
 
-    fn read_part(
+    pub(crate) fn read_part(
         &mut self,
         section: Section,
         p: &PageSetup,
@@ -592,11 +595,17 @@ impl<S: Shaper> Core<S> {
                 SectionStart::OddPage => Some(false),
                 _ => None,
             };
-            let on = page + usize::from(!part.joins);
-            let skips = even.is_some_and(|e| old.paper.number(on).is_multiple_of(2) != e);
-            let (on, skips) = (on + usize::from(skips), usize::from(skips));
+            let next = page + usize::from(!part.joins);
             let number = part.first_number.map(|n| n as usize);
-            let number = number.unwrap_or_else(|| old.paper.number(on)) as i64;
+            let number = number.unwrap_or_else(|| old.paper.number(next));
+            let number = number + usize::from(even.is_some_and(|e| number.is_multiple_of(2) != e));
+            // Two odd pages are never the two sides of one sheet: Word leaves
+            // one empty between them, but where a number is given only if odd
+            // and even pages differ.
+            let alike = number % 2 == old.paper.number(page) % 2;
+            let skips = !part.joins && alike && (part.even_pages || part.first_number.is_none());
+            let (on, skips) = (next + usize::from(skips), usize::from(skips));
+            let number = number as i64;
             // Text that is as wide goes on in the same strip.
             let first = match part.joins && !columns {
                 true => last,
@@ -805,10 +814,12 @@ impl<S: Shaper> Core<S> {
                 if self.story == Container::Header(place) {
                     return;
                 }
+                self.show_on_paper();
                 let page = self.page_showing(place);
                 self.enter_header(place, page);
             }
             Some(Container::Note(id)) if self.story != Container::Note(id) => {
+                self.show_on_paper();
                 self.enter_note(id);
             }
             Some(Container::Box(id)) if self.story != Container::Box(id) => {
@@ -875,6 +886,9 @@ impl<S: Shaper> Core<S> {
     /// The header or footer whose space on the page holds absolute `y`,
     /// with its page.
     pub(crate) fn header_space(&self, y: f64) -> Option<(usize, HeaderKind)> {
+        if !self.on_paper() {
+            return None;
+        }
         let page = self.page_of(y);
         if page >= self.pages_total() {
             return None;

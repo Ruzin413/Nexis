@@ -7,18 +7,20 @@ use ed_model::doc::{CharFormat, Link, Theme};
 use ed_model::slides::*;
 use ed_opc::{Package, Relationship, rels_part_name, resolve_target};
 
+use crate::form_reuse::TakenMaster;
 use crate::props::{self, Ctx};
 use crate::read::{self, part_text, r_id, shape_nodes};
 use crate::shapes::{self, ShapeOut};
 use crate::text::TextOut;
 use crate::xml::{self, Node};
 use crate::{
-    Error, OrigSlide, PptxFile, REL_BASE, actions, anim, charts, comments, headers, look, notes,
-    resize, show,
+    Error, OrigSlide, PptxFile, REL_BASE, actions, anim, charts, clips, comments, headers, look,
+    notes, resize, show,
 };
 
 #[path = "masters_write.rs"]
 mod masters_write;
+pub(crate) use masters_write::{FIRST_ID, listed_ids};
 
 pub(crate) const SLIDE_CT: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.slide+xml";
@@ -82,7 +84,7 @@ pub(crate) fn unused_name(package: &Package, like: &str) -> String {
 }
 
 /// Like [`unused_name`], also avoiding `taken`.
-fn unused_name_but(package: &Package, like: &str, taken: &[String]) -> String {
+pub(crate) fn unused_name_but(package: &Package, like: &str, taken: &[String]) -> String {
     let (dir, file) = like.rsplit_once('/').unwrap_or(("", like));
     let (stem, ext) = file.rsplit_once('.').unwrap_or((file, ""));
     let stem = stem.trim_end_matches(|c: char| c.is_ascii_digit());
@@ -151,9 +153,14 @@ impl NewRels {
 
     /// The relationship of `part` to another part, by the end of its type.
     fn part(&mut self, part: &str, to: &str, kind: &str) -> String {
+        self.typed(part, to, format!("{REL_BASE}{kind}"))
+    }
+
+    fn typed(&mut self, part: &str, to: &str, rel_type: String) -> String {
+        let kind = rel_type.rsplit('/').next();
         if let Some(id) = self.find(|r| {
             !r.external
-                && r.rel_type.ends_with(&format!("/{kind}"))
+                && r.rel_type.rsplit('/').next() == kind
                 && resolve_target(Some(part), &r.target).is_ok_and(|t| t.eq_ignore_ascii_case(to))
         }) {
             return id;
@@ -161,9 +168,36 @@ impl NewRels {
         let id = self.id();
         self.added.push(Relationship {
             id: id.clone(),
-            rel_type: format!("{REL_BASE}{kind}"),
+            rel_type,
             target: relative(part, to),
             external: false,
+        });
+        id
+    }
+
+    /// The relationships of a clip: to its file as a video or sound, and as
+    /// newer programs look for it.
+    fn clip(&mut self, part: &str, clip: &Clip) -> clips::Ids {
+        const NEWER: &str = "http://schemas.microsoft.com/office/2007/relationships/media";
+        let kind = if clip.sound { "audio" } else { "video" };
+        let types = [format!("{REL_BASE}{kind}"), NEWER.to_string()];
+        types.map(|rel_type| match &clip.source {
+            ClipSource::Inside(key) => self.typed(part, key, rel_type),
+            ClipSource::Linked(path) => self.outside(&actions::target_of(path), rel_type),
+        })
+    }
+
+    fn outside(&mut self, target: &str, rel_type: String) -> String {
+        let same = |r: &Relationship| r.external && r.target == target && r.rel_type == rel_type;
+        if let Some(id) = self.find(same) {
+            return id;
+        }
+        let id = self.id();
+        self.added.push(Relationship {
+            id: id.clone(),
+            rel_type,
+            target: target.to_string(),
+            external: true,
         });
         id
     }
@@ -212,13 +246,18 @@ impl Writer<'_> {
 
     /// The slide as read from `part`.
     fn read_from(&self, part: &str) -> Option<&Slide> {
-        let o = self.file.slides.iter().find(|s| s.part == part)?;
-        self.file.snapshot.slide(o.id)
+        match self.file.slides.iter().find(|s| s.part == part) {
+            Some(o) => self.file.snapshot.slide(o.id),
+            None => self.file.taken.slides.get(part).map(|t| &t.1),
+        }
     }
 
     fn run(&mut self) -> Result<(), Error> {
         for o in &self.file.slides {
             self.read_slides.entry(o.part.clone()).or_insert(o.id);
+        }
+        for (part, (id, _)) in &self.file.taken.slides {
+            self.read_slides.insert(part.clone(), *id);
         }
         self.name_layouts();
         // Links need every slide's part before the first slide is written.
@@ -275,7 +314,13 @@ impl Writer<'_> {
         let root_changed = self.file.snapshot.no_title_footers != self.pres.no_title_footers
             || self.file.snapshot.size != self.pres.size
             || self.file.snapshot.show.shows != self.pres.show.shows;
-        if reordered || sections_changed || root_changed || self.notes_master.is_some() {
+        let new_masters = self.taken_masters().next().is_some();
+        if reordered
+            || sections_changed
+            || root_changed
+            || new_masters
+            || self.notes_master.is_some()
+        {
             self.write_presentation(&parts, &deleted)?;
         }
         self.write_comments(&parts)?;
@@ -283,7 +328,25 @@ impl Writer<'_> {
         if !deleted.is_empty() || self.dropped {
             self.remove_unreachable()?;
         }
+        if !self.file.taken.parts.is_empty() {
+            let used = reachable(&self.package)?;
+            let used: HashSet<String> = used.iter().map(|p| p.to_lowercase()).collect();
+            for p in &self.file.taken.parts {
+                if !used.contains(&p.to_lowercase()) {
+                    self.package.remove_part(p);
+                    self.package.remove_part(&rels_part_name(Some(p)));
+                }
+            }
+        }
         Ok(())
+    }
+
+    /// The masters that came with slides of other files and are still there.
+    fn taken_masters(&self) -> impl Iterator<Item = &TakenMaster> {
+        self.file.taken.masters.iter().filter(|t| {
+            let mut all = self.pres.masters.values();
+            all.any(|m| m.source.as_deref() == Some(t.part.as_str()))
+        })
     }
 
     fn write_show(&mut self) -> Result<(), Error> {
@@ -322,11 +385,21 @@ impl Writer<'_> {
             return Ok(());
         }
         let read = &self.file.snapshot;
-        let layouts = read.layouts.values().filter_map(|l| l.source.clone());
-        let masters = read.masters.values().filter_map(|m| m.source.clone());
-        for part in layouts.chain(masters) {
+        let mut parts = Vec::new();
+        for m in read.masters.values() {
+            let Some(part) = &m.source else { continue };
+            // Those of other files came in the size of that time.
+            let mut taken = self.file.taken.masters.iter();
+            let done = taken.find(|t| t.part == **part).map_or(0, |t| t.rescales);
+            let layouts = m.layouts.iter().filter_map(|l| read.layouts.get(l));
+            let layouts = layouts.filter_map(|l| l.source.clone());
+            parts.extend(layouts.map(|l| (l, done)));
+            parts.push((part.clone(), done));
+        }
+        for (part, done) in parts {
             let text = part_text(&self.package, &part)?;
-            let new = resize::follow(text, &self.pres.rescales, &part)?;
+            let new = self.pres.rescales.get(done..).unwrap_or_default();
+            let new = resize::follow(text, new, &part)?;
             let ct = self.package.content_type(&part).unwrap_or_default();
             let ct = ct.to_string();
             self.package.set_part(&part, &ct, new)?;
@@ -462,7 +535,10 @@ impl Writer<'_> {
                     self.copy_part(&t, &copy, None)?;
                     r2.target = relative(to, &copy);
                 } else {
-                    r2.target = relative(to, &t);
+                    // Slides taken together point to each other.
+                    let other = self.file.taken.slides.get(&t);
+                    let other = other.and_then(|(id, _)| self.parts.get(id));
+                    r2.target = relative(to, other.unwrap_or(&t));
                 }
             }
             self.package.add_relationship(Some(to), r2)?;
@@ -758,6 +834,20 @@ impl Writer<'_> {
                 }
             }
         }
+        let taken: Vec<(String, u32)> = self
+            .taken_masters()
+            .map(|t| (t.part.clone(), t.number))
+            .collect();
+        if let Some(l) = children.iter().find(|c| c.local == "sldMasterIdLst") {
+            let mut new = String::new();
+            for (part, number) in taken {
+                let id = self.relate(&main, &part, "slideMaster")?;
+                new.push_str(&format!(r#"<p:sldMasterId id="{number}" r:id="{id}"/>"#));
+            }
+            if !new.is_empty() {
+                edits.push((l.inner_end..l.inner_end, new));
+            }
+        }
         match old_list {
             Some(l) => edits.push((l.range(), list)),
             // Empty presentations have no list, and get none for notes.
@@ -977,7 +1067,11 @@ fn slide_xml(
     if old_transition != new.transition.as_ref() {
         let node = look::transition_node(text, &children);
         let markup = match &new.transition {
-            Some(t) => look::transition_xml(t, node.map(|n| n.text(text)))?,
+            Some(t) => {
+                let id = |m: &str| rels.borrow_mut().part(part, m, "audio");
+                let sound = t.sound.as_ref().map(|s| look::sound_xml(s, id));
+                look::transition_xml(t, &sound.unwrap_or_default())?
+            }
             None => String::new(),
         };
         let at = children
@@ -1053,7 +1147,19 @@ fn slide_xml(
         timing = anim::write(
             Some(&timing).filter(|t| !t.is_empty()).map(|t| t.as_str()),
             &animations,
+            &writer.ids.iter().map(|(s, t)| (*s, t.id)).collect(),
         )?;
+    }
+    let mut playing = Vec::new();
+    for s in &new.shapes {
+        s.visit(&mut |s| {
+            if let (Some(clip), Some(to)) = (s.clip(), writer.ids.get(&s.id)) {
+                playing.push((to.id, clip));
+            }
+        });
+    }
+    if !playing.is_empty() || !gone.is_empty() {
+        timing = clips::write_timing(timing, &playing, &gone)?;
     }
     if timing != old_timing.unwrap_or("") {
         let after = children
@@ -1131,6 +1237,7 @@ impl ShapeWriter<'_> {
                 link_id: &mut link_id,
             },
             media_id: &mut media_id,
+            clip_ids: &mut |clip| Some(rels.borrow_mut().clip(part, clip)),
             file_id: id,
         };
         let mut markup = shapes::write_shape(old.as_ref(), s, &inside, &mut out)?;
@@ -1177,7 +1284,12 @@ fn prune_timing(element: &str, gone: &HashSet<u32>) -> Result<String, Error> {
             || n.local == "bldGraphic"
             || n.local == "bldOleChart"
             || n.local == "bldDgm";
+        // One played by a click on a shape goes with that shape.
+        let trigger = (n.local == "seq")
+            .then(|| anim::trigger_node(&tree, i))
+            .flatten();
         if (is_effect && targets(i))
+            || trigger.is_some_and(targets)
             || (is_build
                 && props::u32v(xml::attr(element, n, "spid").as_deref())
                     .is_some_and(|id| gone.contains(&id)))
@@ -1189,7 +1301,7 @@ fn prune_timing(element: &str, gone: &HashSet<u32>) -> Result<String, Error> {
     loop {
         let mut more = false;
         for (i, n) in tree.nodes.iter().enumerate() {
-            if removed.contains(&i) || n.local != "par" {
+            if removed.contains(&i) || !matches!(n.local.as_str(), "par" | "seq") {
                 continue;
             }
             let Some(ctn) = n.children.iter().find(|c| tree.nodes[**c].local == "cTn") else {
@@ -1214,16 +1326,16 @@ fn prune_timing(element: &str, gone: &HashSet<u32>) -> Result<String, Error> {
             break;
         }
     }
-    // The main sequence emptied: drop the timing.
-    let main_empty = tree.nodes.iter().any(|n| {
+    // Every sequence emptied: drop the timing.
+    let all_empty = tree.nodes.iter().any(|n| {
         n.local == "cTn"
-            && xml::attr(element, n, "nodeType").as_deref() == Some("mainSeq")
+            && xml::attr(element, n, "nodeType").as_deref() == Some("tmRoot")
             && n.children.iter().any(|c| {
                 let l = &tree.nodes[*c];
                 l.local == "childTnLst" && l.children.iter().all(|k| removed.contains(k))
             })
     });
-    if main_empty {
+    if all_empty {
         return Ok(String::new());
     }
     let mut edits = Vec::new();

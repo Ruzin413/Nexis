@@ -8,6 +8,7 @@ use ed_render::Point;
 use gpui::{App, KeyBinding, actions};
 
 pub mod change;
+pub mod clips;
 mod ink;
 pub mod moved;
 mod play;
@@ -89,6 +90,8 @@ pub struct Start {
     pub presenter: bool,
     /// The show is practiced, and this hears how long it took.
     pub rehearsed: Option<Rehearsed>,
+    /// The folder of the presentation, for videos beside it.
+    pub beside: Option<std::path::PathBuf>,
 }
 
 /// Where a show asked to start at slide `from` begins in `order`: that

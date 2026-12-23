@@ -36,7 +36,8 @@ pub fn load(store: &Store) -> Preferences {
             .map_or(usual.look, |(look, _)| *look),
         dark_pages: flag("dark_pages", usual.dark_pages),
         font: match font.trim() {
-            "" => usual.font,
+            // The usual one of earlier versions, which knew no other.
+            "" | "Carlito" => usual.font,
             f if f.len() > LONGEST_FONT || f.contains(char::is_control) => usual.font,
             f => f.to_owned().into(),
         },
@@ -85,14 +86,24 @@ pub fn save(store: &mut Store, p: &Preferences) -> Result<(), String> {
 /// own font, as the chosen one may not have it.
 pub fn blank_word(p: &Preferences) -> Doc {
     let mut doc = ed_docx::blank();
-    doc.theme.major.latin = p.font.to_string();
+    if !crate::view::design_default::dress(&mut doc) {
+        put_letters(&mut doc, p);
+    }
+    doc
+}
+
+pub(crate) fn put_letters(doc: &mut Doc, p: &Preferences) {
+    // Headings of Calibri are set in its light sister, as in Word.
+    doc.theme.major.latin = match p.font.as_ref() {
+        "Calibri" => "Calibri Light".to_owned(),
+        font => font.to_owned(),
+    };
     doc.theme.minor.latin = p.font.to_string();
     let chars = &mut doc.defaults.chars;
     // In half points.
     let size = Some((p.size * 2.0).round() as u32);
     chars.size = size;
     chars.size_cs = size;
-    doc
 }
 
 /// Whether nothing was put in this new document, whatever its font.
@@ -101,6 +112,8 @@ pub fn is_blank(doc: &Doc) -> bool {
         let mut blank = ed_docx::blank();
         blank.defaults = doc.defaults.clone();
         blank.theme = doc.theme.clone();
+        blank.styles = doc.styles.clone();
+        blank.numbering = doc.numbering.clone();
         blank == *doc
     }
 }
@@ -182,7 +195,7 @@ mod tests {
             (c.size, c.size_cs, c.font.clone(), fonts)
         };
         use ed_model::doc::{FontRef, ThemeFont};
-        let arial = || ("Arial".to_owned(), "Noto Sans Devanagari".to_owned());
+        let arial = || ("Arial".to_owned(), "Nirmala UI".to_owned());
         let themed = Some(FontRef::Theme(ThemeFont::MinorHAnsi));
         assert_eq!(
             shown(&doc),

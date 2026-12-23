@@ -38,6 +38,8 @@ pub struct Clip {
     pub cut: [u32; 2],
     /// Milliseconds the sound takes to come and to go.
     pub fade: [u32; 2],
+    /// It was said while the show was recorded.
+    pub narration: bool,
 }
 
 /// [`Clip::slides`] of a sound that goes on to the end.
@@ -56,6 +58,7 @@ impl Clip {
             slides: 1,
             cut: [0; 2],
             fade: [0; 2],
+            narration: false,
         }
     }
 
@@ -88,7 +91,8 @@ const PLAY: &str = "playFrom(";
 
 /// Whether an effect starts the clip it is on.
 fn plays(a: &Animation) -> bool {
-    matches!(&a.effect, AnimationEffect::Other { raw, .. } if raw.contains(PLAY))
+    a.trigger.is_none()
+        && matches!(&a.effect, AnimationEffect::Other { raw, .. } if raw.contains(PLAY))
 }
 
 impl Animation {
@@ -113,6 +117,54 @@ impl Animation {
     }
 }
 
+/// What an effect does with the clip it is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ClipCall {
+    /// From this moment on, in milliseconds.
+    Play(u32),
+    /// Pauses it, or goes on with it.
+    Toggle,
+    Stop,
+}
+
+impl Animation {
+    /// The effect that pauses a clip with a click on it, or plays it.
+    pub fn pause(shape: ShapeId) -> Self {
+        let raw = r#"<p:par><p:cTn id="1" presetID="2" presetClass="mediacall" presetSubtype="0" fill="hold" nodeType="clickEffect"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:cmd type="call" cmd="togglePause"><p:cBhvr><p:cTn id="2" dur="1" fill="hold"/><p:tgtEl><p:spTgt spid="1"/></p:tgtEl></p:cBhvr></p:cmd></p:childTnLst></p:cTn></p:par>"#;
+        Animation {
+            duration: 1,
+            trigger: Some(shape),
+            ..Animation::new(
+                shape,
+                AnimationEffect::Other {
+                    name: "Pause".into(),
+                    raw: Arc::from(raw),
+                },
+                AnimationKind::Emphasis,
+            )
+        }
+    }
+
+    pub fn call(&self) -> Option<ClipCall> {
+        let AnimationEffect::Other { raw, .. } = &self.effect else {
+            return None;
+        };
+        let (_, rest) = raw.split_once("<p:cmd ")?;
+        let (_, rest) = rest.split_once(" cmd=\"")?;
+        let command = rest.split('"').next()?;
+        match command {
+            "togglePause" | "pause" | "resume" => Some(ClipCall::Toggle),
+            "stop" => Some(ClipCall::Stop),
+            _ => {
+                let from = command.strip_prefix("play")?;
+                let from = from.strip_prefix("From(").and_then(|f| f.strip_suffix(')'));
+                let from = from.and_then(|f| f.parse::<f64>().ok()).unwrap_or(0.0);
+                Some(ClipCall::Play((from * 1000.0) as u32))
+            }
+        }
+    }
+}
+
 impl Shape {
     pub fn clip(&self) -> Option<&Clip> {
         match &self.kind {
@@ -133,7 +185,7 @@ impl Slide {
     }
 
     /// The slide's effects when the clip `shape`, which takes `long`
-    /// milliseconds, starts like this.
+    /// milliseconds (0 when that is not known), starts like this.
     pub fn with_clip_start(&self, shape: ShapeId, start: ClipStart, long: u32) -> Vec<Animation> {
         let mut list = self.animations.clone();
         let at = list.iter().position(|a| a.shape == shape && plays(a));
@@ -146,7 +198,12 @@ impl Slide {
             ClipStart::Alone => AnimationStart::AfterPrevious,
         };
         match at {
-            Some(i) => list[i].start = how,
+            Some(i) => {
+                list[i].start = how;
+                if long > 0 {
+                    list[i].duration = long.min(3_600_000);
+                }
+            }
             None => list.push(Animation::play(shape, how, long)),
         }
         list

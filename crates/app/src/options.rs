@@ -57,6 +57,8 @@ pub struct Options {
     pub startup_times: bool,
     /// Print how fast the opened PDF file shows and scrolls, then quit.
     pub pdf_times: bool,
+    /// Write the opened file as this PDF, then quit.
+    pub export: Option<PathBuf>,
 }
 
 /// Given by Nexis to itself when it starts again after a failed start.
@@ -105,6 +107,7 @@ impl Default for Options {
             crash: None,
             startup_times: false,
             pdf_times: false,
+            export: None,
         }
     }
 }
@@ -130,7 +133,8 @@ For testing the AI chat without a key or a network:
   --ask=TEXT        with --fake-ai, send TEXT when the window opens
   --ai-settings     with --fake-ai, open the AI settings when the window opens
   --startup-times   print how long each step up to the first drawn window took
-  --pdf-times       print how fast the PDF FILE shows and scrolls, then quit";
+  --pdf-times       print how fast the PDF FILE shows and scrolls, then quit
+  --export=PDF      write FILE as a PDF and quit, without a window";
 
 pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String> {
     let mut o = Options::default();
@@ -151,6 +155,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String>
             || arg.starts_with(ATTEMPT_OPTION)
             || arg == "--startup-times"
             || arg == "--pdf-times"
+            || arg.starts_with("--export=")
             || arg.starts_with("--crash"));
         let (name, value) = match arg.split_once('=') {
             Some((n, v)) => (n, Some(v)),
@@ -180,6 +185,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String>
                 o.attempt = n.parse().map_err(|_| format!("bad attempt: {arg}"))?;
             }
             ("--pdf-times", None) => o.pdf_times = true,
+            ("--export", Some(to)) if !to.is_empty() => o.export = Some(PathBuf::from(to)),
             ("--startup-times", None) => o.startup_times = true,
             ("--crash", None) => o.crash = Some(Crash::Open),
             ("--crash", Some("edited")) => o.crash = Some(Crash::Edited),
@@ -205,6 +211,9 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String>
             }
             _ => return Err(format!("unknown option: {arg}")),
         }
+    }
+    if o.export.is_some() && o.open.is_none() {
+        return Err("--export needs a file to open".into());
     }
     if o.ask.is_some() && o.fake_ai.is_none() {
         return Err("--ask needs --fake-ai".into());

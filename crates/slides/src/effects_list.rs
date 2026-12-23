@@ -342,10 +342,11 @@ impl<S: Shaper> SlideEditor<S> {
             return self.change_animations("Animation", |all| {
                 let old = &mut all[at];
                 if let Some(new) = animation(old.shape, preset) {
-                    let (start, delay) = (old.start, old.delay);
+                    let (start, delay, trigger) = (old.start, old.delay, old.trigger);
                     *old = Animation {
                         start,
                         delay,
+                        trigger,
                         ..new
                     };
                 }
@@ -361,6 +362,7 @@ impl<S: Shaper> SlideEditor<S> {
                 if let Some(old) = at.map(|i| &all[i]) {
                     new.start = old.start;
                     new.delay = old.delay;
+                    new.trigger = old.trigger;
                 } else if !first {
                     new.start = AnimationStart::WithPrevious;
                 }
@@ -386,7 +388,12 @@ impl<S: Shaper> SlideEditor<S> {
         })?;
         // The new ones are what the timing is of now.
         self.effect_chosen = None;
-        if let ([_], Some(last)) = (ids.as_slice(), self.animations().len().checked_sub(1)) {
+        if let [id] = ids[..]
+            && let Some(last) = self
+                .animations()
+                .iter()
+                .rposition(|a| a.shape == id && a.trigger.is_none())
+        {
             self.choose_animation(last);
         }
         Ok(())
@@ -426,10 +433,13 @@ impl<S: Shaper> SlideEditor<S> {
         let Some(row) = listed.iter().position(|i| *i == now) else {
             return Ok(());
         };
+        // Among those that wait for the same click.
+        let trigger = self.animations()[now].trigger;
+        let with = |i: &usize| self.animations()[*i].trigger == trigger;
         let gap = if on {
-            listed.get(row + 1).map(|i| i + 1)
+            listed.get(row + 1).copied().filter(with).map(|i| i + 1)
         } else {
-            row.checked_sub(1).map(|r| listed[r])
+            row.checked_sub(1).map(|r| listed[r]).filter(with)
         };
         match gap {
             Some(gap) => self.move_animation(now, gap),

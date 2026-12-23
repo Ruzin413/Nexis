@@ -532,16 +532,20 @@ fn data_of(s: &mut Drawn) -> impl Iterator<Item = &mut Data> {
 /// The chart without the values of large ranges; one stays to say of what
 /// kind they are.
 fn slim(mut chart: Chart) -> Chart {
+    let special = chart.is_special();
     for s in chart.plots.iter_mut().flat_map(|p| &mut p.series) {
         for d in data_of(s).filter(|d| d.formula.is_some() && d.cells.len() > MAX_STORED) {
-            d.cells.truncate(1);
+            // The newer types take a formula without its values.
+            let left = if special { 0 } else { 1 };
+            d.cells.truncate(left);
+            d.outer.iter_mut().for_each(Vec::clear);
         }
     }
     chart
 }
 
 /// The part of a new chart.
-fn chart_part(chart: Chart) -> ChartPart {
+pub(crate) fn chart_part(chart: Chart) -> ChartPart {
     let xml = ed_chart::write(&slim(chart));
     ChartPart {
         refs: refs_in(&xml),

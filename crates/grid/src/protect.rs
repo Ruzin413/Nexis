@@ -206,6 +206,7 @@ pub(crate) fn check(wb: &Workbook, opened: &Opened, op: &SheetOp) -> Result<(), 
                 }
                 SheetPart::Pivots(_) => lets(*sheet, Permission::Pivots),
                 SheetPart::Links(_) => lets(*sheet, Permission::InsertLinks),
+                SheetPart::Scenarios(_) => lets(*sheet, Permission::Scenarios),
                 // The filter that is there can be used, not another one.
                 SheetPart::Filter(new) => {
                     let area =
@@ -232,6 +233,7 @@ pub(crate) fn check(wb: &Workbook, opened: &Opened, op: &SheetOp) -> Result<(), 
         SheetOp::AddStyle(_)
         | SheetOp::RemoveLastStyle
         | SheetOp::SetNames(_)
+        | SheetOp::SetDesign(_)
         | SheetOp::SetBookProtection(_) => Ok(()),
     }
 }

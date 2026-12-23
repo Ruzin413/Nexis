@@ -2,7 +2,7 @@
 //! while the animation pane is open.
 
 use ed_model::slides::{AnimationStart, ShapeId};
-use ed_render::{Color, Item, Point, Rect};
+use ed_render::{Color, Item, PathCmd, Point, Rect};
 use ed_text::Shaper;
 
 use super::{Geometry, SlidesView};
@@ -11,18 +11,48 @@ const WIDE: f32 = 20.0;
 const HIGH: f32 = 16.0;
 
 /// The effects with the number of the click each plays on; 0 is before the
-/// first one.
-fn clicks(starts: impl Iterator<Item = AnimationStart>) -> impl Iterator<Item = usize> {
+/// first one. Those that wait for a click on a shape have no start and no
+/// number.
+fn clicks(starts: impl Iterator<Item = Option<AnimationStart>>) -> impl Iterator<Item = Click> {
     starts.scan(0, |n, start| {
-        *n += usize::from(start == AnimationStart::OnClick);
-        Some(*n)
+        *n += usize::from(start == Some(AnimationStart::OnClick));
+        Some(start.map(|_| *n))
     })
+}
+
+type Click = Option<usize>;
+
+/// A flash of lightning in a mark.
+fn bolt(r: Rect, color: Color) -> Item {
+    const BOLT: [(f32, f32); 6] = [
+        (11.5, 2.5),
+        (6.0, 9.0),
+        (9.5, 9.0),
+        (8.0, 13.5),
+        (14.0, 7.0),
+        (10.5, 7.0),
+    ];
+    let mut cmds = Vec::with_capacity(BOLT.len() + 1);
+    for (i, (x, y)) in BOLT.into_iter().enumerate() {
+        let p = Point::new(r.x + x, r.y + y);
+        cmds.push(if i == 0 {
+            PathCmd::MoveTo(p)
+        } else {
+            PathCmd::LineTo(p)
+        });
+    }
+    cmds.push(PathCmd::Close);
+    Item::Path {
+        cmds,
+        color,
+        stroke: None,
+    }
 }
 
 impl SlidesView {
     /// Where each effect's number is in the element: down the left side of
     /// its shape, all of them on what is seen of the slide.
-    fn effect_places(&mut self, g: &Geometry) -> Vec<(usize, usize, Rect)> {
+    fn effect_places(&mut self, g: &Geometry) -> Vec<(usize, Click, Rect)> {
         if !self.animation_pane {
             return Vec::new();
         }
@@ -31,7 +61,16 @@ impl SlidesView {
             return Vec::new();
         };
         let all = self.editor.animations();
-        let numbers = clicks(listed.iter().map(|i| all[*i].start));
+        let slide = self
+            .editor
+            .current_slide()
+            .and_then(|s| self.editor.presentation().slide(s));
+        let waits = |a| slide.is_some_and(|s| s.trigger(a).is_some());
+        let numbers = clicks(
+            listed
+                .iter()
+                .map(|i| (!waits(&all[*i])).then_some(all[*i].start)),
+        );
         let mut before: Vec<ShapeId> = Vec::new();
         let mut places = Vec::new();
         for (&i, click) in listed.iter().zip(numbers) {
@@ -62,6 +101,10 @@ impl SlidesView {
             for (rect, color) in [(r, Color(0x8A8A8AFF)), (inside, paper)] {
                 items.push(Item::Rect { rect, color });
             }
+            let Some(click) = click else {
+                items.push(bolt(r, ink));
+                continue;
+            };
             let label = self.editor.shaper().shape(&click.to_string(), 11.0);
             items.push(Item::Glyphs {
                 origin: Point::new(r.x + (r.w - label.width) / 2.0, r.y + 12.0),
@@ -87,8 +130,13 @@ mod tests {
     #[test]
     fn effects_are_numbered_by_the_click_they_play_on() {
         use AnimationStart::{AfterPrevious as After, OnClick as Click, WithPrevious as With};
-        let of = |s: &[AnimationStart]| clicks(s.iter().copied()).collect::<Vec<_>>();
+        let of = |s: &[AnimationStart]| {
+            let all: Vec<_> = clicks(s.iter().copied().map(Some)).flatten().collect();
+            all
+        };
         assert_eq!(of(&[With, Click, After, Click, With]), [0, 1, 1, 2, 2]);
         assert_eq!(of(&[Click]), [1]);
+        let with_trigger = clicks([Some(Click), None, Some(Click)].into_iter());
+        assert_eq!(with_trigger.collect::<Vec<_>>(), [Some(1), None, Some(2)]);
     }
 }

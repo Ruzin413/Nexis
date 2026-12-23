@@ -102,8 +102,10 @@ mod lexer;
 mod order;
 mod parser;
 mod rewrite;
+mod smoothing;
 mod tables;
 mod value;
+mod what_if;
 
 pub use array::Array;
 pub use ast::{
@@ -114,6 +116,7 @@ pub use coerce::{number_to_text, parse_number};
 pub use date::DateTime;
 pub use eval::{CellSource, EvalContext, evaluate, evaluate_array};
 pub use file_text::{FileFormula, to_file_formula, without_file_prefixes};
+pub use functions::forecast::times_after;
 pub use functions::{
     is_array_formula, is_array_formula_with_names, is_supported, is_volatile, rows_that_meet,
 };
@@ -133,3 +136,4 @@ pub use tables::{
     table_to_cells,
 };
 pub use value::{Area, CellAddr, ErrorKind, MAX_COLS, MAX_ROWS, Value, column_name, parse_column};
+pub use what_if::DataTable;

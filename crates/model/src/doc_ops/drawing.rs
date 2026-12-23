@@ -97,7 +97,11 @@ impl Doc {
     }
 
     /// Copies of blocks and all in them with ids of their own.
-    fn copies(&mut self, ids: &[BlockId], out: &mut Vec<(BlockId, Block)>) -> Vec<BlockId> {
+    pub(super) fn copies(
+        &mut self,
+        ids: &[BlockId],
+        out: &mut Vec<(BlockId, Block)>,
+    ) -> Vec<BlockId> {
         let mut top = Vec::new();
         for id in ids {
             let Some(mut block) = self.block(*id).cloned() else {

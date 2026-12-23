@@ -59,7 +59,8 @@ impl Shell {
                         .help("Let the selected cells fill the window.")
                         .does(C::View(V::ZoomToSelection)),
                 ),
-            Group::new("window", "Window", "snowflake").item(
+            Group::new("window", "Window", "snowflake")
+                .item(
                 Button::new("freeze", "snowflake", "Freeze")
                     .big()
                     .letters("F")
@@ -75,7 +76,15 @@ impl Shell {
                             Entry::new("Unfreeze").does(C::Unfreeze),
                         ])
                     }),
-            ),
+                )
+                .item(
+                    Button::new("split", "split-window", "Split")
+                        .big()
+                        .letters("S")
+                        .help("Divide the window above and left of this cell. Each part scrolls on its own; pull the bars to move them, double click one to remove it.")
+                        .on(now.split)
+                        .does(C::View(V::Split)),
+                ),
         ]
     }
 }

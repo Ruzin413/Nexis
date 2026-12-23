@@ -5,13 +5,14 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use ed_model::doc::{
-    Block, BlockId, CharFormat, Container, Doc, DocError, HeaderPlace, NoteId, PageNumbers,
+    Block, BlockId, CharFormat, Color, Container, Doc, DocError, HeaderPlace, NoteId, PageNumbers,
     ParaProp, Paragraph, Pos, Theme, VMerge,
 };
 use ed_model::doc_ops::DocOp;
 use ed_model::history::Document;
 use ed_text::{RunStyle, ShapedText, Shaper, StyledRun};
 
+use super::borders::ink_on;
 use super::find::Find;
 use super::keep::Ties;
 use super::look::{TableLook, Under};
@@ -22,6 +23,7 @@ use super::pages::{Anchor, Editing, Flow, Part};
 use super::para::{Foot, Geometry, LabelPlace, Pages, ParaLayout};
 use super::review::{Comments, Markup, NoteLabels, Reviewer};
 use super::runs::{self, FontCache, Shown};
+use super::signs;
 use super::table::TableGeom;
 use super::word_marks::WordMarks;
 use super::{EdOp, Selection};
@@ -135,13 +137,18 @@ pub struct Core<S: Shaper> {
     pub(crate) shown_theme: Option<Box<Theme>>,
     pub(crate) labels_changed: bool,
     pub(crate) find: Option<Find>,
+    pub(crate) equation: super::equation_edit::Editing,
     pub(crate) word_marks: WordMarks,
     /// The word that is read aloud.
     pub(crate) spoken: Option<(BlockId, std::ops::Range<usize>)>,
+    /// The fields of a mail merge have a grey ground.
+    pub(crate) merge_shade: bool,
     /// Spaces, tabs and ends of paragraphs are drawn.
     pub(crate) symbols: bool,
     /// Lines to put objects at are drawn on the pages.
     pub(crate) grid: bool,
+    pub(crate) view: super::view_kinds::Showing,
+    pub(crate) outline: super::view_outline::Outline,
     /// Not all lines above the view have been counted for their numbers.
     pub(crate) counting: bool,
     pub(crate) reviewer: Reviewer,
@@ -232,10 +239,14 @@ impl<S: Shaper> Core<S> {
             shown_theme: None,
             labels_changed: false,
             find: None,
+            equation: Default::default(),
             word_marks: WordMarks::default(),
             spoken: None,
+            merge_shade: false,
             symbols: false,
             grid: false,
+            view: Default::default(),
+            outline: Default::default(),
             counting: false,
             reviewer: Reviewer::default(),
             comments: Comments::default(),
@@ -282,6 +293,7 @@ impl<S: Shaper> Core<S> {
         self.shown = None;
         self.dirty = false;
         self.find = None;
+        self.equation = Default::default();
         self.comments = Comments {
             stale: true,
             ..Comments::default()
@@ -400,7 +412,10 @@ impl<S: Shaper> Core<S> {
             .collect()
     }
 
-    fn estimate(&self, id: BlockId) -> f64 {
+    pub(crate) fn estimate(&self, id: BlockId) -> f64 {
+        if self.is_folded(id) {
+            return 0.0;
+        }
         let line = 20.0;
         match self.doc.block(id) {
             Some(Block::Paragraph(p)) => {
@@ -544,6 +559,7 @@ impl<S: Shaper> Core<S> {
                 self.leave_header();
             }
         }
+        self.refresh_outline();
         if self.labels_changed {
             self.labels_changed = false;
             self.refresh_labels();
@@ -680,6 +696,7 @@ impl<S: Shaper> Core<S> {
         self.note_headers(op, inverse);
         self.follow_anchors(op, inverse);
         self.floats.after_op();
+        self.note_outline(op);
         self.update(op, inverse);
         if self.body.is_some() {
             // The operation may belong to the body, as when undoing.
@@ -846,7 +863,7 @@ impl<S: Shaper> Core<S> {
             DocOp::SetAbstractNum { .. } | DocOp::SetNum { .. } => self.touch_all(),
             DocOp::SetPage(_) => self.headers_changed = true,
             DocOp::SetHyphenation(_) => self.touch_all(),
-            DocOp::SetNoteNumbers(_) | DocOp::SetSources { .. } => {}
+            DocOp::SetNoteNumbers(_) | DocOp::SetSources { .. } | DocOp::SetMailMerge(_) => {}
             DocOp::SetMedia { .. } | DocOp::SetProperties(_) => {}
         }
     }
@@ -1184,7 +1201,14 @@ impl<S: Shaper> Core<S> {
         shown: (usize, usize),
         under: Option<&Under>,
     ) {
-        if let Some(l) = self.layouts.get_mut(&id) {
+        let below = under.and_then(|u| u.ink);
+        let depth = match under {
+            None => self.outline_depth(id),
+            Some(_) => None,
+        };
+        let fits = |l: &ParaLayout| l.wrap_width == width || !super::equation::fills(&l.paints);
+        let same = |l: &&mut ParaLayout| l.ink == below && l.depth == depth && fits(l);
+        if let Some(l) = self.layouts.get_mut(&id).filter(same) {
             if l.wrap_width != width {
                 let text = self.doc.paragraph(id).map_or("", |p| p.text.text.as_str());
                 l.wrap(text, width);
@@ -1198,13 +1222,19 @@ impl<S: Shaper> Core<S> {
             Some(Container::Note(n)) => Some(n),
             _ => None,
         };
+        let format = self.markup.para_format(&p.format);
+        let resolved = runs::resolve_para(&self.doc, format, under);
+        let ink = match resolved.shading.as_ref().filter(|c| **c != Color::Auto) {
+            Some(c) => ink_on(self.doc.color_rgb(c)),
+            None => below.or_else(|| self.box_ink_of(id)),
+        };
         let shown = &Shown {
             page: shown,
             numbers: self.numbers_in(id),
             notes: &self.note_labels,
             note,
             markup: &self.markup,
-            ink: self.box_ink_of(id),
+            ink,
         };
         let built = runs::build(
             &self.doc,
@@ -1215,23 +1245,28 @@ impl<S: Shaper> Core<S> {
             shown,
             under,
         );
-        let format = self.markup.para_format(&p.format);
-        let resolved = runs::resolve_para(&self.doc, format, under);
         let unseen = self.is_unseen(id);
         let label = self.labels.get(&id).cloned().filter(|_| !unseen);
+        let label = label.map(|l| {
+            signs::sign_label(&self.doc, &self.shaper, &mut self.fonts, &resolved).unwrap_or(l)
+        });
         let mark = if label.is_some() {
-            runs::label_style(&self.doc, &self.shaper, &mut self.fonts, p, &resolved)
+            runs::label_style(&self.doc, &self.shaper, &mut self.fonts, p, &resolved, ink)
         } else {
             built.mark.clone()
         };
         let mut geometry = Geometry::of(&resolved);
         geometry.narrows = self.doc.word_version() >= 15;
+        if let Some(depth) = depth {
+            geometry.stand_at(Self::outline_left(depth));
+        }
         let level = resolved.list_level.unwrap_or(0);
         let level = resolved.list.and_then(|n| self.doc.list_level(n, level));
         if let Some(level) = level.filter(|_| label.is_some()) {
             geometry.label = LabelPlace {
                 align: level.align.clone(),
                 end: level.end,
+                lifts: true,
             };
         }
         let mut layout = ParaLayout::new(
@@ -1256,6 +1291,8 @@ impl<S: Shaper> Core<S> {
         }
         self.shaped += 1;
         layout.flowed_at = None;
+        layout.ink = below;
+        layout.depth = depth;
         if unseen {
             layout.hide();
         }
@@ -1264,6 +1301,9 @@ impl<S: Shaper> Core<S> {
 
     /// Lays out and places item `i` at its current position if needed.
     pub(crate) fn ensure_item(&mut self, i: usize) {
+        if self.is_folded(self.items[i].id) {
+            return;
+        }
         if self.columned && self.story == Container::Body {
             self.balance_before(i);
         }
@@ -1566,6 +1606,10 @@ impl<S: Shaper> Core<S> {
 
     pub(crate) fn content_height(&self) -> f64 {
         let last = self.pages_total() - 1;
+        let pages = self.body_parts()[0].sheet.pages;
+        if !pages.height.is_finite() {
+            return self.body_base() + self.body_heights().total() + self.tail + pages.bottom;
+        }
         self.page_top(last) + self.page_sheet(last).pages.stride()
     }
 
@@ -1642,6 +1686,21 @@ impl<S: Shaper> Core<S> {
         self.place_editing();
     }
 
+    /// Item `i`, or the next one that is not folded away.
+    pub(crate) fn shown_from(&self, i: usize) -> usize {
+        match self.items.get(i) {
+            Some(item) if self.is_folded(item.id) => {
+                let next = self.heights.find(self.heights.prefix(i));
+                // The last one is folded away, too.
+                if self.is_folded(self.items[next].id) {
+                    return self.items.len();
+                }
+                next.max(i)
+            }
+            _ => i,
+        }
+    }
+
     fn settle_body(&mut self) {
         let n = self.items.len();
         if self.scroll_item >= n {
@@ -1658,8 +1717,12 @@ impl<S: Shaper> Core<S> {
             self.ensure_item(self.scroll_item);
             let h = self.heights.get(self.scroll_item);
             if self.scroll_off >= h && self.scroll_item + 1 < n {
+                let next = self.shown_from(self.scroll_item + 1);
+                if next >= n {
+                    break;
+                }
                 self.scroll_off -= h;
-                self.scroll_item += 1;
+                self.scroll_item = next;
             } else {
                 break;
             }
@@ -1673,7 +1736,7 @@ impl<S: Shaper> Core<S> {
         while k < n && y < vh {
             self.ensure_item(k);
             y += self.heights.get(k);
-            k += 1;
+            k = self.shown_from(k + 1);
         }
         let max = self.max_scroll_y();
         if self.scroll_y() > max + 0.5 {
@@ -1686,6 +1749,8 @@ impl<S: Shaper> Core<S> {
     /// position is set from the caret's own block, laying out what is above
     /// it, so estimates there cannot push the caret out of view again.
     pub(crate) fn reveal(&mut self) {
+        self.sync();
+        self.unfold_for(self.sel.head.block);
         self.settle();
         if self.reveal_object() {
             return;
@@ -1701,11 +1766,20 @@ impl<S: Shaper> Core<S> {
             return;
         }
         if self.body.is_some() {
-            self.scroll_by(if top < view {
-                top - 4.0 - view
-            } else {
-                top + h + 4.0 - view - vh
-            });
+            // Pages laid out on the way there move the caret's page.
+            for _ in 0..8 {
+                let (_, top, h) = self.caret(self.sel.head, self.upstream);
+                let (view, h) = (self.view_top(), h as f64);
+                if top >= view && top + h <= view + vh {
+                    return;
+                }
+                self.scroll_by(if top < view {
+                    top - 4.0 - view
+                } else {
+                    top + h + 4.0 - view - vh
+                });
+                self.settle();
+            }
             return;
         }
         let i = self.item_of(self.sel.head.block).unwrap_or(0);
@@ -1796,6 +1870,7 @@ impl<S: Shaper> Document for Core<S> {
             }
             EdOp::Doc(d) => {
                 let inverse = self.doc.apply(d)?;
+                self.equation.note(d);
                 self.after_op(d, &inverse);
                 Ok(EdOp::Doc(Box::new(inverse)))
             }

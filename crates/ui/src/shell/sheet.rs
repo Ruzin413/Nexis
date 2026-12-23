@@ -23,6 +23,8 @@ const PIVOT_TAB: usize = 10;
 const OBJECT_TAB: usize = 11;
 /// Only while the active cell has a sparkline.
 const SPARK_TAB: usize = 12;
+/// Only while a header or footer is typed on its page.
+const HEADER_TAB: usize = 13;
 
 /// The spreadsheet's tabs, in the order shown.
 pub(super) const TABS: [(usize, &str); 8] = [
@@ -107,7 +109,22 @@ impl Shell {
         let tabs = TABS.into_iter().chain(table).chain(pivot);
         let object = self.sheet_object_tab().map(|name| (OBJECT_TAB, name));
         let spark = f.more.spark.map(|_| (SPARK_TAB, "Sparkline"));
-        tabs.chain(chart).chain(object).chain(spark).collect()
+        let header = f.page.header.map(|_| (HEADER_TAB, "Header & Footer"));
+        tabs.chain(chart)
+            .chain(object)
+            .chain(spark)
+            .chain(header)
+            .collect()
+    }
+
+    /// Opens the tab for a header when one starts to be typed.
+    pub(super) fn follow_sheet_header(&mut self, typed: bool) {
+        let here = self.kind == super::Kind::Excel && self.tab != 0;
+        match self.sheet_format.page.header {
+            Some(_) if !typed && here => (self.tab, self.menu) = (HEADER_TAB, None),
+            None if typed && self.tab == HEADER_TAB => (self.tab, self.menu) = (LAYOUT_TAB, None),
+            _ => {}
+        }
     }
 
     pub(super) fn sheet_groups(&self) -> Vec<Group> {
@@ -123,6 +140,7 @@ impl Shell {
             CHART_TAB => self.sheet_chart_groups(),
             OBJECT_TAB => self.sheet_object_groups(),
             SPARK_TAB => self.sheet_spark_groups(),
+            HEADER_TAB => self.sheet_header_groups(),
             _ => self.sheet_view_groups(),
         }
     }

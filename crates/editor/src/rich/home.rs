@@ -100,6 +100,7 @@ fn plain_text() -> Vec<CharProp> {
         P::Vertical(None),
         P::Kern(None),
         P::Ligatures(None),
+        P::Spacing(None),
         P::Look(None),
     ]
 }

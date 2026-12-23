@@ -41,6 +41,8 @@ pub struct Zoom {
     /// What of the slide is in the middle of the canvas, slide pixels.
     pub at: Point,
     pub ruler: bool,
+    /// Without colors, as a black printer would show it.
+    pub tones: ed_ui::actions::SlideTones,
     /// The list beside the slide is the outline, which is wider.
     pub wide: bool,
     /// The Notes Page view: the slide is on a page above its notes.
@@ -169,6 +171,7 @@ impl SlidesView {
             zoom: (scale * 100.0).round() as u16,
             fit: self.zoom.fixed.is_none(),
             ruler: self.zoom.ruler,
+            tones: self.zoom.tones,
             master: self.master_state(),
             outline: self.outline.is_some(),
             titles_only: self.titles_only(),
@@ -196,6 +199,10 @@ impl SlidesView {
                 self.zoom_to(to / 10.0, None);
             }
             SlideViewCommand::Ruler => self.zoom.ruler = !self.zoom.ruler,
+            SlideViewCommand::Tones(to) => {
+                self.zoom.tones = to;
+                self.painter.gray = to != ed_ui::actions::SlideTones::Color;
+            }
             SlideViewCommand::Reading => {
                 self.close_masters(cx);
                 self.reading = Some(self.editor.current());

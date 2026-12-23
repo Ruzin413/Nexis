@@ -70,6 +70,9 @@ type Behind = Option<((usize, usize), Option<Arc<RenderImage>>)>;
 pub(crate) struct PagesShown {
     pages: Known,
     behind: Behind,
+    pub paper: crate::pages_paper_view::PaperView,
+    /// The theme in which charts and shapes were drawn.
+    pub design: Option<std::sync::Arc<ed_model::doc::Theme>>,
 }
 
 fn span(area: &PageArea, axis: Axis) -> (u32, u32) {

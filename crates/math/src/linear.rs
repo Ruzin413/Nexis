@@ -2,6 +2,7 @@
 //! `√(x+1)`, `∑_(k=0)^n▒a_k`, `(■(a&b@c&d))`, with names such as `\alpha`.
 //! It is the form of Office (Unicode Technical Note 28).
 
+use crate::letters::folded;
 use crate::symbols::*;
 use crate::tree::*;
 
@@ -11,7 +12,23 @@ const MAX_DEPTH: usize = 60;
 /// Builds an equation from its linear form. Every text makes one: what has no
 /// meaning stays as it is.
 pub fn from_linear(text: &str) -> Row {
-    parsed(named(text))
+    let mut row = parsed(named(text));
+    fold_letters(&mut row);
+    row
+}
+
+/// Letters that come with a look of their own, 𝐀, as plain ones with that
+/// look, as they are read from a file.
+fn fold_letters(row: &mut Row) {
+    for node in row {
+        if let Kind::Text(t) = &mut node.kind
+            && t.look == Look::default()
+            && let Some((plain, look)) = folded(&t.text)
+        {
+            (t.text, t.look) = (plain, look);
+        }
+        node.slots_mut().into_iter().for_each(fold_letters);
+    }
 }
 
 pub(crate) fn parsed(text: Vec<char>) -> Row {

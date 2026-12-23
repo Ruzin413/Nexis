@@ -40,6 +40,7 @@ use gpui::{
 use super::{DISABLED, FileCommand, Menu, PdfCommand, Shell, ShellEvent, column};
 use crate::actions::{FormatCommand, SheetCommand, SlideCommand, WordCommand};
 use crate::icons::icon;
+use crate::names::{Named, note};
 use crate::theme::{self, rgb};
 
 /// Small buttons below each other in one column of a group.
@@ -52,6 +53,8 @@ const GAP: f32 = 2.;
 const GROUP_EDGE: f32 = 17.;
 const BAR_EDGE: f32 = 16.;
 const TEXT: f32 = 13.;
+/// Of a big button that opens a list too: the part that presses it.
+const HALF: f32 = 32.;
 const CHEVRON: f32 = 14.;
 
 // ---------------------------------------------------------------------------
@@ -102,14 +105,17 @@ impl From<SheetCommand> for Act {
 
 pub use walk::Step;
 
+type MakeList = Rc<dyn Fn(&Shell, &mut Context<Shell>) -> Choices>;
+type MakeView = Rc<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>) -> DropView>;
+
 /// What opens below a button.
 #[derive(Clone)]
 pub enum Opens {
     /// A list, made each time it is drawn.
-    List(Rc<dyn Fn(&Shell, &mut Context<Shell>) -> Choices>),
+    List(MakeList),
     /// A view, made when it opens and dropped when it closes. It gets the
     /// keyboard; emitting [`DismissEvent`] closes it.
-    View(Rc<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>) -> DropView>),
+    View(MakeView),
     /// One of the lists made before there was this module.
     Old(OldMenu),
 }
@@ -650,13 +656,16 @@ pub(super) fn tab_letters(name: &str, excel: bool) -> &'static str {
         "Review" => "R",
         "View" => "W",
         "Table" if excel => "JT",
-        "Table" => "JL",
+        "Table" | "Table Layout" => "JL",
+        "Table Design" => "JT",
+        "Diagram" => "JM",
         "Picture" => "JP",
         "Shape" => "JD",
         "Chart" => "JC",
         "Sparkline" => "JS",
         "Header & Footer" => "JH",
         "Equation" => "JE",
+        "Outline" => "U",
         _ => "",
     }
 }
@@ -1151,7 +1160,7 @@ impl Shell {
         measure_all(&mut self.ribbon.names, &groups, window);
         let names = std::mem::take(&mut self.ribbon.names);
         let width = |text: &str| names.get(text).copied().unwrap_or(0.);
-        let all: Vec<Shapes> = groups.iter().map(|g| shapes(g, &width)).collect();
+        let all: Vec<Shapes> = groups.iter().map(|g| shapes(g, width)).collect();
         let widths: Vec<Vec<f32>> = all.iter().map(|s| s.widths.clone()).collect();
         let folds: Vec<bool> = all
             .iter()
@@ -1280,6 +1289,7 @@ impl Shell {
         let more = group.more.clone().map(|(act, help)| {
             div()
                 .id(SharedString::from(format!("{}-more", group.id)))
+                .named(format!("{} (more)", group.label))
                 .absolute()
                 .right(px(-4.))
                 .rounded_sm()
@@ -1485,8 +1495,13 @@ impl Shell {
         let color = button
             .color
             .map(|c| div().h(px(3.)).w_full().bg(rgb(c.unwrap_or(theme::TEXT))));
+        let halves = button.split() && size == Size::Big;
         let look = div()
             .id(id.clone())
+            .map(|d| match halves {
+                true => d.role(gpui::Role::Button).aria_label(button.label.clone()),
+                false => d.named(button.label.clone()),
+            })
             .rounded_sm()
             .flex()
             .items_center()
@@ -1575,12 +1590,12 @@ impl Shell {
             (false, _) => look,
         };
         // Where the halves of a big button meet, for its click.
-        let middle = (size == Size::Big && button.split()).then(|| {
+        let middle = halves.then(|| {
             let shell = cx.entity().downgrade();
             canvas(
                 move |bounds: Bounds<Pixels>, _, cx| {
                     let _ = shell.update(cx, |shell, _| {
-                        shell.ribbon.lower_half = Some(bounds.top() + px(32.));
+                        shell.ribbon.lower_half = Some(bounds.top() + px(HALF));
                     });
                 },
                 |_, _, _, _| {},
@@ -1591,6 +1606,7 @@ impl Shell {
         let beside = split.then(|| {
             let look = div()
                 .id(SharedString::from(format!("{}-list", button.id)))
+                .named(format!("{} (list)", button.label))
                 .flex()
                 .items_center()
                 .h(px(LINE))
@@ -1615,6 +1631,18 @@ impl Shell {
         column()
             .relative()
             .child(div().flex().children(middle).child(look).children(beside))
+            .when(halves, |d| {
+                let half = || div().absolute().left_0().w_full();
+                let list = SharedString::from(format!("{} (list)", button.label));
+                let role = gpui::Role::Button;
+                d.child(
+                    half()
+                        .top_0()
+                        .h(px(HALF))
+                        .children(note(role, button.label.clone())),
+                )
+                .child(half().top(px(HALF)).bottom_0().children(note(role, list)))
+            })
             .children(letters.map(|l| letters_mark(&l)))
             .children(list)
     }
@@ -1628,6 +1656,7 @@ impl Shell {
         let marked = open || self.ribbon.cursor.as_ref() == Some(&id);
         let look = div()
             .id(id.clone())
+            .named_as(gpui::Role::ComboBox, button.label.clone())
             .flex()
             .items_center()
             .justify_between()
@@ -1797,6 +1826,7 @@ impl Shell {
         let on = e.on == Some(true);
         let look = div()
             .id(("ribbon-entry", i))
+            .named_as(gpui::Role::MenuItem, e.label.clone())
             .flex_none()
             .flex()
             .items_center()
@@ -2004,6 +2034,11 @@ impl Shell {
         cx.notify();
     }
 
+    /// The letters after Alt show.
+    pub fn shows_letters(&self) -> bool {
+        self.ribbon.letters.is_some()
+    }
+
     /// Whether a list or picker of the ribbon is open.
     pub fn drop_is_open(&self) -> bool {
         self.ribbon.drop.is_some() || self.menu.is_some()
@@ -2020,6 +2055,7 @@ impl Shell {
             self.show_file_page(super::file_page::Page::Info, window, cx);
         }
         self.tab = tab;
+        self.tab_opened(tab, cx);
         cx.notify();
     }
 }
@@ -2142,6 +2178,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // Alt let go comes as a key of that name first; what it does is in
+        // `ribbon_modifiers`.
+        if event.is_modifier_key() {
+            return false;
+        }
         self.ribbon.alt = false;
         if self.settings_open.is_some() || self.home.is_some() {
             return false;
@@ -2242,6 +2283,7 @@ impl Shell {
                     self.show_file_page(super::file_page::Page::Info, window, cx);
                 }
                 self.tab = tab.id;
+                self.tab_opened(self.tab, cx);
                 self.ribbon.peek = self.ribbon.folded && tab.id != 0;
                 self.ribbon.letters = (tab.id != 0).then_some(Letters::Buttons);
                 self.ribbon.shown.clear();
@@ -2490,7 +2532,7 @@ mod tests {
 
     #[test]
     fn a_group_shrinks_from_big_buttons_to_one() {
-        let s = shapes(&insert(), &wide);
+        let s = shapes(&insert(), wide);
         assert_eq!(
             s.cols,
             [
@@ -2623,6 +2665,7 @@ mod tests {
                     "Design",
                     "Layout",
                     "References",
+                    "Mailings",
                     "Review",
                     "View",
                     "Table",

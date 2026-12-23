@@ -40,6 +40,7 @@ impl Snapshot {
 pub fn read_pptx(bytes: &[u8]) -> Result<(Presentation, SlidesFile), String> {
     let (pres, file) = ed_pptx::open(bytes)
         .map_err(|e| format!("This is not a PowerPoint presentation that Nexis can read ({e})."))?;
+    crate::fonts::of_presentation(&file);
     Ok((
         pres,
         SlidesFile {
@@ -104,6 +105,16 @@ impl SlidesFile {
     /// The file name, or `untitled` for a presentation never saved.
     pub fn name(&self, untitled: &str) -> String {
         self.link.name(untitled)
+    }
+
+    /// The package saves start from.
+    pub fn base(&self) -> Option<Arc<PptxFile>> {
+        self.base.clone()
+    }
+
+    /// The same package with parts that slides taken elsewhere need.
+    pub fn set_base(&mut self, base: Arc<PptxFile>) {
+        self.base = Some(base);
     }
 
     pub fn snapshot(&self, pres: &Presentation) -> Snapshot {
@@ -474,6 +485,9 @@ mod tests {
             flip_v: false,
         };
         e.select_shapes(vec![tb]);
+        // A new text box is as high as its text; this one keeps its height.
+        let fixed = ed_slides::select_format::ShapeChange::Autofit(ed_model::slides::Autofit::None);
+        e.change_shape("fit", &fixed).unwrap();
         e.set_transform(tb, tb_transform, "Rotate").unwrap();
         let ellipse_transform = Transform::new(1_047_750, 904_875, 914_400, 457_200);
         assert_eq!(e.transform_of(ellipse), Some(ellipse_transform));

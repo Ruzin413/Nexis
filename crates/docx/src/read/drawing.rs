@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::drawing::{Frame, View};
-use crate::{group, workbook};
+use crate::{group, special, workbook};
 
 impl Reader<'_> {
     /// The object in a `w:drawing`, or in the choice between one and its
@@ -66,6 +66,21 @@ impl Reader<'_> {
             view.dress(content, &mut image);
         }
         Ok(Some(Inline::Image(image)))
+    }
+
+    /// A file in the document or a line for a signature.
+    pub(super) fn special(&mut self, tree: &Tree, i: usize, raw: &str) -> Option<Inline> {
+        let view = View {
+            xml: self.xml,
+            tree,
+        };
+        let mut image = special::read(view, i)?;
+        image.media = self.media(&image.media)?;
+        if let Some(Stands::File(e)) = image.stands.as_deref_mut() {
+            e.file = self.media(&e.file)?;
+        }
+        image.origin = Some(Arc::from(raw));
+        Some(Inline::Image(image))
     }
 
     /// Takes the part of a relationship into the document. Returns its key.

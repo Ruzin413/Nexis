@@ -1,9 +1,9 @@
 //! The theme part: colours and fonts that styles and runs refer to.
 
-use ed_model::doc::{Theme, ThemeFonts};
+use ed_model::doc::{Effects, Theme, ThemeFonts};
 
 use crate::Error;
-use crate::drawing::A_NS;
+use crate::drawing::{self, A_NS, View};
 use crate::xml::{self, Tree};
 
 pub(crate) const THEME_CT: &str = "application/vnd.openxmlformats-officedocument.theme+xml";
@@ -19,6 +19,19 @@ pub(crate) fn read(text: &str, part: &str) -> Result<Theme, Error> {
     let Some(&root) = tree.top.first() else {
         return Ok(theme);
     };
+    if let Some(name) = xml::attr(text, &tree.nodes[root], "name") {
+        theme.name = name;
+    }
+    if let Some(formats) = tree.find(root, "fmtScheme") {
+        read_effects(
+            View {
+                xml: text,
+                tree: &tree,
+            },
+            formats,
+            &mut theme.effects,
+        );
+    }
     if let Some(scheme) = tree.find(root, "clrScheme") {
         theme.color_name = xml::attr(text, &tree.nodes[scheme], "name").unwrap_or_default();
         for c in tree.children(scheme) {
@@ -70,17 +83,60 @@ pub(crate) fn read(text: &str, part: &str) -> Result<Theme, Error> {
     Ok(theme)
 }
 
-/// The fills, lines and effects of a new theme: plain ones, since Word
-/// wants three of each.
-const FORMATS: &str = r#"<a:fmtScheme name="Office"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w="6350" cap="flat" cmpd="sng" algn="ctr"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:prstDash val="solid"/><a:miter lim="800000"/></a:ln><a:ln w="12700" cap="flat" cmpd="sng" algn="ctr"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:prstDash val="solid"/><a:miter lim="800000"/></a:ln><a:ln w="19050" cap="flat" cmpd="sng" algn="ctr"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:prstDash val="solid"/><a:miter lim="800000"/></a:ln></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme>"#;
+/// The lines and shadows of a theme; what it does not say stays.
+fn read_effects(v: View, formats: usize, to: &mut Effects) {
+    to.name = v.attr(formats, "name").unwrap_or_default();
+    if let Some(lines) = v.kid(formats, "lnStyleLst") {
+        let lines = &v.tree.nodes[lines].children;
+        for (i, width) in lines.iter().zip(&mut to.lines) {
+            let w = v.attr(*i, "w").and_then(|w| w.parse::<i64>().ok());
+            *width = w.unwrap_or(9525).clamp(0, 20_116_800);
+        }
+    }
+    if let Some(effects) = v.kid(formats, "effectStyleLst") {
+        let effects = &v.tree.nodes[effects].children;
+        for (i, shadow) in effects.iter().zip(&mut to.shadows) {
+            let list = v.kid(*i, "effectLst");
+            let cast = list.and_then(|l| v.kid(l, "outerShdw"));
+            *shadow = cast.and_then(|s| v.shadow_in(s));
+        }
+    }
+}
+
+/// Fills, lines and effects: plain fills, since Word wants three of each.
+fn formats(e: &Effects) -> String {
+    const FILL: &str = "<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>";
+    let fills = FILL.repeat(3);
+    let lines = e.lines.map(|w| {
+        format!(
+            "<a:ln w=\"{}\" cap=\"flat\" cmpd=\"sng\" algn=\"ctr\">{FILL}<a:prstDash val=\"solid\"/>\
+<a:miter lim=\"800000\"/></a:ln>",
+            w.clamp(0, 20_116_800)
+        )
+    });
+    let shadows = e.shadows.each_ref().map(|s| {
+        let s = s.as_ref().map(drawing::shadow).unwrap_or_default();
+        format!("<a:effectStyle><a:effectLst>{s}</a:effectLst></a:effectStyle>")
+    });
+    format!(
+        "<a:fmtScheme name=\"{}\"><a:fillStyleLst>{fills}</a:fillStyleLst>\
+<a:lnStyleLst>{}</a:lnStyleLst><a:effectStyleLst>{}</a:effectStyleLst>\
+<a:bgFillStyleLst>{fills}</a:bgFillStyleLst></a:fmtScheme>",
+        xml::escape_attr(&e.name),
+        lines.concat(),
+        shadows.concat()
+    )
+}
 
 /// A theme part for a document that has none.
 pub(crate) fn new(theme: &Theme) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
-<a:theme xmlns:a=\"{A_NS}\" name=\"Office Theme\"><a:themeElements>{}{}{FORMATS}</a:themeElements></a:theme>",
+<a:theme xmlns:a=\"{A_NS}\" name=\"{}\"><a:themeElements>{}{}{}</a:themeElements></a:theme>",
+        xml::escape_attr(&theme.name),
         colors(theme),
-        fonts(theme)
+        fonts(theme),
+        formats(&theme.effects)
     )
 }
 
@@ -119,7 +175,7 @@ fn fonts(theme: &Theme) -> String {
     )
 }
 
-/// The theme part with other colours or fonts; its effects stay.
+/// The theme part with what changed; the rest stays.
 pub(crate) fn patch(text: &str, was: &Theme, now: &Theme, part: &str) -> Result<String, Error> {
     let tree = Tree::parse(text, 0..text.len(), part)?;
     let Some(&root) = tree.top.first() else {
@@ -129,9 +185,21 @@ pub(crate) fn patch(text: &str, was: &Theme, now: &Theme, part: &str) -> Result<
     let set = |t: &Theme| (t.major.clone(), t.minor.clone(), t.font_name.clone());
     let lettered = set(was) != set(now);
     let mut edits = Vec::new();
+    if was.name != now.name {
+        let node = &tree.nodes[root];
+        let tag = node.tag(text);
+        let name = vec![("name".to_string(), Some(now.name.clone()))];
+        let at = node.start..node.start + tag.len();
+        edits.push((at, xml::set_attrs(tag, &name, part)?));
+    }
     for (name, changed, markup) in [
         ("clrScheme", colored, colors(now)),
         ("fontScheme", lettered, fonts(now)),
+        (
+            "fmtScheme",
+            was.effects != now.effects,
+            formats(&now.effects),
+        ),
     ] {
         if !changed {
             continue;

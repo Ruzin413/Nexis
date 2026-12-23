@@ -106,10 +106,10 @@ fn other_types_are_named_not_refused() {
     assert_eq!(c.unsupported().count(), 0);
     assert_eq!(c.references()[0].formula, "S!A1:A3");
     let c = read(
-        br#"<cx:chartSpace><cx:chart><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="waterfall"/></cx:plotAreaRegion></cx:plotArea></cx:chart></cx:chartSpace>"#,
+        br#"<cx:chartSpace><cx:chart><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="regionMap"/></cx:plotAreaRegion></cx:plotArea></cx:chart></cx:chartSpace>"#,
     )
     .unwrap();
-    assert_eq!(c.unsupported().collect::<Vec<_>>(), ["waterfall"]);
+    assert_eq!(c.unsupported().collect::<Vec<_>>(), ["regionMap"]);
 }
 
 #[test]

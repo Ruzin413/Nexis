@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use ed_model::sheet::{NORMAL_STYLE, NamedStyle, Pattern, PatternKind, Sets, Style, Turn};
+use ed_model::sheet::{
+    NORMAL_STYLE, NamedStyle, Pattern, PatternKind, Sets, Style, ThemeColor, Turn,
+};
 
 use super::{Font, PART, StyleWriter, Styles};
 use crate::Error;
@@ -57,19 +59,27 @@ pub(super) fn pattern_kind(name: &str) -> Option<PatternKind> {
     PATTERNS.iter().find(|(_, n)| *n == name).map(|(k, _)| *k)
 }
 
-pub(super) fn pattern_fill(p: &str, color: Option<u32>, over: Option<Pattern>) -> String {
+/// `places` are those of the pattern and of the color in the theme.
+pub(super) fn pattern_fill(
+    p: &str,
+    color: Option<u32>,
+    over: Option<Pattern>,
+    places: [Option<ThemeColor>; 2],
+) -> String {
     let Some(over) = over else {
         return String::new();
     };
     let kind = PATTERNS.iter().find(|(k, _)| *k == over.kind);
     let kind = kind.map_or("solid", |(_, n)| n);
-    let part = |name: &str, color: Option<u32>| {
-        color.map_or(String::new(), |c| format!("<{p}{name} rgb=\"FF{c:06X}\"/>"))
+    let part = |name: &str, color: Option<u32>, place| {
+        color.map_or(String::new(), |c| {
+            format!("<{p}{name} {}/>", super::color_attrs(c, place))
+        })
     };
     format!(
         "<{p}patternFill patternType=\"{kind}\">{}{}</{p}patternFill>",
-        part("fgColor", over.color),
-        part("bgColor", color)
+        part("fgColor", over.color, places[0]),
+        part("bgColor", color, places[1])
     )
 }
 
@@ -185,8 +195,11 @@ impl StyleWriter<'_> {
             true => base,
             false => {
                 let color = wanted.font_color.or(now.color);
+                let own = wanted.font_color.is_some();
+                let place = if own { wanted.themed.font } else { now.place };
                 let wanted = Font {
                     color,
+                    place,
                     ..Font::of(&wanted)
                 };
                 self.font_id(base, now, wanted)?
@@ -194,11 +207,11 @@ impl StyleWriter<'_> {
         };
         let number = self.format_id(&look.number_format);
         let fill = match look.fill_color {
-            Some(_) => self.fill_id(look.fill_color, None),
+            Some(_) => self.fill_id((look.fill_color, None, wanted.themed.fill, None)),
             None => 0,
         };
         let border = match sets.border {
-            true => self.border_id(usize::MAX, look.borders)?,
+            true => self.border_id(usize::MAX, look.borders, wanted.themed.lines)?,
             false => 0,
         };
         let off: String = [

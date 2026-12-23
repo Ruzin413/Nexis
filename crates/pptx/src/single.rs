@@ -132,6 +132,8 @@ fn write(
             link_id: &mut address,
         },
         media_id: &mut picture,
+        // A sheet has none.
+        clip_ids: &mut |_| None,
         file_id,
     };
     let markup = shapes::write_shape(old.as_ref(), shape, &inside, &mut out)?;

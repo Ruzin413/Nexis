@@ -15,13 +15,15 @@ use crate::actions::{
 };
 use crate::chat::{Chat, ChatEvent};
 use crate::dialog::{self, Layer};
-use crate::home::{Home, HomeEvent, RecentRow, RecoveryRow, Start, recent_list};
+use crate::home::{Home, HomeEvent, RecentRow, RecoveryRow, Start};
 use crate::icons::icon;
+use crate::names::Named;
 use crate::pane::{self, Side};
 use crate::settings::{OpenSettings, Section, Settings, SettingsEvent};
 use crate::theme::{self, rgb};
 use ribbon::{Act, Button, Group, Tab};
 
+mod equation;
 pub mod file_page;
 mod home_slides;
 pub mod number;
@@ -37,30 +39,44 @@ mod sheet_formulas;
 mod sheet_home;
 mod sheet_insert;
 mod sheet_layout;
+mod sheet_layout_header;
+mod sheet_layout_themes;
 mod sheet_more;
 mod sheet_objects;
+mod sheet_proof;
 mod sheet_review;
 mod sheet_view;
 mod slides;
 mod slides_animations;
+mod slides_chart;
+mod slides_clip;
 mod slides_design;
 mod slides_gallery;
 mod slides_insert;
+mod slides_object;
 mod slides_review;
 mod slides_sections;
+mod slides_shape;
+mod slides_shape_tabs;
 mod slides_show;
+mod slides_table;
 mod slides_transitions;
 mod slides_view;
 mod slides_view_master;
 mod word;
 mod word_design;
+mod word_design_text;
+mod word_design_themes;
 mod word_header;
 mod word_home;
 mod word_insert;
 mod word_layout;
 mod word_objects;
 mod word_objects_cover;
+mod word_objects_special;
+mod word_outline;
 mod word_refs;
+mod word_refs_mail;
 mod word_review;
 mod word_table;
 mod word_table_groups;
@@ -97,6 +113,9 @@ pub enum ShellEvent {
     File(FileCommand),
     /// Formatting for what is shown, from the ribbon.
     Format(FormatCommand),
+    /// Shows the selected text or cells in a font, instead of the one shown
+    /// before; `None` takes it back.
+    TryFont(Option<String>),
     /// A command of the presentation ribbon.
     Slides(SlideCommand),
     /// A command only the Word ribbon has.
@@ -131,15 +150,6 @@ enum Menu {
     Word(word::WordMenu),
 }
 
-/// Fonts offered in the Word ribbon.
-pub const FONTS: [&str; 6] = [
-    "Calibri",
-    "Carlito",
-    "Arial",
-    "Times New Roman",
-    "Cambria",
-    "Noto Sans Devanagari",
-];
 /// Font sizes offered in the Word ribbon, in points.
 pub const SIZES: [f32; 16] = [
     8.0, 9.0, 10.0, 10.5, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 36.0, 48.0, 72.0, 96.0,
@@ -211,6 +221,8 @@ pub enum FileCommand {
     /// A new file from one of [`Shell::set_templates`].
     NewTemplate(usize),
     ShowInFolder(PathBuf),
+    /// Another window on the workbook that is open.
+    NewWindow,
 }
 
 const TABS: [&str; 6] = ["File", "Home", "Insert", "Layout", "Review", "View"];
@@ -241,6 +253,9 @@ pub struct Shell {
     settings_open: Option<Option<FocusHandle>>,
     kind: Kind,
     tab: usize,
+    /// One of several windows on a file: no other kinds to go to.
+    only_kind: bool,
+    has_chat: bool,
     chat_open: bool,
     chat: Entity<Chat>,
     cell: (u32, u32),
@@ -316,6 +331,8 @@ impl Shell {
             settings_open: None,
             kind: Kind::Word,
             tab: 1,
+            only_kind: false,
+            has_chat: true,
             chat_open: true,
             chat,
             cell: (0, 0),
@@ -428,7 +445,7 @@ impl Shell {
         let was_home = self.home.take().is_some();
         self.tab = 1;
         if was_home {
-            self.chat_open = true;
+            self.chat_open = self.has_chat;
         }
         self.settings_open = None;
         self.set_kind(kind, cx);
@@ -575,6 +592,18 @@ impl Shell {
         self.kind
     }
 
+    /// One of several windows on a file shows no other kinds.
+    pub fn set_only_kind(&mut self, only: bool, cx: &mut Context<Self>) {
+        self.only_kind = only;
+        cx.notify();
+    }
+
+    /// For a window nobody answers the chat of.
+    pub fn without_chat(&mut self, cx: &mut Context<Self>) {
+        (self.has_chat, self.chat_open) = (false, false);
+        cx.notify();
+    }
+
     /// Keeps an app object alive until the window closes.
     pub fn keep(&mut self, entity: AnyEntity) {
         self.kept.push(entity);
@@ -654,7 +683,9 @@ impl Shell {
     /// Formatting of the active cell, for the ribbon.
     pub fn set_sheet_format(&mut self, format: SheetFormat, cx: &mut Context<Self>) {
         if self.sheet_format != format {
+            let typed = self.sheet_format.page.header.is_some();
             self.sheet_format = format;
+            self.follow_sheet_header(typed);
             // The tab went with what it was for.
             if self.kind == Kind::Excel && !self.sheet_tabs().iter().any(|t| t.0 == self.tab) {
                 self.tab = 1;
@@ -797,6 +828,7 @@ impl Shell {
         let on_accent = |id: &'static str, name: &str| {
             div()
                 .id(id)
+                .named_by(&id.into())
                 .p_1()
                 .rounded_md()
                 .cursor_pointer()
@@ -807,6 +839,7 @@ impl Shell {
             enable(
                 div()
                     .id(id)
+                    .named_by(&id.into())
                     .p_1()
                     .rounded_md()
                     .child(icon(name, 16., theme::ON_ACCENT)),
@@ -824,6 +857,7 @@ impl Shell {
                 .py_0p5()
                 .rounded_md()
                 .cursor_pointer()
+                .named_as(gpui::Role::Tab, label)
                 .when(self.kind == kind, |d| d.bg(gpui::white().opacity(0.25)))
                 .hover(|s| s.bg(gpui::white().opacity(0.2)))
                 .child(icon(name, 14., theme::ON_ACCENT))
@@ -900,19 +934,21 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(word)
-                    .child(excel)
-                    .child(powerpoint)
-                    .children(pdf)
+                    .when(!self.only_kind, |d| {
+                        d.child(word).child(excel).child(powerpoint).children(pdf)
+                    })
                     .child(div().w_2())
-                    .child(toggle),
+                    .when(self.has_chat, |d| d.child(toggle)),
             )
     }
 
     /// The ribbon's tabs in the order shown, each with its number.
     fn tab_names(&self) -> Vec<(usize, &'static str)> {
         if self.kind == Kind::Presentation {
-            return slides::tabs(self.slide_ribbon.state.view.master.is_some());
+            return slides::tabs(
+                self.slide_ribbon.state.view.master.is_some(),
+                &self.slide_ribbon.state.object,
+            );
         }
         if self.kind == Kind::Pdf {
             return vec![(0, TABS[0]), (1, TABS[1])];
@@ -959,6 +995,7 @@ impl Shell {
                     .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(theme::HOVER)))
+                    .named_as(gpui::Role::Tab, tab.name)
                     .child(tab.name)
                     .children(self.tab_mark(tab.letters))
                     .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
@@ -971,14 +1008,6 @@ impl Shell {
                         }
                     }))
             }))
-    }
-
-    fn sheet_command(&self, command: SheetCommand, cx: &mut Context<Self>) -> Click {
-        Box::new(cx.listener(move |this, _, _, cx| {
-            this.menu = None;
-            cx.emit(command.clone());
-            cx.notify();
-        }))
     }
 
     fn toggle_menu(&self, menu: Menu, cx: &mut Context<Self>) -> Click {
@@ -1390,6 +1419,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let root = div()
             .id("shell")
+            .children(crate::names::frame())
             .track_focus(&self.focus)
             .on_modifiers_changed(
                 cx.listener(|this, e, window, cx| this.ribbon_modifiers(e, window, cx)),
@@ -1578,7 +1608,10 @@ fn button(id: &'static str, click: Option<Click>) -> Stateful<Div> {
 }
 
 fn tool_button(id: &'static str, name: &str, click: Option<Click>) -> Stateful<Div> {
-    button(id, click).p_1().child(icon(name, 16., theme::TEXT))
+    button(id, click)
+        .named_by(&id.into())
+        .p_1()
+        .child(icon(name, 16., theme::TEXT))
 }
 
 fn labelled(
@@ -1588,6 +1621,7 @@ fn labelled(
     click: Option<Click>,
 ) -> Stateful<Div> {
     button(id, click)
+        .named(label)
         .flex()
         .items_center()
         .gap_1p5()

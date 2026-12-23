@@ -46,6 +46,10 @@ impl Files {
                     d.word_mut().map(|e| (e.doc().clone(), e.page_info().0))
                 });
                 match page {
+                    Some(_) if self.letters.is_some() => match self.letters_to_print() {
+                        Some(letters) => (letters, 0),
+                        None => return,
+                    },
                     Some((doc, page)) => (Subject::Word(Box::new(doc)), page.saturating_sub(1)),
                     None => return,
                 }
@@ -65,10 +69,7 @@ impl Files {
                 }
                 let view = self.sheet.read(cx);
                 let selection: Selection = view.selection();
-                let folder = self.path(kind).and_then(Path::parent);
-                let folder = folder.map_or(String::new(), |f| {
-                    format!("{}{}", f.display(), std::path::MAIN_SEPARATOR)
-                });
+                let folder = self.folder(kind);
                 let book = OfWorkbook {
                     workbook: Arc::new(view.book().workbook().clone()),
                     shown: view.sheet_index(),
@@ -88,6 +89,24 @@ impl Files {
         };
         self.print
             .update(cx, |p, cx| p.open(subject, title, current, cx));
+    }
+
+    /// The folder of the file, as headers of pages show it.
+    fn folder(&self, kind: Kind) -> String {
+        let folder = self.path(kind).and_then(Path::parent);
+        folder.map_or(String::new(), |f| {
+            format!("{}{}", f.display(), std::path::MAIN_SEPARATOR)
+        })
+    }
+
+    /// Page Layout view shows the name of the file in headers.
+    pub(super) fn tell_pages(&mut self, cx: &mut Context<Self>) {
+        let about = ed_grid::PageAbout {
+            file: self.name(Kind::Excel),
+            folder: self.folder(Kind::Excel),
+            ..Default::default()
+        };
+        self.sheet.update(cx, |s, cx| s.set_page_about(about, cx));
     }
 
     /// The pages for printing take memory: they go once nobody looks.

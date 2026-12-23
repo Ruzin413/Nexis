@@ -66,6 +66,9 @@ impl<S: Shaper> DocEditor<S> {
     }
 
     fn allows(&self, kind: Kind) -> bool {
+        if self.page_view() == super::PageView::Read {
+            return false;
+        }
         match self.protection().map(|p| p.allowed) {
             None | Some(Allowed::Tracked) => true,
             Some(Allowed::Comments) => kind == Kind::Comment,

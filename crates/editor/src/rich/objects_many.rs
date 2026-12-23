@@ -87,6 +87,7 @@ fn label(sort: ObjectSort) -> &'static str {
         ObjectSort::TextBox => "Text Box",
         ObjectSort::Line => "Line",
         ObjectSort::Group => "Group",
+        ObjectSort::Special => "Object",
     }
 }
 

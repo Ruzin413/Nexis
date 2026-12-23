@@ -1,12 +1,13 @@
 //! Links, symbols, sparklines and protection, as the ribbon asks for them.
 
-use ed_grid::SheetView;
+use ed_grid::{ReviewAsk, SheetView};
 use ed_model::sheet::{SparkGroup, SparkKind};
 use ed_ui::actions::{
-    ProtectCommand, SheetMore, SheetMoreCommand, SheetSpark, SparkCommand, SparkLook, SparkPart,
+    ProtectCommand, SheetMore, SheetMoreCommand, SheetReview, SheetSpark, SparkCommand, SparkLook,
+    SparkPart,
 };
 use ed_ui::colors::Paint;
-use gpui::Context;
+use gpui::{App, Context, EntityId};
 
 use super::SheetPane;
 
@@ -66,7 +67,7 @@ fn spark(g: &SparkGroup) -> SheetSpark {
     }
 }
 
-pub(super) fn state(sheet: &SheetView) -> SheetMore {
+pub(super) fn state(sheet: &SheetView, id: EntityId, cx: &App) -> SheetMore {
     let book = sheet.book();
     let index = sheet.sheet_index();
     let style = book.cell_style(index, sheet.selection().active);
@@ -75,6 +76,10 @@ pub(super) fn state(sheet: &SheetView) -> SheetMore {
         comment: sheet.has_talk(),
         sheet_protected: book.is_protected(index),
         book_protected: book.workbook().protection.structure,
+        spelling: super::spelling::is_open(id, cx),
+        accessibility: super::access::is_open(id, cx),
+        comments: super::talks::is_open(id, cx),
+        all_notes: sheet.shows_all_notes(),
         locked: !style.unlocked,
         formula_hidden: style.formula_hidden,
         spark: sheet.spark_group().map(spark),
@@ -92,6 +97,14 @@ pub(super) fn run(pane: &mut SheetPane, command: SheetMoreCommand, cx: &mut Cont
         C::WriteComment => s.write_comment(cx),
         C::DeleteComments => s.delete_comments(cx),
         C::NextComment { back } => s.next_comment(back, cx),
+        C::Review(what) => match what {
+            SheetReview::Spelling => s.ask_review(ReviewAsk::Spelling, cx),
+            SheetReview::Thesaurus => s.ask_review(ReviewAsk::Thesaurus, cx),
+            SheetReview::Statistics => s.ask_review(ReviewAsk::Statistics, cx),
+            SheetReview::Accessibility => s.ask_review(ReviewAsk::Accessibility, cx),
+            SheetReview::Comments => s.ask_review(ReviewAsk::Comments, cx),
+            SheetReview::AllNotes => s.toggle_all_notes(cx),
+        },
         C::Protect(command) => match command {
             ProtectCommand::Sheet => s.toggle_sheet_protection(cx),
             ProtectCommand::Book => s.toggle_book_protection(cx),

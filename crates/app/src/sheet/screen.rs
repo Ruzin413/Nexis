@@ -16,6 +16,7 @@ pub(super) fn run(pane: &mut SheetPane, command: SheetViewCommand, cx: &mut Cont
         C::ZoomIn => s.zoom_step(true, cx),
         C::ZoomOut => s.zoom_step(false, cx),
         C::ZoomToSelection => s.zoom_to_selection(cx),
+        C::Split => s.toggle_split(cx),
     });
 }
 
@@ -26,5 +27,6 @@ pub(super) fn state(sheet: &SheetView) -> SheetViewState {
         headings: screen.is_none_or(|s| s.headings),
         formula_bar: sheet.shows_formula_bar(),
         zoom: screen.map_or(100, |s| s.zoom),
+        split: sheet.is_split(),
     }
 }

@@ -8,6 +8,7 @@ mod crash;
 mod dark;
 mod deck;
 mod files;
+mod fonts;
 mod habits;
 mod opening;
 mod options;
@@ -25,11 +26,12 @@ mod stress;
 mod view;
 #[cfg(test)]
 mod walk;
+mod windows;
 
 use ed_editor::Editor;
 use ed_editor::rich::DocEditor;
 use ed_render::{Color, DisplayList, Item, Point, Rect};
-use ed_text::{FakeShaper, Shaper, TextShaper};
+use ed_text::{FakeShaper, Shaper};
 use ed_ui::{Icons, Kind, Shell};
 use gpui::{
     App, AppContext, Bounds, Focusable, TitlebarOptions, WindowBounds, WindowOptions, px, size,
@@ -44,12 +46,12 @@ use pdf_view::{PdfEvent, PdfView};
 use sheet::SheetPane;
 use view::{AppShaper, Doc, DocumentView};
 
-/// Word's default: Carlito (Calibri's stand-in) at 11 pt, 96 pixels per inch.
+/// Word's default: 11 pt, 96 pixels per inch.
 const PAGE_FONT_SIZE: f32 = 11.0 * 96.0 / 72.0;
 const BARE_FONT_SIZE: f32 = 18.0;
 
 fn shaper() -> AppShaper {
-    match TextShaper::bundled() {
+    match fonts::shaper() {
         Ok(s) => AppShaper(Box::new(s)),
         Err(e) => {
             eprintln!("bundled fonts failed to load ({e}); using the fake shaper");
@@ -111,6 +113,14 @@ fn main() {
     };
     if options.startup_times {
         startup::measure();
+    }
+    fonts::read_installed(data_dir(&options));
+    if let (Some(from), Some(to)) = (&options.open, &options.export) {
+        let done = pdf_export::convert(from, to);
+        if let Err(e) = &done {
+            eprintln!("{e}");
+        }
+        std::process::exit(i32::from(done.is_err()));
     }
     crash::install(data_dir(&options).as_deref(), options.attempt);
     crash::wait_before(options.attempt);
@@ -369,8 +379,12 @@ fn run_shell(doc: Doc, options: Options) {
                     if let Ok(store) = file_setup.store.lock() {
                         habits::Kept::load(&store).put_into_effect(cx);
                     }
+                    ed_ui::fonts::set_source(fonts::ForPeople, cx);
+                    ed_grid::fonts::set_look(fonts::look);
+                    view::equation::start(cx);
                     view::spell_words::Speller::start(file_setup.store.clone(), cx);
                     view::refs_parts::start(data_dir(&options).as_deref(), cx);
+                    view::design_default::start(data_dir(&options).as_deref());
                     startup::step("spelling ready");
                     let parts = window_parts(doc, options, kind, setup, file_setup, window, cx);
                     let Parts {
@@ -429,8 +443,14 @@ struct Parts {
 fn bind_all_keys(cx: &mut App) {
     ed_ui::init(cx);
     ed_grid::bind_keys(cx);
+    ed_grid::note_names(ed_ui::names::note);
+    cx.set_global(ed_grid::Clipboard {
+        read: ed_ui::clipboard::read,
+        write: ed_ui::clipboard::write,
+    });
     cx.bind_keys(view::key_bindings());
     cx.bind_keys(deck::key_bindings());
+    cx.bind_keys(sheet::key_bindings());
     cx.bind_keys(show::key_bindings());
     cx.bind_keys(pdf_view::key_bindings());
 }
@@ -446,172 +466,17 @@ fn window_parts(
     cx: &mut App,
 ) -> Parts {
     let document = cx.new(|cx| DocumentView::new(doc, options, true, cx));
-    let sheet = cx.new(SheetPane::new);
+    let sheet = cx.new(|cx| SheetPane::new(cx).in_window(window));
     let sheet_view = sheet.read(cx).view();
-    let sheet_focus = sheet.focus_handle(cx);
-    let sheet_state = sheet.read(cx).edit_state(cx);
     let pres = ed_pptx::blank().map(|(p, _)| p).unwrap_or_default();
     let slides = cx.new(|cx| SlidesView::new(shaper(), pres, cx));
-    let slides_focus = slides.focus_handle(cx);
     let pdf = cx.new(PdfView::new);
-    let shell = cx.new(|cx| Shell::new(kind, window, cx));
-    startup::step("pages made");
-    let focus = document.focus_handle(cx);
-    let state = document.read(cx).edit_state();
-    let format = document.read(cx).format_state();
-    let catalog = document.update(cx, |d, _| d.word_catalog());
-    let word = document.read(cx).word_state();
-    let status = document.update(cx, |d, _| d.page_status());
-    shell.update(cx, |shell, cx| {
-        shell.set_document(document.clone().into(), cx);
-        shell.set_document_focus(focus);
-        shell.set_document_state(state, cx);
-        shell.set_document_format(format, cx);
-        shell.set_word_catalog(catalog, cx);
-        shell.set_word_state(word, cx);
-        if let Some(status) = status {
-            shell.set_document_status(status, cx);
-        }
-        shell.set_sheet(sheet.clone().into(), cx);
-        shell.set_sheet_focus(sheet_focus);
-        shell.set_sheet_state(sheet_state, cx);
-        shell.set_sheet_format(sheet.read(cx).format_state(cx), cx);
-        shell.set_slides(slides.clone().into(), cx);
-        shell.set_slides_focus(slides_focus);
-        shell.set_pdf(pdf.clone().into(), pdf.focus_handle(cx), cx);
-        let s = slides.read(cx);
-        let (state, status) = (s.edit_state(), s.status());
-        let ribbon = s.slide_state();
-        shell.set_slides_state(state, cx);
-        shell.set_slide_state(ribbon, cx);
-        shell.set_slides_status(status, cx);
-        if kind.is_some() {
-            shell.focus_editor(window, cx);
-        }
-    });
-    let weak = shell.downgrade();
-    cx.observe(&sheet, move |sheet, cx| {
-        let pane = sheet.read(cx);
-        let (state, status) = (pane.edit_state(cx), pane.status(cx));
-        let format = pane.format_state(cx);
-        weak.update(cx, |shell, cx| {
-            shell.set_sheet_state(state, cx);
-            shell.set_sheet_format(format, cx);
-            shell.set_sheet_status(status, cx);
-        })
-        .ok();
-    })
-    .detach();
-    let weak = shell.downgrade();
-    cx.observe(&slides, move |slides, cx| {
-        if let Some(start) = slides.update(cx, |s, _| s.take_show()) {
-            let pres = slides.read(cx).editor().presentation().clone();
-            show::open(pres, start, shaper(), cx);
-        }
-        if let Some(from) = slides.update(cx, |s, _| s.take_reading()) {
-            let pres = slides.read(cx).editor().presentation().clone();
-            show::read(pres, from, shaper(), cx);
-        }
-        let s = slides.read(cx);
-        let (state, status, format) = (s.edit_state(), s.status(), s.format_state());
-        let ribbon = s.slide_state();
-        weak.update(cx, |shell, cx| {
-            shell.set_slides_state(state, cx);
-            shell.set_slide_state(ribbon, cx);
-            shell.set_slides_status(status, cx);
-            if shell.kind() == Kind::Presentation {
-                shell.set_document_format(format, cx);
-            }
-        })
-        .ok();
-    })
-    .detach();
-    let weak = shell.downgrade();
-    cx.observe(&document, move |document, cx| {
-        if document.read(cx).is_trial() {
-            return;
-        }
-        let catalog = document.update(cx, |d, _| d.word_catalog());
-        let (state, format, word) = {
-            let d = document.read(cx);
-            (d.edit_state(), d.format_state(), d.word_state())
-        };
-        let status = document.update(cx, |d, cx| {
-            d.count_pages(cx);
-            d.page_status()
-        });
-        weak.update(cx, |shell, cx| {
-            shell.set_document_state(state, cx);
-            shell.set_word_catalog(catalog, cx);
-            shell.set_word_state(word, cx);
-            shell.set_document_format(format, cx);
-            if let Some(status) = status {
-                shell.set_document_status(status, cx);
-            }
-        })
-        .ok();
-    })
-    .detach();
-    let weak = shell.downgrade();
-    cx.observe(&pdf, move |pdf, cx| {
-        let state = pdf.read(cx).state();
-        weak.update(cx, |shell, cx| shell.set_pdf_state(state, cx))
-            .ok();
-    })
-    .detach();
-    let weak = shell.downgrade();
-    window
-        .subscribe(&pdf, cx, move |_, PdfEvent::Find, window, cx| {
-            weak.update(cx, |shell, cx| shell.focus_pdf_find(window, cx))
-                .ok();
-        })
-        .detach();
-    let target = document.clone();
-    let deck = slides.clone();
-    let cells = sheet.clone();
-    let pages = pdf.clone();
-    let table = sheet.clone();
-    cx.subscribe(&shell, move |_, command: &ed_ui::SheetCommand, cx| {
-        table.update(cx, |s, cx| s.command(command.clone(), cx));
-    })
-    .detach();
-    window
-        .subscribe(
-            &shell,
-            cx,
-            move |shell, event: &ed_ui::ShellEvent, window, cx| {
-                if let ed_ui::ShellEvent::Word(command) = event {
-                    // The command may go on to a box to write in.
-                    window.focus(&target.read(cx).focus_handle(cx), cx);
-                    target.update(cx, |d, cx| d.word_command(*command, window, cx));
-                }
-                if let ed_ui::ShellEvent::TryWord(command) = event {
-                    target.update(cx, |d, cx| d.try_command(*command, window, cx));
-                }
-                if let ed_ui::ShellEvent::Pdf(command) = event {
-                    pages.update(cx, |p, cx| p.command(command.clone(), cx));
-                }
-                if let ed_ui::ShellEvent::Slides(command) = event {
-                    deck.update(cx, |d, cx| d.command(command.clone(), window, cx));
-                }
-                if let ed_ui::ShellEvent::Format(command) = event
-                    && shell.read(cx).kind() == Kind::Presentation
-                {
-                    deck.update(cx, |d, cx| d.format(command.clone(), window, cx));
-                } else if let ed_ui::ShellEvent::Format(command) = event
-                    && shell.read(cx).kind() == Kind::Excel
-                {
-                    cells.update(cx, |c, cx| c.format(command.clone(), cx));
-                } else if let ed_ui::ShellEvent::Format(command) = event {
-                    target.update(cx, |d, cx| d.format(command.clone(), window, cx));
-                    let focus = target.read(cx).focus_handle(cx);
-                    if shell.read(cx).kind() == Kind::Word {
-                        window.focus(&focus, cx);
-                    }
-                }
-            },
-        )
-        .detach();
+    let pages = Pages {
+        document: document.clone(),
+        slides: slides.clone(),
+        pdf: pdf.clone(),
+    };
+    let shell = make_shell(kind, pages, &sheet, window, cx);
     let assistant = cx.new(|cx| {
         Assistant::new(
             &shell,
@@ -648,6 +513,190 @@ fn window_parts(
         pdf,
         files,
     }
+}
+
+/// The pages every window of the app shows; of the sheet each has its own
+/// pane.
+pub struct Pages {
+    pub document: gpui::Entity<DocumentView>,
+    pub slides: gpui::Entity<SlidesView>,
+    pub pdf: gpui::Entity<PdfView>,
+}
+
+/// The frame of a window: tells the pages and the ribbon what each must know
+/// of the other.
+pub fn make_shell(
+    kind: Option<Kind>,
+    pages: Pages,
+    sheet: &gpui::Entity<SheetPane>,
+    window: &mut gpui::Window,
+    cx: &mut App,
+) -> gpui::Entity<Shell> {
+    let Pages {
+        document,
+        slides,
+        pdf,
+    } = pages;
+    let sheet = sheet.clone();
+    let sheet_focus = sheet.focus_handle(cx);
+    let sheet_state = sheet.read(cx).edit_state(cx);
+    let slides_focus = slides.focus_handle(cx);
+    let shell = cx.new(|cx| Shell::new(kind, window, cx));
+    startup::step("pages made");
+    let focus = document.focus_handle(cx);
+    let state = document.read(cx).edit_state();
+    let format = document.read(cx).format_state();
+    let catalog = document.update(cx, |d, _| d.word_catalog());
+    let word = document.read(cx).word_state();
+    let status = document.update(cx, |d, _| d.page_status());
+    shell.update(cx, |shell, cx| {
+        shell.set_document(document.clone().into(), cx);
+        shell.set_document_focus(focus);
+        shell.set_document_state(state, cx);
+        shell.set_document_format(format, cx);
+        shell.set_word_catalog(catalog, cx);
+        shell.set_word_state(word, cx);
+        if let Some(status) = status {
+            shell.set_document_status(status, cx);
+        }
+        shell.set_sheet(sheet.clone().into(), cx);
+        shell.set_sheet_focus(sheet_focus);
+        shell.set_sheet_state(sheet_state, cx);
+        shell.set_sheet_format(sheet.read(cx).format_state(cx), cx);
+        shell.set_slides(slides.clone().into(), cx);
+        shell.set_slides_focus(slides_focus);
+        shell.set_pdf(pdf.clone().into(), pdf.focus_handle(cx), cx);
+        let s = slides.read(cx);
+        let (state, status) = (s.edit_state(), s.status());
+        let ribbon = s.slide_state();
+        shell.set_slides_state(state, cx);
+        shell.set_slide_state(ribbon, cx);
+        shell.set_slides_status(status, cx);
+        if kind.is_some() {
+            shell.focus_editor(window, cx);
+        }
+    });
+    windows::wire_sheet(&shell, &sheet, cx);
+    let weak = shell.downgrade();
+    cx.observe(&slides, move |slides, cx| {
+        if let Some(start) = slides.update(cx, |s, _| s.take_show()) {
+            let pres = slides.read(cx).editor().presentation().clone();
+            show::open(pres, start, shaper(), cx);
+        }
+        if let Some(from) = slides.update(cx, |s, _| s.take_reading()) {
+            let pres = slides.read(cx).editor().presentation().clone();
+            let beside = slides.read(cx).folder();
+            show::read(pres, from, beside, shaper(), cx);
+        }
+        let s = slides.read(cx);
+        if s.editor().is_trial() {
+            return;
+        }
+        let (state, status, format) = (s.edit_state(), s.status(), s.format_state());
+        let ribbon = s.slide_state();
+        weak.update(cx, |shell, cx| {
+            shell.set_slides_state(state, cx);
+            shell.set_slide_state(ribbon, cx);
+            shell.set_slides_status(status, cx);
+            if shell.kind() == Kind::Presentation {
+                shell.set_document_format(format, cx);
+            }
+        })
+        .ok();
+    })
+    .detach();
+    let weak = shell.downgrade();
+    cx.observe(&document, move |document, cx| {
+        if document.read(cx).is_trial() {
+            return;
+        }
+        let catalog = document.update(cx, |d, _| d.word_catalog());
+        let (state, format, word) = {
+            let d = document.read(cx);
+            (d.edit_state(), d.format_state(), d.word_state())
+        };
+        let columns = document.read(cx).mail_columns();
+        let status = document.update(cx, |d, cx| {
+            d.count_pages(cx);
+            d.page_status()
+        });
+        weak.update(cx, |shell, cx| {
+            shell.set_document_state(state, cx);
+            shell.set_word_catalog(catalog, cx);
+            shell.set_word_state(word, cx);
+            shell.set_mail_columns(columns, cx);
+            shell.set_document_format(format, cx);
+            if let Some(status) = status {
+                shell.set_document_status(status, cx);
+            }
+        })
+        .ok();
+    })
+    .detach();
+    let weak = shell.downgrade();
+    cx.observe(&pdf, move |pdf, cx| {
+        let state = pdf.read(cx).state();
+        weak.update(cx, |shell, cx| shell.set_pdf_state(state, cx))
+            .ok();
+    })
+    .detach();
+    let weak = shell.downgrade();
+    window
+        .subscribe(&pdf, cx, move |_, PdfEvent::Find, window, cx| {
+            weak.update(cx, |shell, cx| shell.focus_pdf_find(window, cx))
+                .ok();
+        })
+        .detach();
+    let target = document.clone();
+    let deck = slides.clone();
+    let cells = sheet.clone();
+    let pages = pdf.clone();
+    window
+        .subscribe(
+            &shell,
+            cx,
+            move |shell, event: &ed_ui::ShellEvent, window, cx| {
+                if let ed_ui::ShellEvent::Word(command) = event {
+                    // The command may go on to a box to write in.
+                    window.focus(&target.read(cx).focus_handle(cx), cx);
+                    target.update(cx, |d, cx| d.word_command(*command, window, cx));
+                }
+                if let ed_ui::ShellEvent::TryWord(command) = event {
+                    target.update(cx, |d, cx| d.try_command(*command, window, cx));
+                }
+                if let ed_ui::ShellEvent::TryFont(name) = event {
+                    let name = name.as_deref();
+                    match shell.read(cx).kind() {
+                        Kind::Presentation => deck.update(cx, |d, cx| d.try_font(name, cx)),
+                        Kind::Excel => cells.update(cx, |c, cx| c.try_font(name, cx)),
+                        _ => {}
+                    }
+                }
+                if let ed_ui::ShellEvent::Pdf(command) = event {
+                    pages.update(cx, |p, cx| p.command(command.clone(), cx));
+                }
+                if let ed_ui::ShellEvent::Slides(command) = event {
+                    deck.update(cx, |d, cx| d.command(command.clone(), window, cx));
+                }
+                if let ed_ui::ShellEvent::Format(command) = event
+                    && shell.read(cx).kind() == Kind::Presentation
+                {
+                    deck.update(cx, |d, cx| d.format(command.clone(), window, cx));
+                } else if let ed_ui::ShellEvent::Format(command) = event
+                    && shell.read(cx).kind() == Kind::Excel
+                {
+                    cells.update(cx, |c, cx| c.format(command.clone(), cx));
+                } else if let ed_ui::ShellEvent::Format(command) = event {
+                    target.update(cx, |d, cx| d.format(command.clone(), window, cx));
+                    let focus = target.read(cx).focus_handle(cx);
+                    if shell.read(cx).kind() == Kind::Word {
+                        window.focus(&focus, cx);
+                    }
+                }
+            },
+        )
+        .detach();
+    shell
 }
 
 /// Without its window the app would go on running where nobody sees it.

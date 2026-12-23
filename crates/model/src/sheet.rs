@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+mod cell_lines;
 mod cell_styles;
 mod drawing;
 pub mod header;
@@ -11,14 +12,17 @@ pub(crate) mod looks;
 mod names;
 mod outline;
 mod page_setup;
+mod pages_theme;
 mod parts;
 mod pivots;
 mod protection;
 mod rules;
+mod scenarios;
 mod sparks;
 mod tab;
 mod tables;
 
+pub use cell_lines::{Diagonal, Script, UnderlineKind};
 pub use cell_styles::{NORMAL_STYLE, NamedStyle, Pattern, PatternKind, Sets, Turn};
 pub use drawing::{
     Anchor, ChartPart, Corner, DrawingKind, DrawingLink, EMU_PER_POINT, LinkedTo, ShapePart,
@@ -31,8 +35,9 @@ pub use outline::{LineGroup, MAX_LEVEL, Outline, OutlineAxis};
 pub use page_setup::{
     Fit, HeaderFooter, HeaderPicture, HeaderTexts, MAX_BREAKS, MAX_HEADER, MAX_MARGIN,
     MAX_PRINT_SCALE, MAX_ZOOM, MIN_PRINT_SCALE, MIN_ZOOM, Margins, PRINT_AREA, PRINT_TITLES,
-    PageSetup, Paper, PrintComments, PrintErrors, PrintTitles, Screen, SheetViewKind,
+    PageSetup, Paper, PrintComments, PrintErrors, PrintTitles, Screen, SheetViewKind, Split, Spot,
 };
+pub use pages_theme::{BookDesign, ThemeColor, ThemeFace, Themed, face_of};
 pub use parts::{
     CellRange, Compare, Condition, Criteria, DateGroup, Filter, Frozen, Lines, PartKind, Run, Runs,
     SheetPart, usable_merges,
@@ -47,6 +52,7 @@ pub use rules::{
     Thread, Validation, cut_ranges, origin,
 };
 
+pub use scenarios::{MAX_SCENARIO_CELLS, MAX_SCENARIO_TEXT, Scenario, Scenarios};
 pub use sparks::{
     MAX_SPARK_WEIGHT, Spark, SparkBlanks, SparkColors, SparkEnd, SparkGroup, SparkKind, SparkMarks,
     sparks_fit,
@@ -55,7 +61,7 @@ pub use tab::{SheetState, SheetTab};
 pub(crate) use tables::free_name;
 pub use tables::{DEFAULT_TABLE_STYLE, Table, TableColumn, Total, escaped, same_name};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CellRef {
     pub row: u32,
     pub col: u32,
@@ -101,7 +107,10 @@ pub struct Style {
     /// Points; `None` is the size of the workbook's default font.
     pub font_size: Option<f64>,
     pub underline: bool,
+    /// Counts only with `underline`.
+    pub underline_kind: UnderlineKind,
     pub strike: bool,
+    pub script: Script,
     pub h_align: HAlign,
     /// Steps of about three digits between the text and the side it is
     /// aligned to. Counts only with [`HAlign::Left`] and [`HAlign::Right`].
@@ -122,6 +131,8 @@ pub struct Style {
     /// The name of the style the cell was given; `None` is
     /// [`NORMAL_STYLE`]. How the cell looks is all in the fields above.
     pub cell_style: Option<Arc<str>>,
+    /// Which of its colors and fonts are those of the theme.
+    pub themed: Themed,
 }
 
 /// The font of a workbook whose style 0 names none.
@@ -154,6 +165,7 @@ pub struct Borders {
     pub right: Option<Border>,
     pub top: Option<Border>,
     pub bottom: Option<Border>,
+    pub diagonal: Option<Diagonal>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -214,10 +226,12 @@ pub struct Sheet {
     pub outline: Outline,
     pub page: PageSetup,
     pub screen: Screen,
+    pub spot: Spot,
     pub tab: SheetTab,
     pub links: Vec<CellLink>,
     pub sparks: Vec<SparkGroup>,
     pub protection: SheetProtection,
+    pub scenarios: Scenarios,
 }
 
 impl Sheet {
@@ -242,6 +256,7 @@ impl Sheet {
             PartKind::Links => SheetPart::Links(self.links.clone()),
             PartKind::Sparks => SheetPart::Sparks(self.sparks.clone()),
             PartKind::Protection => SheetPart::Protection(Box::new(self.protection.clone())),
+            PartKind::Scenarios => SheetPart::Scenarios(Box::new(self.scenarios.clone())),
         }
     }
 
@@ -269,6 +284,9 @@ impl Sheet {
             SheetPart::Sparks(v) => SheetPart::Sparks(replace(&mut self.sparks, v)),
             SheetPart::Protection(v) => {
                 SheetPart::Protection(Box::new(replace(&mut self.protection, *v)))
+            }
+            SheetPart::Scenarios(v) => {
+                SheetPart::Scenarios(Box::new(replace(&mut self.scenarios, *v)))
             }
         }
     }
@@ -302,6 +320,8 @@ pub struct Workbook {
     pub names: Vec<DefinedName>,
     /// What the styles of tables take their colours from.
     pub theme: Theme,
+    /// The whole theme, with the colors above; see [`Workbook::design`].
+    pub design: Option<Arc<crate::doc::Theme>>,
     pub protection: BookProtection,
     /// The named styles of the file, those every workbook has among them.
     pub cell_styles: Vec<NamedStyle>,

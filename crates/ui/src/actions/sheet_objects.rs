@@ -18,6 +18,17 @@ pub enum SheetObjectCommand {
     Diagram(ed_shapes::Diagram),
     /// The list that the selected diagram is drawn from.
     DiagramList,
+    /// Fancy Text in the style at this index of
+    /// [`SlideFancyState::styles`](super::SlideFancyState::styles): new, or
+    /// for the marked text.
+    Fancy(usize),
+    /// The same for the text of the selected shapes.
+    LetterStyle(usize),
+    /// Bends the text into a form by its name in the file.
+    Bend(Option<&'static str>),
+    /// 0xRRGGBB for the line around the letters.
+    LetterLine(Option<u32>),
+    LetterShadow(bool),
     Order(ObjectOrder),
     Align(ObjectAlign),
     /// The same gaps between three or more objects.

@@ -3,7 +3,8 @@
 
 use ed_shapes::Adjust;
 
-use super::{FillDetail, Gradient, Outline, ShadowSetting};
+use super::{Emu, FillDetail, Gradient, Outline, ShadowSetting};
+use crate::doc::Color;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum LetterFill {
@@ -21,6 +22,27 @@ impl LetterFill {
     }
 }
 
+/// Light around letters.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Glow {
+    pub color: Color,
+    /// Opacity, 0 to 100,000.
+    pub alpha: u32,
+    pub radius: Emu,
+}
+
+/// Letters mirrored below themselves, as on wet ground.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Reflection {
+    pub blur: Emu,
+    pub distance: Emu,
+    /// Opacity where it starts, 0 to 100,000; at its end it is `end_alpha`.
+    pub alpha: u32,
+    pub end_alpha: u32,
+    /// The share of the height that is seen, 0 to 100,000.
+    pub size: u32,
+}
+
 /// How letters look besides their color.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct LetterLook {
@@ -28,6 +50,9 @@ pub struct LetterLook {
     pub fill: Option<LetterFill>,
     pub outline: Option<Outline>,
     pub shadow: Option<ShadowSetting>,
+    /// Only Word files keep these two so far.
+    pub glow: Option<Glow>,
+    pub reflection: Option<Reflection>,
 }
 
 impl LetterLook {

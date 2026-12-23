@@ -60,6 +60,8 @@ pub(crate) struct Info {
     pub date1904: bool,
     pub manual_calc: bool,
     pub sheets: Vec<SheetRef>,
+    /// The sheet that was open.
+    pub open: usize,
     pub names: Vec<FileName>,
     pub protection: BookProtection,
 }
@@ -70,6 +72,7 @@ pub(crate) fn read(text: &str) -> Result<Info, Error> {
         date1904: false,
         manual_calc: false,
         sheets: Vec::new(),
+        open: 0,
         names: Vec::new(),
         protection: BookProtection::default(),
     };
@@ -94,6 +97,13 @@ pub(crate) fn read(text: &str) -> Result<Info, Error> {
                         state: tab::state(&attrs),
                         rel_id: rel_id.to_string(),
                     });
+                }
+            }
+            "bookViews" => {
+                for view in xml::children(text, &child, PART)?.iter().take(1) {
+                    let attrs = xml::tag_attrs(view.tag(text), PART)?;
+                    let open = xml::get(&attrs, "activeTab").and_then(|v| v.trim().parse().ok());
+                    info.open = open.unwrap_or(0);
                 }
             }
             "definedNames" => info.names = read_names(text, &child)?,
@@ -126,6 +136,8 @@ pub(crate) struct Changes<'a> {
     /// The file's sheet names, by original index.
     pub original_names: &'a [String],
     pub structure: bool,
+    /// The sheet to open with, when it is not the one the file says.
+    pub open: Option<usize>,
     pub recalc: bool,
     pub date1904: Option<bool>,
     pub manual_calc: Option<bool>,
@@ -163,7 +175,9 @@ pub(crate) fn patch(text: &str, changes: &Changes<'_>) -> Result<Option<String>,
     if changes.structure {
         let sheets = find("sheets").ok_or_else(|| Error::Xml(format!("{PART}: no <sheets>")))?;
         edits.push((sheets.range(), sheets_xml(text, &root, sheets, changes)?));
+    }
 
+    if changes.structure || changes.open.is_some() {
         // Where each original sheet went, for names scoped to a sheet.
         let mut moved: HashMap<usize, usize> = HashMap::new();
         for (i, e) in changes.entries.iter().enumerate() {
@@ -171,32 +185,49 @@ pub(crate) fn patch(text: &str, changes: &Changes<'_>) -> Result<Option<String>,
                 moved.insert(o, i);
             }
         }
-        if let Some(views) = find("bookViews") {
-            for view in xml::children(text, views, PART)? {
-                if view.local != "workbookView" {
-                    continue;
-                }
-                let attrs = xml::tag_attrs(view.tag(text), PART)?;
-                let remap = |name: &str| {
-                    let old: usize = xml::get(&attrs, name)?.trim().parse().ok()?;
-                    Some(moved.get(&old).copied().unwrap_or(0).to_string())
-                };
-                let active = remap("activeTab").and_then(|a| a.parse().ok()).unwrap_or(0);
-                let active = tab::active(changes.entries, active);
-                let active = (active > 0 || xml::get(&attrs, "activeTab").is_some())
-                    .then(|| active.to_string());
-                let first = remap("firstSheet");
-                let mut set: Vec<(&str, Option<&str>)> = Vec::new();
-                if active.is_some() {
-                    set.push(("activeTab", active.as_deref()));
-                }
-                if first.is_some() {
-                    set.push(("firstSheet", first.as_deref()));
-                }
-                if !set.is_empty() {
-                    let tag = xml::set_attrs(view.tag(text), &set, PART)?;
-                    edits.push((view.start..view.tag_end, tag));
-                }
+        let views = match find("bookViews") {
+            Some(views) => xml::children(text, views, PART)?,
+            None => Vec::new(),
+        };
+        let new = changes
+            .open
+            .filter(|i| *i > 0 && find("bookViews").is_none());
+        if let Some(i) = new {
+            let at = xml::insert_at(&root, &children, ORDER, "bookViews");
+            let view = format!("<{p}workbookView activeTab=\"{i}\"/>");
+            edits.push((at..at, format!("<{p}bookViews>{view}</{p}bookViews>")));
+        }
+        let mut first_view = changes.open;
+        for view in views {
+            if view.local != "workbookView" {
+                continue;
+            }
+            let open = first_view.take();
+            let attrs = xml::tag_attrs(view.tag(text), PART)?;
+            let remap = |name: &str| {
+                let old: usize = xml::get(&attrs, name)?.trim().parse().ok()?;
+                Some(moved.get(&old).copied().unwrap_or(0).to_string())
+            };
+            let active = remap("activeTab").and_then(|a| a.parse().ok()).unwrap_or(0);
+            let active = open.unwrap_or(active);
+            let active = tab::active(changes.entries, active);
+            let active =
+                (active > 0 || xml::get(&attrs, "activeTab").is_some()).then(|| active.to_string());
+            let first = remap("firstSheet").map(|f| match (open, f.parse::<usize>()) {
+                // Its tab has to show.
+                (Some(open), Ok(first)) => first.min(open).to_string(),
+                _ => f,
+            });
+            let mut set: Vec<(&str, Option<&str>)> = Vec::new();
+            if active.is_some() {
+                set.push(("activeTab", active.as_deref()));
+            }
+            if first.is_some() {
+                set.push(("firstSheet", first.as_deref()));
+            }
+            if !set.is_empty() {
+                let tag = xml::set_attrs(view.tag(text), &set, PART)?;
+                edits.push((view.start..view.tag_end, tag));
             }
         }
     }

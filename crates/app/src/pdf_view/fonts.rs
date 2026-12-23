@@ -2,13 +2,11 @@
 //! that name, else one that looks like it.
 
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use ed_pdf_read::{FontFile, FontRequest};
-use ed_text::BUNDLED;
+use ed_text::{BUNDLED, Catalogue, FontStore};
 
 /// A font file larger than this is not loaded; the largest that come with
 /// Windows have about 35 MB.
@@ -38,121 +36,53 @@ fn plain(name: &str) -> String {
     name.flat_map(char::to_lowercase).collect()
 }
 
-/// Installed fonts by family, read once.
+/// Installed fonts by family, full and PostScript name, put in order once.
 fn installed() -> &'static Faces {
     static FACES: OnceLock<Faces> = OnceLock::new();
     FACES.get_or_init(|| {
-        let mut faces = Faces::new();
-        let folder = |variable: &str, below: &str| {
-            std::env::var_os(variable).map(|dir| PathBuf::from(dir).join(below))
-        };
-        let folders = [
-            folder("WINDIR", "Fonts"),
-            folder("LOCALAPPDATA", "Microsoft/Windows/Fonts"),
-        ];
-        for folder in folders.into_iter().flatten() {
-            for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
-                let path = entry.path();
-                for (family, face) in faces_in(&path).unwrap_or_default() {
-                    faces.entry(family).or_default().push(face);
-                }
-            }
-        }
-        // The same choice each time, whatever order the folder has.
-        for faces in faces.values_mut() {
-            faces.sort_by(|a, b| (&a.path, a.index).cmp(&(&b.path, b.index)));
-        }
-        faces
+        let known = FontStore::shared().ok().and_then(|store| store.installed());
+        // Tests read them here, as nobody else has.
+        let known = known.unwrap_or_else(|| {
+            let folders = Catalogue::system_folders();
+            Arc::new(Catalogue::scan(&folders, &Catalogue::default()))
+        });
+        faces_of(&known)
     })
 }
 
-fn u16_at(data: &[u8], at: usize) -> Option<usize> {
-    let bytes = data.get(at..at.checked_add(2)?)?;
-    Some(usize::from(u16::from_be_bytes([bytes[0], bytes[1]])))
-}
-
-fn u32_at(data: &[u8], at: usize) -> Option<usize> {
-    Some(u16_at(data, at)? << 16 | u16_at(data, at + 2)?)
-}
-
-/// The families in a font file, read from its `name` and `OS/2` tables only.
-fn faces_in(path: &Path) -> Option<Vec<(String, Face)>> {
-    let kind = path.extension()?.to_str()?.to_ascii_lowercase();
-    if !matches!(kind.as_str(), "ttf" | "ttc" | "otf") {
-        return None;
-    }
-    let mut file = File::open(path).ok()?;
-    let mut read = |at: usize, length: usize| -> Option<Vec<u8>> {
-        let mut data = vec![0; length.min(1 << 20)];
-        file.seek(SeekFrom::Start(at as u64)).ok()?;
-        file.read_exact(&mut data).ok()?;
-        Some(data)
-    };
-    let head = read(0, 12)?;
-    let starts: Vec<usize> = if head.starts_with(b"ttcf") {
-        let count = u32_at(&head, 8)?.min(64);
-        let list = read(12, count * 4)?;
-        (0..count).filter_map(|i| u32_at(&list, i * 4)).collect()
-    } else {
-        vec![0]
-    };
-    let mut found = Vec::new();
-    for (index, start) in starts.into_iter().enumerate() {
-        let count = u16_at(&read(start, 12)?, 4)?.min(256);
-        let tables = read(start + 12, count * 16)?;
-        let mut table = |tag: &[u8]| {
-            let entry = tables
-                .as_chunks::<16>()
-                .0
-                .iter()
-                .find(|entry| entry.starts_with(tag))?;
-            read(u32_at(entry, 8)?, u32_at(entry, 12)?)
-        };
-        let Some(names) = table(b"name") else {
-            continue;
-        };
-        let os2 = table(b"OS/2").unwrap_or_default();
-        let style = u16_at(&os2, 62).unwrap_or(0);
-        let mut families = families(&names);
-        families.sort();
-        families.dedup();
-        for family in families {
+fn faces_of(known: &Catalogue) -> Faces {
+    let mut faces = Faces::new();
+    for family in known.families() {
+        for f in &family.faces {
+            let Some(path) = known.path(f) else { continue };
             let face = Face {
                 path: path.to_owned(),
-                index: index as u32,
-                bold: style & 0x20 != 0,
-                italic: style & 0x201 != 0,
-                weight: u16_at(&os2, 4).unwrap_or(400),
-                width: u16_at(&os2, 6).unwrap_or(5),
+                index: f.index,
+                bold: f.bold,
+                italic: f.italic,
+                weight: f.weight.into(),
+                width: f.width.into(),
             };
-            found.push((family, face));
+            let of_family = std::iter::once(&family.name).chain(&family.other_names);
+            let larger = family.larger_family.iter();
+            let own = [&f.full_name, &f.postscript_name];
+            let mut names: Vec<String> = of_family
+                .chain(larger)
+                .chain(own)
+                .map(|name| plain(name))
+                .collect();
+            names.sort();
+            names.dedup();
+            for name in names {
+                faces.entry(name).or_default().push(face.clone());
+            }
         }
     }
-    Some(found)
-}
-
-/// The family, full and PostScript names in a `name` table, made plain.
-fn families(table: &[u8]) -> Vec<String> {
-    let read = || {
-        let count = u16_at(table, 2)?;
-        let texts = u16_at(table, 4)?;
-        let mut out = Vec::new();
-        for record in table.get(6..)?.as_chunks::<12>().0.iter().take(count) {
-            let part = |i: usize| u16_at(record, i * 2).unwrap_or(0);
-            // Windows, Unicode.
-            if part(0) != 3 || part(1) > 1 || !matches!(part(3), 1 | 4 | 6 | 16) {
-                continue;
-            }
-            let start = texts + part(5);
-            let Some(text) = table.get(start..start + part(4)) else {
-                continue;
-            };
-            let units = text.as_chunks().0.iter().map(|&b| u16::from_be_bytes(b));
-            out.push(plain(&String::from_utf16_lossy(&units.collect::<Vec<_>>())));
-        }
-        Some(out)
-    };
-    read().unwrap_or_default()
+    // The same choice each time.
+    for faces in faces.values_mut() {
+        faces.sort_by(|a, b| (&a.path, a.index).cmp(&(&b.path, b.index)));
+    }
+    faces
 }
 
 /// The face nearest to the style asked for.
@@ -303,37 +233,20 @@ mod tests {
 
     /// Family and style as the file itself says, from its full name.
     fn full_name(file: &FontFile) -> Vec<String> {
-        let start = if file.data.starts_with(b"ttcf") {
-            u32_at(&file.data, 12 + 4 * file.index as usize).unwrap()
-        } else {
-            0
-        };
-        let count = u16_at(&file.data, start + 4).unwrap();
-        let tables = file.data[start + 12..]
-            .as_chunks::<16>()
-            .0
-            .iter()
-            .take(count);
-        let entry = tables.clone().find(|t| t.starts_with(b"name")).unwrap();
-        let (at, length) = (u32_at(entry, 8).unwrap(), u32_at(entry, 12).unwrap());
-        families(&file.data[at..at + length])
+        let found = installed().iter().filter(|(_, faces)| {
+            faces.iter().any(|f| {
+                f.index == file.index
+                    && std::fs::metadata(&f.path).is_ok_and(|m| m.len() == file.data.len() as u64)
+                    && std::fs::read(&f.path).is_ok_and(|data| data[..] == file.data[..])
+            })
+        });
+        found.map(|(name, _)| name.clone()).collect()
     }
 
     #[test]
     fn names_are_compared_without_spaces_and_case() {
         assert_eq!(plain("Times New Roman"), plain("TimesNewRoman"));
         assert_eq!(plain("Nirmala UI"), "nirmalaui");
-    }
-
-    #[test]
-    fn a_name_table_gives_the_windows_names() {
-        // One record: Windows, Unicode, English, family, "Ab" at 0.
-        let mut table = vec![0, 0, 0, 1, 0, 18, 0, 3, 0, 1, 4, 9, 0, 1, 0, 4, 0, 0];
-        table.extend([0, b'A', 0, b'b']);
-        assert_eq!(families(&table), ["ab"]);
-        table.truncate(20);
-        assert!(families(&table).is_empty());
-        assert!(families(&[]).is_empty());
     }
 
     #[cfg(windows)]

@@ -67,7 +67,8 @@ impl Shell {
                         .letters("C")
                         .help("Columns, lines, pies and more, with their numbers in a small sheet.")
                         .does(C::Object(O::Chart)),
-                ),
+                )
+                .item(super::word_objects_special::screen_button()),
             Group::new("links", "Links", "external-link").item(
                 Button::new("word-link", "external-link", "Link")
                     .big()
@@ -98,8 +99,10 @@ impl Shell {
             .item(quick_parts_button())
             .item(super::word_objects_cover::fancy_button())
             .item(super::word_objects_cover::drop_cap_button(&s))
+            .item(super::word_objects_special::signature_button())
+            .item(super::word_objects_special::object_button())
             .item(date_button()),
-            symbols_group(),
+            symbols_group().item(super::equation::button(super::word::equation, "Alt+=")),
         ]
     }
 }

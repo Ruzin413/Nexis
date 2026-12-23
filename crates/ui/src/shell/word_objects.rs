@@ -273,6 +273,8 @@ impl Shell {
         Some(match object(self)?.kind {
             ObjectKind::Picture => "Picture",
             ObjectKind::Chart => "Chart",
+            ObjectKind::File => "Object",
+            ObjectKind::Signature => "Signature",
             ObjectKind::Shape | ObjectKind::Line | ObjectKind::TextBox => "Shape",
         })
     }
@@ -284,6 +286,9 @@ impl Shell {
         let own = match s.kind {
             ObjectKind::Picture => vec![picture_group(s)],
             ObjectKind::Chart => vec![chart_group()],
+            ObjectKind::File | ObjectKind::Signature => {
+                return vec![super::word_objects_special::group(s.kind), size_group()];
+            }
             _ => vec![shape_group(s), text_group(s)],
         };
         own.into_iter()

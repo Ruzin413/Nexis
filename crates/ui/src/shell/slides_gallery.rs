@@ -8,6 +8,7 @@ use gpui::{AnyElement, Context, Div, MouseButton, SharedString, Stateful, div, p
 use super::ribbon::{Button, Choices, Entry, Group, tip};
 use super::{DISABLED, Shell};
 use crate::actions::SlideCommand;
+use crate::names::Named;
 use crate::theme::{self, rgb};
 
 pub(super) const PICTURE: (f32, f32) = (56., 34.);
@@ -130,6 +131,7 @@ fn tile(
 ) -> Stateful<Div> {
     let look = div()
         .id(id)
+        .named(t.name.clone())
         .w(px(SPACE))
         .flex()
         .flex_col()

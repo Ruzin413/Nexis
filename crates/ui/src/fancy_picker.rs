@@ -13,11 +13,12 @@ use gpui::{
 
 use crate::actions::FancyPicture;
 use crate::controls::muted;
+use crate::names::Named;
 use crate::theme::{self, rgb};
 
 const COLUMNS: usize = 5;
-const WIDE: f32 = 66.;
-const HIGH: f32 = 54.;
+pub(crate) const WIDE: f32 = 66.;
+pub(crate) const HIGH: f32 = 54.;
 
 #[derive(Clone)]
 struct Part {
@@ -36,7 +37,7 @@ pub struct Tile {
 }
 
 /// The letter A, `h` high, with its foot at `at`.
-fn letter_a(at: Point, h: f32) -> Vec<PathCmd> {
+pub(crate) fn letter_a(at: Point, h: f32) -> Vec<PathCmd> {
     let outer: [(f32, f32); 8] = [
         (0.0, 0.0),
         (0.36, -1.0),
@@ -134,7 +135,10 @@ impl Tile {
     /// Letters as bars, bent into this form.
     fn form(name: &str, warp: &ed_shapes::Geometry) -> Tile {
         let bar = |i: usize| {
-            let (x, up) = (10.0 + 9.0 * i as f32, if i % 2 == 0 { 14.0 } else { 9.0 });
+            let (x, up) = (
+                10.0 + 9.0 * i as f32,
+                if i.is_multiple_of(2) { 14.0 } else { 9.0 },
+            );
             let corners = [(x, 0.0), (x + 6.0, 0.0), (x + 6.0, -up), (x, -up)];
             let point = |(x, y): (f32, f32)| Point::new(x, HIGH / 2.0 + 5.0 + y);
             let mut cmds = vec![PathCmd::MoveTo(point(corners[0]))];
@@ -166,7 +170,7 @@ impl Tile {
         }
     }
 
-    fn picture(&self) -> impl IntoElement + use<> {
+    pub(crate) fn picture(&self) -> impl IntoElement + use<> {
         let parts = self.parts.clone();
         let draw = move |bounds: Bounds<Pixels>, _: (), window: &mut Window, _: &mut gpui::App| {
             for p in parts.iter() {
@@ -285,6 +289,7 @@ impl Render for FancyPicker {
             let on = self.now == Some(i) || self.marked && self.at == i;
             div()
                 .id(("fancy", i))
+                .named(t.name.clone())
                 .flex_none()
                 .rounded_sm()
                 .border_1()
@@ -301,6 +306,7 @@ impl Render for FancyPicker {
         let none = self.none.map(|name| {
             div()
                 .id("fancy-none")
+                .named(name)
                 .px_2()
                 .py_1()
                 .rounded_sm()

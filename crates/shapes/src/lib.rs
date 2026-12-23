@@ -27,6 +27,8 @@ mod diagram;
 mod gallery;
 mod geometry;
 mod icons;
+mod ink;
+mod ink_file;
 mod line;
 mod paint;
 mod presets;
@@ -38,6 +40,8 @@ pub use diagram::{Diagram, DiagramGroup, DiagramShape, Entry, Measure, Paint, di
 pub use gallery::{Group, Preset, gallery, label};
 pub use geometry::{Adjust, Fill, Geometry, Outline, Site};
 pub use icons::{Icon, IconPaths, find_icons, icon, icon_groups, icons};
+pub use ink::{InkPoint, InkStroke, Nib, USUAL_PRESSURE, ink_bounds, thinned};
+pub use ink_file::{read_ink, write_ink};
 pub use line::{Dash, EndKind, EndSize, Ended, LineEnd, dashes, with_ends};
 pub use paint::{Way, gradient, see_through, shadow, stroke};
 pub use presets::{preset, preset_names, warp, warp_names};

@@ -13,6 +13,7 @@ use crate::controls::{heading, muted, small_button};
 use crate::dialog::{Dialog, Input, Row};
 use crate::home::recent_list;
 use crate::icons::icon;
+use crate::names::Named;
 use crate::settings::Section;
 use crate::theme::{self, rgb};
 
@@ -180,6 +181,7 @@ impl Shell {
         enable(
             div()
                 .id(id)
+                .named_as(gpui::Role::Tab, label)
                 .flex()
                 .items_center()
                 .gap_3()
@@ -316,7 +318,10 @@ impl Shell {
                         )
                         .child(small_button("copy-path", "Copy its path", false).on_click(
                             cx.listener(move |_, _, _, cx| {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(full.clone()))
+                                crate::clipboard::write(
+                                    cx,
+                                    gpui::ClipboardItem::new_string(full.clone()),
+                                )
                             }),
                         )),
                 )
@@ -472,6 +477,7 @@ impl Shell {
         let tile = |id, sign: &str, color: u32, title: &'static str, click: super::Click| {
             div()
                 .id(id)
+                .named(title)
                 .flex()
                 .flex_col()
                 .items_center()
@@ -498,6 +504,7 @@ impl Shell {
             };
             div()
                 .id(("template", i))
+                .named(t.name.clone())
                 .flex()
                 .items_center()
                 .gap_3()

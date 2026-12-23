@@ -42,7 +42,7 @@ fn effects(shell: &Shell) -> Vec<Tile> {
 }
 
 fn options(shell: &Shell) -> Choices {
-    let state = shell.slide_ribbon.state.effect;
+    let state = &shell.slide_ribbon.state.effect;
     let names = state.at.map(|(i, now)| (&state.offered[i].options, now));
     let entries = names.into_iter().flat_map(|(names, now)| {
         names
@@ -51,6 +51,21 @@ fn options(shell: &Shell) -> Choices {
             .map(move |(i, name)| Entry::new(*name).on(i == now).does(C::Effect(E::Option(i))))
     });
     Choices::new(entries)
+}
+
+/// The shapes whose click may play the effect.
+fn triggers(shell: &Shell) -> Choices {
+    let e = &shell.slide_ribbon.state.effect;
+    let shapes = e.shapes.iter().map(|(id, name)| {
+        let name = format!("On a Click of {name}");
+        Entry::new(name)
+            .on(e.trigger == Some(*id))
+            .does(C::Effect(E::Trigger(Some(*id))))
+    });
+    let none = Entry::new("In Turn With the Others")
+        .on(e.trigger.is_none())
+        .does(C::Effect(E::Trigger(None)));
+    Choices::new([none, Entry::line()].into_iter().chain(shapes))
 }
 
 impl Shell {
@@ -143,7 +158,7 @@ impl Shell {
         .help("How often the effect plays, and whether it goes back again.")
         .enabled(animated && time > 0)
         .drop(|shell, _| {
-            let now = shell.slide_ribbon.state.effect;
+            let now = &shell.slide_ribbon.state.effect;
             let times = REPEATS.iter().map(|n| {
                 let name = match n {
                     1 => "Once".to_string(),
@@ -188,6 +203,12 @@ impl Shell {
                     .drop(|shell, _| super::slides_gallery::list(tiles(shell, E::Add))),
             )
             .items([
+                Button::new("animation-trigger", "mouse-pointer", "Trigger")
+                    .letters("G")
+                    .help("The effect waits for a click on a shape of the slide.")
+                    .enabled(animated)
+                    .on(e.trigger.is_some())
+                    .drop(|shell, _| triggers(shell)),
                 Button::new("animation-pane", "panel-right", "Animation Pane")
                     .letters("C")
                     .help("All effects of the slide in their order, beside it.")

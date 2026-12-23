@@ -15,6 +15,9 @@ const STOCK: usize = 7;
 const SURFACE: usize = 8;
 const RADAR: usize = 9;
 const COMBO: usize = 10;
+const HIERARCHY: usize = 11;
+const STATISTICAL: usize = 12;
+const WATERFALL: usize = 13;
 
 fn kinds(group: usize) -> SheetCommand {
     SheetCommand::Chart(ChartCommand::Kinds(group))
@@ -92,13 +95,17 @@ fn charts_group() -> Group {
         .item(
             Button::new("charts-more", "chart-combined", "More Charts")
                 .letters("SD")
-                .help("Combined charts, prices, radar and surfaces.")
+                .help("Combined charts, histograms, waterfalls, treemaps, prices, radar and surfaces.")
                 .drop(|_, _| {
                     Choices::new([
                         Entry::new("Column and line together").does(kinds(COMBO)),
                         Entry::new("Prices: high, low, close").does(kinds(STOCK)),
                         Entry::new("Radar").does(kinds(RADAR)),
                         Entry::new("Surface").does(kinds(SURFACE)),
+                        Entry::line(),
+                        Entry::new("Histogram, Pareto, box and whisker").does(kinds(STATISTICAL)),
+                        Entry::new("Waterfall and funnel").does(kinds(WATERFALL)),
+                        Entry::new("Treemap and sunburst").does(kinds(HIERARCHY)),
                         Entry::line(),
                         Entry::new("All kinds...").does(kinds(COLUMN)),
                     ])
@@ -118,6 +125,7 @@ impl Shell {
             self.sheet_links_group(),
             Group::new("sheet-text", "Text", "type")
                 .item(super::sheet_objects::text_box_button())
+                .item(super::sheet_objects::fancy_button())
                 .item(self.sheet_header_button()),
             super::sheet_more::symbols_group(),
         ]

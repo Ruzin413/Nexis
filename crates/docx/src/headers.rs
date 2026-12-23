@@ -477,7 +477,7 @@ impl DocxFile {
 }
 
 /// `w:displayBackgroundShape` and the settings that come after it.
-const SETTINGS_ORDER: &[&str] = &[
+pub(crate) const SETTINGS_ORDER: &[&str] = &[
     "displayBackgroundShape",
     "printPostScriptOverText",
     "printFractionalCharacterWidth",

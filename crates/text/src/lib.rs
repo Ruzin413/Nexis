@@ -1,16 +1,22 @@
 //! Fonts, shaping and segmentation. Document text is always shaped here, never
-//! by the operating system, so results are identical on every machine.
+//! by the operating system, so results are identical on every machine that has
+//! the fonts of the document.
 
 use std::ops::Range;
 
 pub use ed_render::{FontId, Glyph, PathCmd};
 
+mod alone;
+mod catalogue;
+mod fallback;
 mod fonts;
+mod screen;
 mod shaper;
 
+pub use catalogue::{Catalogue, InstalledFace, InstalledFamily, InstalledFile};
 pub use fonts::{
-    BUNDLED, BundledFace, CARLITO, FamilyId, FontError, FontMatch, FontStore, NOTO_SANS_DEVANAGARI,
-    SYNTHETIC_SLANT,
+    BUNDLED, BundledFace, CARLITO, ComingFonts, FamilyId, FontBytes, FontError, FontHint,
+    FontMatch, FontOrigin, FontStore, NOTO_SANS_DEVANAGARI, SYNTHETIC_SLANT, SYNTHETIC_WEIGHT,
 };
 pub use shaper::TextShaper;
 
@@ -61,8 +67,10 @@ pub struct RunStyle {
     pub object: Option<ObjectBox>,
     /// Pairs such as "To" stand closer together.
     pub kern: bool,
-    /// Letters such as "fi" may join.
+    /// Letters such as "fi" may join. They do not where there is `spacing`.
     pub ligatures: bool,
+    /// Room added after every letter, or taken away.
+    pub spacing: f32,
 }
 
 impl RunStyle {
@@ -75,6 +83,7 @@ impl RunStyle {
             object: None,
             kern: true,
             ligatures: true,
+            spacing: 0.0,
         }
     }
 }
@@ -131,6 +140,16 @@ pub trait Shaper {
             substituted: false,
             metric_compatible: true,
         }
+    }
+
+    /// The file and the style of a font that glyphs were shaped in.
+    fn origin(&self, _font: FontId) -> Option<FontOrigin> {
+        None
+    }
+
+    /// How much of a font's height is above the baseline, from 0 to 1.
+    fn share_above(&self, _font: FontId) -> Option<f32> {
+        None
     }
 }
 

@@ -2,13 +2,18 @@
 //! are and how far the change to it is. Time is given to every call, so all
 //! of it can be tested without a window.
 
+use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ed_model::slides::{LinkTarget, MoveDirection, Presentation, SlideId, TransitionKind};
-use ed_render::{Item, Layer, Point, Scale};
+use ed_model::slides::{
+    Crop, LinkTarget, MoveDirection, Presentation, ShapeId, ShapeKind, SlideId, TransitionKind,
+    TransitionSound,
+};
+use ed_render::{Item, Layer, Point, Rect, Scale};
 use ed_slides::transitions_list::key_of;
-use ed_slides::{Playback, Renderer, Shown, SlideScene, link_at, tint_items};
+use ed_slides::{Due, Fired, Playback, Renderer, Shown, SlideScene, link_at, shape_at, tint_items};
 use ed_text::Shaper;
 
 use super::{Nav, Step};
@@ -43,6 +48,8 @@ pub struct Moment {
     pub step: usize,
     /// Milliseconds into that step.
     pub ms: u32,
+    /// Milliseconds since the slide came, for what clicks on shapes began.
+    pub clock: u32,
 }
 
 pub struct Play<S: Shaper> {
@@ -53,10 +60,18 @@ pub struct Play<S: Shaper> {
     step: usize,
     /// When the step began; `None` when it is shown as it ends.
     step_at: Option<Instant>,
+    /// When the slide came, and the clicks on its shapes that play effects.
+    since: Instant,
+    fired: Vec<Fired>,
+    /// Those on the slide before.
+    fired_before: Option<(SlideId, Vec<Fired>)>,
     /// The slide's own time runs from here, not from the step.
     waits: bool,
     change: Option<Change>,
     changes: u64,
+    /// How many slides came so far, and whether the last one came back.
+    visits: u64,
+    back: bool,
     /// Plays no movement at all.
     pub still: bool,
     /// Shapes have no animations; the changes of slides stay.
@@ -84,6 +99,9 @@ impl<S: Shaper> Play<S> {
             playback: Playback::default(),
             step: 0,
             step_at: Some(now),
+            since: now,
+            fired: Vec::new(),
+            fired_before: None,
             waits: true,
             change: None,
             changes: u64::from(
@@ -91,6 +109,8 @@ impl<S: Shaper> Play<S> {
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |d| d.subsec_nanos()),
             ),
+            visits: 0,
+            back: false,
             still: false,
             plain,
             by_hand,
@@ -122,6 +142,11 @@ impl<S: Shaper> Play<S> {
     /// `done` everything on it is there already.
     fn enter(&mut self, from: Option<SlideId>, done: bool, now: Instant) {
         self.change = None;
+        self.visits += 1;
+        self.back = done;
+        let fired = std::mem::take(&mut self.fired);
+        self.fired_before = from.map(|id| (id, fired));
+        self.since = now;
         self.playback = match self.current().filter(|_| !self.plain) {
             Some(id) => match self.scene(id) {
                 Some(scene) => Playback::of(&self.pres, id, &scene),
@@ -192,7 +217,16 @@ impl<S: Shaper> Play<S> {
             slide: self.current()?,
             step: self.step,
             ms,
+            clock: match self.still {
+                true => LONG_AGO,
+                false => self.clock(now),
+            },
         })
+    }
+
+    fn clock(&self, now: Instant) -> u32 {
+        let ms = now.saturating_duration_since(self.since).as_millis();
+        ms.min(u128::from(LONG_AGO)) as u32
     }
 
     /// The slide that a change leaves behind, as it was left.
@@ -205,6 +239,7 @@ impl<S: Shaper> Play<S> {
             slide,
             step: clicks,
             ms: LONG_AGO,
+            clock: LONG_AGO,
         }
     }
 
@@ -214,12 +249,19 @@ impl<S: Shaper> Play<S> {
             return Vec::new();
         };
         if Some(m.slide) == self.current() {
-            return self.playback.parts(&scene, m.step, m.ms);
+            let now = self
+                .playback
+                .after_clicks(m.step, m.ms, &self.fired, m.clock);
+            return Playback::ranges(&scene, &now);
         }
         if self.plain {
             return Playback::default().parts(&scene, m.step, m.ms);
         }
-        Playback::of(&self.pres, m.slide, &scene).parts(&scene, m.step, m.ms)
+        let fired = self.fired_before.iter().find(|f| f.0 == m.slide);
+        let fired = fired.map_or(&[][..], |f| &f.1);
+        let playback = Playback::of(&self.pres, m.slide, &scene);
+        let now = playback.after_clicks(m.step, m.ms, fired, m.clock);
+        Playback::ranges(&scene, &now)
     }
 
     /// What a slide shows at a moment, in slide pixels.
@@ -272,7 +314,11 @@ impl<S: Shaper> Play<S> {
     pub fn moving(&self, now: Instant) -> bool {
         let step = self.step;
         let running = self.playback.is_endless(step)
-            || self.moment(now).map_or(0, |m| m.ms) < self.playback.length(step);
+            || self.moment(now).map_or(0, |m| m.ms) < self.playback.length(step)
+            || {
+                let clock = self.clock(now);
+                self.fired.iter().any(|f| self.playback.is_moving(f, clock))
+            };
         self.change(now).is_some() || (running && !self.still)
     }
 
@@ -284,6 +330,7 @@ impl<S: Shaper> Play<S> {
                 slide: self.current()?,
                 step: self.step + 1,
                 ms: LONG_AGO,
+                clock: LONG_AGO,
             });
         }
         let next = self.nav.peek()?;
@@ -291,6 +338,7 @@ impl<S: Shaper> Play<S> {
             slide: *self.pres.slide_ids().get(next)?,
             step: 0,
             ms: LONG_AGO,
+            clock: LONG_AGO,
         })
     }
 
@@ -321,6 +369,8 @@ impl<S: Shaper> Play<S> {
     pub fn prev(&mut self, now: Instant) -> Step {
         if self.step > 0 {
             self.step -= 1;
+            let step = self.step;
+            self.fired.retain(|f| f.after <= step);
             self.step_at = None;
             self.change = None;
             self.waits = true;
@@ -379,9 +429,111 @@ impl<S: Shaper> Play<S> {
     pub fn link(&mut self, p: Point, now: Instant) -> Option<LinkTarget> {
         let m = self.moment(now)?;
         let scene = self.scene(m.slide)?;
-        let shown = self.playback.at(m.step, m.ms);
+        let shown = self.shapes(m);
         let hidden = |id| shown.get(&id).is_some_and(Option::is_none);
         link_at(&self.pres, m.slide, &scene, p, hidden)
+    }
+
+    /// How the animated shapes of the slide the show is at are.
+    fn shapes(&self, m: Moment) -> HashMap<ShapeId, Option<Shown>> {
+        self.playback
+            .after_clicks(m.step, m.ms, &self.fired, m.clock)
+    }
+
+    /// The shape at `p`, in slide pixels, that plays effects when clicked:
+    /// its place in the slide's list of them.
+    pub fn trigger(&mut self, p: Point, now: Instant) -> Option<usize> {
+        self.playback.triggers().next()?;
+        let m = self.moment(now)?;
+        let scene = self.scene(m.slide)?;
+        let shown = self.shapes(m);
+        let hidden = |id| shown.get(&id).is_some_and(Option::is_none);
+        let place = |id| self.playback.triggers().position(|t| t.0 == id);
+        place(shape_at(&scene, p, hidden, |id| place(id).is_some())?)
+    }
+
+    /// Plays what comes next on a click on a trigger, and after the last of
+    /// it begins again.
+    pub fn fire(&mut self, trigger: usize, now: Instant) -> Step {
+        let count = self.playback.triggers().nth(trigger).map_or(0, |t| t.1);
+        let own = self.fired.iter().filter(|f| f.trigger == trigger);
+        let mut step = own.map(|f| f.step + 1).max().unwrap_or(0);
+        if step >= count {
+            step = 0;
+            self.fired.retain(|f| f.trigger != trigger);
+        }
+        for f in self.fired.iter_mut().filter(|f| f.trigger == trigger) {
+            f.over = true;
+        }
+        self.fired.push(Fired {
+            trigger,
+            step,
+            after: self.step,
+            at: self.clock(now),
+            over: false,
+        });
+        self.nav.here()
+    }
+
+    /// What is to be done with videos and sounds by now, and which slide it
+    /// is, with a number for this time that it came.
+    pub fn calls(&self, now: Instant) -> Option<((SlideId, u64), Vec<Due>)> {
+        let m = self.moment(now)?;
+        let due = match self.change(now) {
+            Some(_) => Vec::new(),
+            None => self.playback.calls(m.step, m.ms, &self.fired, m.clock),
+        };
+        Some(((m.slide, self.visits), due))
+    }
+
+    /// The sound the slide came with.
+    pub fn sound(&self) -> Option<&TransitionSound> {
+        let slide = self.pres.slide(self.current().filter(|_| !self.back)?)?;
+        slide.transition.as_ref()?.sound.as_ref()
+    }
+
+    /// The videos and sounds of a slide: where each is in the drawing and on
+    /// the slide, and how its picture is cropped.
+    pub fn clips_of(&mut self, slide: SlideId) -> Vec<(ShapeId, Range<usize>, Rect, Crop)> {
+        let Some(s) = self.pres.slide(slide) else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        for s in &s.shapes {
+            s.visit(&mut |s| {
+                if let ShapeKind::Picture(p) = &s.kind
+                    && p.clip.is_some()
+                {
+                    found.push((s.id, p.crop));
+                }
+            });
+        }
+        if found.is_empty() {
+            return Vec::new();
+        }
+        let Some(scene) = self.scene(slide) else {
+            return Vec::new();
+        };
+        let place = |(id, crop): (ShapeId, Crop)| {
+            let part = scene.parts.iter().find(|p| p.0 == id)?;
+            Some((id, part.1.clone(), scene.shape(id)?.frame, crop))
+        };
+        let mut all: Vec<_> = found.into_iter().filter_map(place).collect();
+        all.sort_by_key(|c| c.1.start);
+        all
+    }
+
+    /// The video or sound at `p`, in slide pixels.
+    pub fn clip_at(&mut self, p: Point, now: Instant) -> Option<ShapeId> {
+        let m = self.moment(now)?;
+        let all = self.clips_of(m.slide);
+        if all.is_empty() {
+            return None;
+        }
+        let scene = self.scene(m.slide)?;
+        let shown = self.shapes(m);
+        let hidden = |id| shown.get(&id).is_some_and(Option::is_none);
+        shape_at(&scene, p, hidden, |id| all.iter().any(|c| c.0 == id))
     }
 
     /// Whether a click of the mouse moves on from here.
@@ -568,6 +720,69 @@ mod tests {
         assert_eq!(p.follow(&LinkTarget::EndShow, t), Step::Close);
         let web = LinkTarget::Url("https://example.com".into());
         assert_eq!(p.follow(&web, t), Step::Slide(0));
+    }
+
+    #[test]
+    fn a_click_on_a_shape_plays_its_own_effects() {
+        let (mut p, t) = show(|t| t.duration = 0);
+        let slide = p.pres.slide_ids()[1];
+        // The first box shows by itself; a click on it lets the second go,
+        // another one lets it come back.
+        let (button, other) = {
+            let shapes = &p.pres.slide(slide).unwrap().shapes;
+            let n = shapes.len();
+            (shapes[n - 2].id, shapes[n - 1].id)
+        };
+        let effect = |kind| Animation {
+            trigger: Some(button),
+            ..Animation::new(other, AnimationEffect::Fade, kind)
+        };
+        let animations = vec![effect(AnimationKind::Exit), effect(AnimationKind::Entrance)];
+        p.pres
+            .apply(&SlideOp::SetAnimations { slide, animations })
+            .unwrap();
+        // The second is behind it no longer.
+        let index = p.pres.slide(slide).unwrap().shape_index(button).unwrap();
+        p.pres
+            .apply(&SlideOp::SetTransform {
+                slide,
+                shape: button,
+                transform: Some(Transform::new(2_857_500, 0, 952_500, 952_500)),
+            })
+            .unwrap();
+        assert!(index > 0);
+        p.next(t);
+        let shown = |p: &Play<FakeShaper>, at| {
+            let m = p.moment(at).unwrap();
+            p.shapes(m)[&other].map(|s| s.alpha)
+        };
+        assert_eq!(p.playback.clicks(), 0);
+        assert_eq!(shown(&p, t), Some(1.0));
+        assert_eq!(p.trigger(Point::new(50.0, 50.0), t), None);
+        let at = p.trigger(Point::new(350.0, 50.0), t).unwrap();
+        let t = t + ms(3000);
+        assert!(!p.moving(t));
+        assert_eq!(p.fire(at, t), Step::Slide(1));
+        assert_eq!(shown(&p, t + ms(125)), Some(0.75));
+        assert!(p.moving(t + ms(499)) && !p.moving(t + ms(500)));
+        assert_eq!(shown(&p, t + ms(500)), None);
+        // A click before it is gone ends that at once.
+        let t = t + ms(200);
+        p.fire(at, t);
+        assert_eq!(shown(&p, t), Some(0.0));
+        assert_eq!(shown(&p, t + ms(125)), Some(0.25));
+        assert_eq!(shown(&p, t + ms(500)), Some(1.0));
+        // Then all of it again.
+        let t = t + ms(700);
+        p.fire(at, t);
+        assert_eq!(shown(&p, t + ms(250)), Some(0.5));
+        // The next slide, which leaves this one as it was.
+        let t = t + ms(1000);
+        assert_eq!(p.next(t), Step::Slide(2));
+        let left = p.left(slide);
+        let gone = p.scene(slide).unwrap();
+        let range = &gone.parts.iter().find(|x| x.0 == other).unwrap().1;
+        assert!(p.parts(left).iter().all(|x| !x.0.contains(&range.start)));
     }
 
     #[test]

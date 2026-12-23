@@ -131,7 +131,7 @@ mod tests {
                 raw: "".into(),
             });
             (t.duration, t.on_click, t.after) = (1250, false, Some(3000));
-            let back = read_transition(&transition_xml(&t, None).unwrap()).unwrap();
+            let back = read_transition(&transition_xml(&t, "").unwrap()).unwrap();
             assert!(matches!(&back.kind, TransitionKind::Other { name, .. } if name == key));
             assert_eq!(
                 (back.duration, back.on_click, back.after),

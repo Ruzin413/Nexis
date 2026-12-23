@@ -161,6 +161,7 @@ impl DocumentView {
             LayoutDialog::LineNumbers => layout_dialogs::line_numbers(e),
             LayoutDialog::Hyphenation => layout_dialogs::hyphenation(e),
             LayoutDialog::Paragraph => layout_dialogs::paragraph(e),
+            LayoutDialog::Borders => super::layout_borders::ask(e),
         };
         dialog.open(view, window, cx);
     }

@@ -42,6 +42,11 @@ impl<S: Shaper> SlideEditor<S> {
 
     /// Gives slides the milliseconds they stay, and has the show use them.
     pub fn set_timings(&mut self, times: &[(SlideId, u32)]) -> Result<(), SlideError> {
+        let ops = self.timings(times);
+        self.change("Slide Timings", ops)
+    }
+
+    pub(crate) fn timings(&self, times: &[(SlideId, u32)]) -> Vec<SlideOp> {
         let times = times.iter().map(|(id, ms)| (*id, Some(*ms)));
         let mut ops = self.timing_ops(times);
         let show = &self.presentation().show;
@@ -53,7 +58,7 @@ impl<S: Shaper> SlideEditor<S> {
             };
             ops.push(SlideOp::SetShow(Box::new(to)));
         }
-        self.change("Slide Timings", ops)
+        ops
     }
 
     pub fn clear_timings(&mut self) -> Result<(), SlideError> {

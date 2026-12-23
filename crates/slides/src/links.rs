@@ -111,6 +111,22 @@ pub fn link_at(
         })
 }
 
+/// The topmost of the shapes that `wanted` picks at `p`, in slide pixels.
+pub fn shape_at(
+    scene: &SlideScene,
+    p: Point,
+    hidden: impl Fn(ShapeId) -> bool,
+    wanted: impl Fn(ShapeId) -> bool,
+) -> Option<ShapeId> {
+    let there = |b: &&ShapeBox| !hidden(b.id) && scene.covers(b, p);
+    scene.shapes.iter().rev().filter(there).find_map(|b| {
+        let inner = scene.inside_at(b.id, p, 0.0).map(|b| b.id);
+        inner
+            .filter(|id| wanted(*id))
+            .or(wanted(b.id).then_some(b.id))
+    })
+}
+
 fn text_link_at(pres: &Presentation, slide: SlideId, b: &ShapeBox, p: Point) -> Option<LinkTarget> {
     let q = b.text_affine().invert()?.apply(p);
     let tb = b

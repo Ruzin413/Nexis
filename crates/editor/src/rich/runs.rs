@@ -12,6 +12,7 @@ use ed_text::{FontMatch, ObjectBox, RunStyle, Shaper, StyledRun};
 use super::look::Under;
 use super::objects::object_box;
 use super::review::{Markup, NoteLabels};
+use super::signs::{self, SYMBOL, has_signs, is_sign_font};
 use super::underline::UnderlineLook;
 
 /// Points to pixels at 96 per inch.
@@ -44,6 +45,7 @@ pub enum ObjectKind {
     Marker,
     /// A picture, chart or shape, drawn after the text.
     Drawing,
+    Equation(std::sync::Arc<super::equation::EquationBox>),
 }
 
 /// How a run is painted, beside the [`RunStyle`] it was shaped with.
@@ -106,6 +108,7 @@ pub(crate) fn page_label(number: usize, look: PageNumbers) -> String {
 #[derive(Default)]
 pub struct FontCache {
     matches: HashMap<String, FontMatch>,
+    pub(crate) equations: super::equation::Equations,
 }
 
 impl FontCache {
@@ -116,19 +119,15 @@ impl FontCache {
             .or_insert_with(|| shaper.match_font(name))
     }
 
-    /// Names of fonts that were drawn with a stand-in, sorted. Symbol
-    /// fonts, which hold bullets drawn from Unicode instead, and empty
-    /// names do not count.
+    /// Names of fonts that were drawn with a stand-in, sorted. Those with
+    /// a stand-in of the same widths, symbol fonts, which hold bullets drawn
+    /// from Unicode instead, and empty names do not count.
     pub fn substituted(&self) -> Vec<String> {
-        let symbol = |n: &str| {
-            ["Symbol", "Wingdings"]
-                .iter()
-                .any(|s| s.eq_ignore_ascii_case(n))
-        };
         let mut v: Vec<String> = self
             .matches
             .iter()
-            .filter(|(n, m)| m.substituted && !n.trim().is_empty() && !symbol(n))
+            .filter(|(_, m)| m.substituted && !m.metric_compatible)
+            .filter(|(n, _)| !n.trim().is_empty() && !is_sign_font(n))
             .map(|(n, _)| n.clone())
             .collect();
         v.sort();
@@ -137,6 +136,7 @@ impl FontCache {
 
     pub fn clear(&mut self) {
         self.matches.clear();
+        self.equations.clear();
     }
 }
 
@@ -144,16 +144,11 @@ pub fn is_devanagari(c: char) -> bool {
     matches!(c, '\u{0900}'..='\u{097F}' | '\u{A8E0}'..='\u{A8FF}' | '\u{1CD0}'..='\u{1CFF}')
 }
 
-/// Characters that take the complex-script properties, as Word gives them
-/// to Devanagari. Neutral characters go with what precedes them.
+/// Characters that take the complex-script properties, as Office gives them
+/// to Devanagari. Spaces, digits and signs do not, not even between two such
+/// words; what joins letters goes with what precedes it.
 pub fn is_complex(c: char, previous: bool) -> bool {
-    if is_devanagari(c) {
-        return true;
-    }
-    if c.is_alphanumeric() {
-        return false;
-    }
-    previous
+    is_devanagari(c) || previous && matches!(c, '\u{300}'..='\u{36F}' | '\u{200C}' | '\u{200D}')
 }
 
 /// `f`, where it says no more than the document's defaults, as the table's
@@ -274,12 +269,9 @@ pub(crate) fn build<S: Shaper>(
             at = end;
             continue;
         }
-        let words = |shown: &str| {
-            let run = StyledRun {
-                len: shown.len(),
-                style: latin,
-            };
-            let shaped = shaper.shape_runs(shown, &[run]);
+        let words_in = |(shown, style): (String, RunStyle)| {
+            let len = shown.len();
+            let shaped = shaper.shape_runs(&shown, &[StyledRun { len, style }]);
             let bx = ObjectBox {
                 width: shaped.width,
                 ascent: shaped.ascent,
@@ -287,6 +279,7 @@ pub(crate) fn build<S: Shaper>(
             };
             (bx, ObjectKind::Text(shaped))
         };
+        let words = |shown: &str| words_in((shown.to_string(), latin));
         let mut piece_start = at;
         let mut piece_complex = None;
         for (i, c) in text[at..end].char_indices() {
@@ -329,6 +322,18 @@ pub(crate) fn build<S: Shaper>(
                         let label = note.and_then(|n| shown.notes.get(&n));
                         words(label.map_or("*", String::as_str))
                     }
+                    Some(Inline::Opaque(o)) if o.is_equation() => {
+                        let format = || resolve_para(doc, para_format, under);
+                        let at = super::equation::Place::new(text, i, max_width, format);
+                        fonts.equations.shown(shaper, o, latin.size, at)
+                    }
+                    Some(Inline::Opaque(o)) if o.kind == SYMBOL => {
+                        words_in(signs::inserted(shaper, fonts, o, latin))
+                    }
+                    // A field of a merge that is one object, as Word writes them.
+                    Some(Inline::Opaque(o)) if o.kind == "field" && !o.text.trim().is_empty() => {
+                        words(&o.text)
+                    }
                     Some(Inline::Opaque(o)) => {
                         let label = opaque_label(&o.kind, &o.text);
                         let size = latin.size * 0.85;
@@ -367,7 +372,7 @@ pub(crate) fn build<S: Shaper>(
                 piece_start = i + OBJECT.len_utf8();
                 continue;
             }
-            complex = is_complex(c, complex);
+            complex = eff.complex || is_complex(c, complex);
             match piece_complex {
                 Some(pc) if pc == complex => {}
                 Some(pc) => {
@@ -415,7 +420,7 @@ fn mark_style<S: Shaper>(
         .map(|s| s.format.clone())
         .unwrap_or_default();
     let eff = doc.effective_char(&resolve_char(doc, &para.format, &direct, under));
-    style_of(shaper, fonts, &eff, false)
+    style_of(shaper, fonts, &eff, eff.complex)
 }
 
 /// Style of a list label: the paragraph mark's, with the level's own
@@ -426,6 +431,7 @@ pub(crate) fn label_style<S: Shaper>(
     fonts: &mut FontCache,
     para: &Paragraph,
     resolved: &ParaFormat,
+    ink: Option<u32>,
 ) -> (RunStyle, Paint) {
     let first = para
         .text
@@ -443,15 +449,18 @@ pub(crate) fn label_style<S: Shaper>(
     f.underline = None;
     f.strike = None;
     let eff = doc.effective_char(&f);
-    let (mut style, paint) = style_of(shaper, fonts, &eff, false);
-    if matches!(&level_font(doc, resolved), Some(n) if n.eq_ignore_ascii_case("Symbol") || n.eq_ignore_ascii_case("Wingdings"))
+    let (mut style, mut paint) = style_of(shaper, fonts, &eff, false);
+    if let Some(ink) = ink.filter(|_| eff.color.is_none()) {
+        paint.color = ink;
+    }
+    if level_font(doc, resolved).is_some_and(|n| is_sign_font(&n) && !has_signs(shaper, fonts, &n))
     {
         style.family = fonts.get(shaper, "Carlito").family;
     }
     (style, paint)
 }
 
-fn level_font(doc: &Doc, resolved: &ParaFormat) -> Option<String> {
+pub(super) fn level_font(doc: &Doc, resolved: &ParaFormat) -> Option<String> {
     let level = doc.list_level(resolved.list?, resolved.list_level.unwrap_or(0))?;
     match &level.chars.font {
         Some(ed_model::doc::FontRef::Name(n)) => Some(n.clone()),
@@ -515,6 +524,8 @@ pub fn style_of<S: Shaper>(
             // Scripts such as Devanagari are always set with all their rules.
             kern: complex || (eff.kern > 0 && eff.size >= eff.kern),
             ligatures: complex || eff.ligatures,
+            // At most as much as Office takes.
+            spacing: eff.spacing.clamp(-158_400, 158_400) as f32 / 100.0 * 96.0 / 72.0,
         },
         Paint {
             color,

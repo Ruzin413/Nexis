@@ -257,7 +257,7 @@ impl<S: Shaper> SlideEditor<S> {
     }
 }
 
-fn clean(text: &str) -> String {
+pub(crate) fn clean(text: &str) -> String {
     text.chars()
         .filter(|c| ed_model::slides::slide_char(*c) && *c != '\n')
         .collect()

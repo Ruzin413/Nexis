@@ -221,6 +221,29 @@ fn labels_stand_as_their_level_says() {
 }
 
 #[test]
+fn a_high_bullet_makes_its_line_higher_above_the_text_only() {
+    let mut e = empty();
+    type_all(&mut e, "text");
+    let heights = |e: &Ed| {
+        let line = &e.core.layouts.get(&e.doc().body()[0]).unwrap().lines[0];
+        (line.height, line.baseline)
+    };
+    e.set_list(ListChoice::Bullet("•"));
+    e.lay_out_all();
+    let (height, baseline) = heights(&e);
+    let f = e.doc().paragraph(e.doc().body()[0]).unwrap().format.clone();
+    let mut level = e.doc().list_level(f.list.unwrap(), 0).unwrap().clone();
+    level.chars.size = Some(80);
+    let ops = e.doc().set_list_level(f.list.unwrap(), 0, level).unwrap();
+    e.apply_list("Level", ops);
+    e.lay_out_all();
+    // 40 points are 53.3 px, 0.8 of them above the line.
+    let (higher, lower) = heights(&e);
+    assert!((lower - 53.333 * 0.8).abs() < 0.1, "{lower}");
+    assert!((higher - height - (lower - baseline)).abs() < 0.1);
+}
+
+#[test]
 fn promoting_goes_through_the_heading_styles() {
     let mut e = empty();
     type_all(&mut e, "Top\nText");

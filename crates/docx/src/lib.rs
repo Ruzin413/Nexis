@@ -21,20 +21,27 @@ mod control;
 mod docprops;
 mod drawing;
 mod effects;
+mod equation;
+mod fonts;
 mod group;
 mod headers;
 mod note_numbers;
 mod numbering;
 mod outline;
+mod package_object;
 mod props;
 mod protect;
 mod read;
 mod settings;
 mod sources;
+mod sources_code;
+mod sources_merge;
+mod special;
 mod stories;
 mod styles;
 mod template;
 mod theme;
+mod theme_file;
 mod watermark;
 mod workbook;
 mod write;
@@ -57,7 +64,10 @@ use thiserror::Error;
 use crate::props::W;
 use crate::read::Origins;
 
+pub use fonts::{EmbeddedFont, FontInfo};
+pub use package_object::{PACKAGE, unwrap_file, wrap_file};
 pub use template::blank;
+pub use theme_file::{read_theme, write_theme};
 
 pub(crate) const REL_BASE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
@@ -134,6 +144,7 @@ pub struct DocxFile {
     cited: sources::Sources,
     compat_mode: Option<u8>,
     protect: protect::Protect,
+    merge: sources_merge::Merge,
     properties: Properties,
     /// The `w:background` in front of the body.
     background: Option<Range<usize>>,
@@ -265,6 +276,7 @@ fn read_package(package: Package, main_part: String) -> Result<(Doc, DocxFile), 
     {
         protect = protect::read(t, &w, part, &mut doc).unwrap_or_default();
     }
+    let merge = sources_merge::read(&package, settings.as_deref(), &mut doc);
     let background = nodes_before(&text, &root, &body, &w, &main_part)?;
     if let Some(part) = &settings
         && let Some(b) = &background
@@ -317,6 +329,7 @@ fn read_package(package: Package, main_part: String) -> Result<(Doc, DocxFile), 
         cited,
         compat_mode,
         protect,
+        merge,
         properties,
         background,
         package,
@@ -369,6 +382,7 @@ impl DocxFile {
         }
         self.drop_unused(&saved, &mut package)?;
         self.save_settings(doc, &mut package, &notes)?;
+        self.save_merge(doc, &mut package)?;
         self.save_theme(doc, &mut package)?;
         self.save_styles(doc, &mut package)?;
         self.save_numbering(doc, &mut package)?;

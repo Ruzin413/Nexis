@@ -39,8 +39,14 @@ fn fitting(zoom: f32, size: (f32, f32), room: (f32, f32)) -> u16 {
 }
 
 impl SheetView {
-    /// 1.0 is 100%.
+    /// How large the cells show, 1.0 is 100%. On paper they are as small as
+    /// the page has them.
     pub fn zoom(&self) -> f32 {
+        self.own_zoom() * self.paper_scale().unwrap_or(1.0)
+    }
+
+    /// The zoom that was chosen.
+    pub(crate) fn own_zoom(&self) -> f32 {
         f32::from(self.book.zoom(self.sheet)) / 100.0
     }
 
@@ -68,12 +74,30 @@ impl SheetView {
         if new == now {
             return;
         }
+        if self.on_paper() {
+            self.zoom_paper(new, at);
+            return self.done(cx);
+        }
         let under = self.layout.as_ref().map(|l| {
             let local = at - l.bounds.origin;
             let (x, y) = (f32::from(local.x), f32::from(local.y));
-            (l.row_at(y), y - l.header_h, l.col_at(x), x - l.header_w)
+            // Both counted from the part that scrolls.
+            let from = |v: f32, head: f32, split: f32, bar: f32| match bar > 0.0 && v >= split {
+                true => v - split - bar,
+                false => v - head,
+            };
+            let y_in = from(y, l.header_h, l.split.1, l.bar.1);
+            let x_in = from(x, l.header_w, l.split.0, l.bar.0);
+            (l.row_at(y), y_in, l.col_at(x), x_in)
         });
         self.book.set_zoom(self.sheet, new);
+        let part = self.part_under(at);
+        self.in_part(part, |v| v.keep_under(under, window));
+        self.done(cx);
+    }
+
+    /// Scrolls so that a cell is as far from the start of the part as given.
+    fn keep_under(&mut self, under: Option<(u32, f32, u32, f32)>, window: &Window) {
         if let Some((row, y, col, x)) = under {
             let frozen = self.frozen();
             if row >= frozen.rows {
@@ -99,7 +123,6 @@ impl SheetView {
                 self.left = left;
             }
         }
-        self.done(cx);
     }
 
     /// As large as the selected cells still show whole.
@@ -118,7 +141,13 @@ impl SheetView {
             return;
         };
         let clip: Bounds<Pixels> = l.cells_clip();
-        let room = (f32::from(clip.size.width), f32::from(clip.size.height));
+        let mut room = (f32::from(clip.size.width), f32::from(clip.size.height));
+        if l.bar.0 > 0.0 {
+            room.0 = l.cells_width();
+        }
+        if l.bar.1 > 0.0 {
+            room.1 = l.cells_height();
+        }
         // Whole columns say nothing about the height, whole rows nothing
         // about the width; what never fits needs no sum to the end.
         let zoom = self.zoom();
@@ -140,16 +169,19 @@ impl SheetView {
         if width == 0.0 && height == 0.0 {
             return;
         }
+        let zoom = self.own_zoom();
         let percent = fitting(zoom, (width + 2.0, height + 2.0), room);
         self.book.set_zoom(self.sheet, percent);
         // The ribbon and the status bar are drawn before the sheet.
         cx.on_next_frame(window, |_, _, cx| cx.notify());
-        if !r.full_cols() {
-            self.top = r.top;
-        }
-        if !r.full_rows() {
-            self.left = r.left;
-        }
+        self.in_active_part(|v| {
+            if !r.full_cols() {
+                v.top = r.top;
+            }
+            if !r.full_rows() {
+                v.left = r.left;
+            }
+        });
     }
 
     pub fn shows_formula_bar(&self) -> bool {

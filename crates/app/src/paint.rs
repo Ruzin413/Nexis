@@ -1,7 +1,6 @@
 //! Paints the engine's display list with GPUI primitives.
 
 use std::{
-    borrow::Cow,
     collections::{BTreeMap, HashMap},
     rc::Rc,
     sync::Arc,
@@ -12,7 +11,7 @@ use ed_model::doc::Media;
 use ed_render::{
     Affine, Blend, Color, DisplayList, FontId, Glyph, GradientLine, Item, Layer, PathCmd, Rect,
 };
-use ed_text::{BUNDLED, Shaper};
+use ed_text::Shaper;
 use gpui::{
     App, Bounds, Corners, FillOptions, FillRule, GlyphId, Image, ImageFormat, PathBuilder,
     PathStyle, Pixels, RenderImage, Window, fill, point, px, rgba, size,
@@ -63,13 +62,15 @@ pub struct FrameStats {
 
 pub struct Painter {
     pub mode: GlyphMode,
+    /// Pictures are painted without their colors.
+    pub gray: bool,
     outlines: HashMap<OutlineKey, Rc<[PathCmd]>>,
     /// `None` for glyphs with nothing to paint, such as spaces.
     images: HashMap<ImageKey, Option<GlyphImage>>,
     image_scale: f32,
     /// GPUI's ids for our fonts, by our `FontId`; `None` where GPUI did not
     /// load the same font, and those glyphs are painted as paths.
-    atlas_fonts: Option<Vec<Option<gpui::FontId>>>,
+    atlas_fonts: HashMap<FontId, Option<gpui::FontId>>,
     pub pictures: Pictures,
     /// Items GPUI cannot paint, drawn by our canvas, by what they look like.
     drawn: HashMap<u64, Drawn>,
@@ -353,10 +354,11 @@ impl Painter {
     pub fn new(mode: GlyphMode) -> Self {
         Self {
             mode,
+            gray: false,
             outlines: HashMap::new(),
             images: HashMap::new(),
             image_scale: 0.0,
-            atlas_fonts: None,
+            atlas_fonts: HashMap::new(),
             pictures: Pictures::default(),
             drawn: HashMap::new(),
             artist: Artist::default(),
@@ -440,7 +442,7 @@ impl Painter {
                     match self.pictures.get(media, key, rect.w * s, rect.h * s) {
                         Some(image) => {
                             window
-                                .paint_image(b, b, Corners::default(), image, 0, false)
+                                .paint_image(b, b, Corners::default(), image, 0, self.gray)
                                 .ok();
                         }
                         None => window.paint_quad(fill(b, rgba(0xd8d8d8ff))),
@@ -457,7 +459,7 @@ impl Painter {
                     match self.pictures.get(media, key, w, h) {
                         Some(picture) => {
                             window
-                                .paint_image(clip, image, Corners::default(), picture, 0, false)
+                                .paint_image(clip, image, Corners::default(), picture, 0, self.gray)
                                 .ok();
                         }
                         None => window.paint_quad(fill(clip, rgba(0xd8d8d8ff))),
@@ -587,7 +589,7 @@ impl Painter {
             let b = bounds(origin, Rect::new(from.x, from.y, place.w, place.h));
             let image = drawn.image.clone();
             window
-                .paint_image(b, b, Corners::default(), image, 0, false)
+                .paint_image(b, b, Corners::default(), image, 0, self.gray)
                 .ok();
         }
     }
@@ -820,15 +822,12 @@ impl Painter {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let fonts = self
-            .atlas_fonts
-            .get_or_insert_with(|| atlas_fonts(cx))
-            .clone();
         let gpui_color = gpui::Hsla::from(rgba(color.0));
         let baseline = snap(run.y.as_f32(), window.scale_factor());
         let mut missing = Vec::new();
         for g in glyphs {
-            match fonts.get(g.font.0 as usize).copied().flatten() {
+            let font = self.atlas_fonts.entry(g.font);
+            match *font.or_insert_with(|| crate::fonts::atlas_font(g.font, cx.text_system())) {
                 Some(font) => {
                     let at = point(run.x + px(g.x), px(baseline + g.y));
                     window
@@ -915,49 +914,6 @@ fn paint_outline(
     if let Ok(path) = b.build() {
         window.paint_path(path, rgba(color.0));
     }
-}
-
-/// Registers the bundled fonts with GPUI and checks that each face now
-/// resolves to that font, not to a fallback or a different installed copy.
-/// Slanted faces are not fonts of their own, so they are painted as paths.
-fn atlas_fonts(cx: &App) -> Vec<Option<gpui::FontId>> {
-    let text = cx.text_system();
-    let mut data: Vec<Cow<'static, [u8]>> = Vec::new();
-    for f in BUNDLED.iter().filter(|f| !f.slanted) {
-        if !data.iter().any(|d| std::ptr::eq(d.as_ref(), f.data)) {
-            data.push(Cow::Borrowed(f.data));
-        }
-    }
-    if text.add_fonts(data).is_err() {
-        return vec![None; BUNDLED.len()];
-    }
-    BUNDLED
-        .iter()
-        .map(|face| {
-            if face.slanted {
-                return None;
-            }
-            let font = gpui::Font {
-                weight: if face.bold {
-                    gpui::FontWeight::BOLD
-                } else {
-                    gpui::FontWeight::NORMAL
-                },
-                style: if face.italic {
-                    gpui::FontStyle::Italic
-                } else {
-                    gpui::FontStyle::Normal
-                },
-                ..gpui::font(face.family)
-            };
-            let id = text.resolve_font(&font);
-            let units = ed_text::FontStore::units_per_em_of(face.data);
-            let same = text.get_font_for_id(id).is_some_and(|f| {
-                f.family.as_ref() == face.family && f.weight == font.weight && f.style == font.style
-            }) && Some(text.units_per_em(id)) == units;
-            same.then_some(id)
-        })
-        .collect()
 }
 
 #[cfg(test)]

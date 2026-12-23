@@ -19,7 +19,7 @@ impl PartialEq for OfferedEffect {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SlideEffectState {
     pub offered: &'static [OfferedEffect],
     /// The current effect in the list, and its option.
@@ -34,6 +34,11 @@ pub struct SlideEffectState {
     pub any: bool,
     /// The painter holds a shape's effects.
     pub painting: bool,
+    /// The shape whose click the effect waits for.
+    pub trigger: Option<u64>,
+    /// The slide's shapes and their names, when there is an effect that
+    /// could wait for a click on one.
+    pub shapes: Vec<(u64, String)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,6 +56,8 @@ pub enum SlideEffectCommand {
     Back(bool),
     Earlier,
     Later,
+    /// Waits for a click on this shape, or with `None` for its turn.
+    Trigger(Option<u64>),
     /// Takes the shape's effects for the next one clicked.
     Painter,
     /// Plays the slide's effects in the editor.

@@ -131,6 +131,15 @@ pub fn fonts(
     )
 }
 
+/// Shows the text or the cells in the font the mouse is on, or as they were.
+pub fn try_font(picked: &fonts::Picked) -> Act {
+    let name = match picked {
+        fonts::Picked::Try(name) => Some(name.to_string()),
+        _ => None,
+    };
+    Act::Event(super::ShellEvent::TryFont(name))
+}
+
 /// The symbols. The list stays open, for several one after the other.
 pub fn symbols(act: impl Fn(SharedString) -> Act + 'static) -> Opens {
     let act = Rc::new(act);

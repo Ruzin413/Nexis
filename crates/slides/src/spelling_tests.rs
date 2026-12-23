@@ -1,4 +1,3 @@
-use ed_model::doc::CharFormat;
 use ed_model::doc::RichText;
 use ed_model::slides::SlidePara;
 use ed_text::FakeShaper;
@@ -62,6 +61,41 @@ fn a_word_is_corrected_and_given_back() {
     e.correct(&found(t, 0, 4..70), "the").unwrap();
     e.correct(&found(t, 9, 0..1), "the").unwrap();
     assert_eq!(e.changes(), before);
+}
+
+#[test]
+fn notes_are_read_and_corrected_with_the_slides() {
+    let (mut e, t, _) = deck("teh plan", &[""]);
+    e.set_notes("Say teh word\n\nनमस्ते teh").unwrap();
+    let n = TextLoc::shape(t.slide, NOTES);
+    assert_eq!(e.proof_order(), [(t, 0), (n, 0), (n, 2)]);
+    assert_eq!(e.proof_shown(), [(t, 0)]);
+    assert_eq!(e.proof_text(n, 2).unwrap().text, "नमस्ते teh");
+    let read = e.proof_notes();
+    assert_eq!(read[1].0, (n, 2));
+    assert_eq!(read[1].1.text, "नमस्ते teh");
+    // "नमस्ते " is 19 bytes long.
+    e.correct(&found(n, 2, 19..22), "the").unwrap();
+    assert_eq!(e.notes(), "Say teh word\n\nनमस्ते the");
+    e.undo();
+    assert_eq!(e.notes(), "Say teh word\n\nनमस्ते teh");
+    let all = [found(n, 0, 4..7), found(t, 0, 0..3), found(n, 2, 19..22)];
+    assert_eq!(e.correct_all(&all, "the").unwrap(), 3);
+    assert_eq!(e.notes(), "Say the word\n\nनमस्ते the");
+    assert_eq!(text(&e, t, 0), "the plan");
+    e.undo();
+    assert_eq!(e.notes(), "Say teh word\n\nनमस्ते teh");
+    assert_eq!(text(&e, t, 0), "teh plan");
+    // Not in the middle of a letter, not behind the end.
+    let before = e.changes();
+    e.correct(&found(n, 2, 1..4), "x").unwrap();
+    e.correct(&found(n, 7, 0..1), "x").unwrap();
+    assert_eq!(e.changes(), before);
+    // From another slide the notes are shown with theirs.
+    let layout = e.layouts()[0].0;
+    e.add_slide(layout).unwrap();
+    assert!(e.show_part(n, 0, 4..7));
+    assert_eq!(e.current_slide(), Some(t.slide));
 }
 
 #[test]

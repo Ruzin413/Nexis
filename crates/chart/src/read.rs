@@ -24,6 +24,9 @@ pub fn read(bytes: &[u8]) -> Result<Chart, Error> {
 }
 
 pub(crate) fn read_node(root: &Node) -> Chart {
+    if root.tag.starts_with("cx:") {
+        return crate::special::read_part(root, MAX_CELLS);
+    }
     let mut r = Reader {
         cells: MAX_CELLS,
         series: MAX_SERIES,
@@ -367,7 +370,7 @@ fn index(v: Option<String>) -> Option<usize> {
     (i <= MAX_POINTS).then_some(i)
 }
 
-fn formula(source: &Node) -> Option<String> {
+pub(crate) fn formula(source: &Node) -> Option<String> {
     let f = source.child("f")?.text.trim();
     let f = f.strip_prefix('=').unwrap_or(f);
     (!f.is_empty()).then(|| f.to_string())
@@ -452,7 +455,7 @@ fn text_source(n: &Node) -> Option<TextSource> {
     })
 }
 
-fn rich_text(n: &Node) -> String {
+pub(crate) fn rich_text(n: &Node) -> String {
     let paragraphs: Vec<String> = n
         .all("p")
         .map(|p| {
@@ -470,7 +473,7 @@ fn rich_text(n: &Node) -> String {
 }
 
 /// From `c:txPr`, or the `c:rich` of a title.
-fn text_style(n: Option<&Node>) -> TextStyle {
+pub(crate) fn text_style(n: Option<&Node>) -> TextStyle {
     let Some(n) = n else {
         return TextStyle::default();
     };
@@ -668,7 +671,7 @@ fn labels(n: &Node) -> Option<Labels> {
 }
 
 /// The `c:spPr` of `n`.
-fn shape(n: &Node) -> Shape {
+pub(crate) fn shape(n: &Node) -> Shape {
     let Some(p) = n.child("spPr") else {
         return Shape::default();
     };

@@ -37,6 +37,7 @@ fn listed(p: &Presentation) -> Vec<(String, Animation)> {
     let name = |a: &Animation| slide.find_shape(a.shape).unwrap().name.clone();
     let plain = |a: &Animation| Animation {
         shape: ShapeId(0),
+        trigger: None,
         ..a.clone()
     };
     slide
@@ -53,6 +54,7 @@ fn sample(ids: &[ShapeId]) -> Vec<Animation> {
     let make = |shape: usize, effect, kind, start, duration, delay| Animation {
         repeat: 1000,
         back: false,
+        trigger: None,
         shape: ids[shape],
         effect,
         kind,
@@ -87,7 +89,7 @@ fn effects_of_one_shape_are_builds_of_their_own() {
         (fade, target(7)),
         (fade, target(8)),
     ];
-    let out = crate::anim::write(None, &of).unwrap();
+    let out = crate::anim::write(None, &of, &file_ids()).unwrap();
     let builds = &out[out.find("<p:bldLst>").unwrap()..out.find("</p:bldLst>").unwrap()];
     assert_eq!(
         builds,
@@ -168,6 +170,135 @@ fn shapes() -> std::collections::HashMap<u32, ShapeId> {
     [(7, ShapeId(70)), (8, ShapeId(80))].into()
 }
 
+fn file_ids() -> std::collections::HashMap<ShapeId, u32> {
+    shapes()
+        .into_iter()
+        .map(|(id, shape)| (shape, id))
+        .collect()
+}
+
+/// Between `from` and the next `to`.
+fn between<'a>(text: &'a str, from: &str, to: &str) -> &'a str {
+    let text = &text[text.find(from).unwrap()..];
+    &text[..text.find(to).unwrap()]
+}
+
+/// The frame of the sequences is what real PowerPoint wrote for the same
+/// effects, but for the ids.
+#[test]
+fn a_click_on_a_shape_plays_a_sequence_of_its_own() {
+    use AnimationStart::{AfterPrevious, OnClick};
+    let effect = |shape, start, trigger| Animation {
+        start,
+        trigger,
+        ..Animation::new(
+            ShapeId(shape),
+            AnimationEffect::Fade,
+            AnimationKind::Entrance,
+        )
+    };
+    let button = Some(ShapeId(80));
+    let list = [
+        effect(70, OnClick, None),
+        effect(70, OnClick, button),
+        effect(80, AfterPrevious, button),
+        effect(70, OnClick, button),
+        // On itself.
+        effect(70, OnClick, Some(ShapeId(70))),
+    ];
+    let target = |a: &Animation| crate::anim::Target {
+        id: file_ids()[&a.shape],
+        text: true,
+        group: 0,
+    };
+    let all: Vec<_> = list.iter().map(|a| (a, target(a))).collect();
+    let out = crate::anim::write(None, &all, &file_ids()).unwrap();
+    assert_eq!(crate::anim::read(&out, &shapes()), list);
+    let own = between(&out, "restart=\"whenNotActive\"", "<p:cTn id=\"11\"");
+    assert_eq!(
+        own,
+        concat!(
+            r#"restart="whenNotActive" fill="hold" evtFilter="cancelBubble" nodeType="interactiveSeq">"#,
+            r#"<p:stCondLst><p:cond evt="onClick" delay="0"><p:tgtEl><p:spTgt spid="8"/></p:tgtEl></p:cond></p:stCondLst>"#,
+            r#"<p:endSync evt="end" delay="0"><p:rtn val="all"/></p:endSync><p:childTnLst>"#,
+            r#"<p:par><p:cTn id="9" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst>"#,
+            r#"<p:par><p:cTn id="10" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:par>"#,
+        )
+    );
+    assert!(out.contains(concat!(
+        r#"</p:cTn><p:nextCondLst><p:cond evt="onClick" delay="0"><p:tgtEl><p:spTgt spid="8"/>"#,
+        r#"</p:tgtEl></p:cond></p:nextCondLst></p:seq>"#
+    )));
+    // One slide sequence, and four effects of the first shape with a number
+    // each.
+    assert_eq!(out.matches("mainSeq").count(), 1);
+    assert_eq!(out.matches(r#"<p:bldP spid="7""#).count(), 4);
+    // Written again over itself, without the slide's own.
+    let again = crate::anim::write(Some(&out), &all[1..], &file_ids()).unwrap();
+    assert_eq!(crate::anim::read(&again, &shapes()), list[1..]);
+    assert_eq!(again.matches("<p:seq ").count(), 2);
+    // Without the button its effects are the slide's.
+    let some = [(ShapeId(70), 7)].into();
+    let own = crate::anim::write(None, &all, &some).unwrap();
+    let back = crate::anim::read(&own, &shapes());
+    assert_eq!(back.iter().filter(|a| a.trigger.is_none()).count(), 4);
+}
+
+/// What begins with something else than a click on a shape stays.
+#[test]
+fn other_sequences_stay() {
+    let button = Animation {
+        trigger: Some(ShapeId(80)),
+        ..Animation::new(ShapeId(70), AnimationEffect::Fade, AnimationKind::Entrance)
+    };
+    let target = crate::anim::Target {
+        id: 7,
+        text: true,
+        group: 0,
+    };
+    let list = [(&button, target)];
+    let old = crate::anim::write(None, &list, &file_ids()).unwrap();
+    let old = old.replace("evt=\"onClick\"", "evt=\"onDblClick\"");
+    assert!(crate::anim::read(&old, &shapes()).is_empty());
+    let both = crate::anim::write(Some(&old), &list, &file_ids()).unwrap();
+    assert!(both.contains(between(&old, "<p:seq ", "</p:seq>")));
+    assert_eq!(crate::anim::read(&both, &shapes()), [button.clone()]);
+    assert!(both.contains(r#"<p:bldP spid="7" grpId="1""#));
+    let without = crate::anim::write(Some(&both), &[], &file_ids()).unwrap();
+    assert!(without.contains(between(&old, "<p:seq ", "</p:seq>")));
+    assert_eq!(without.matches("<p:seq ").count(), 1);
+}
+
+#[test]
+fn a_trigger_that_goes_leaves_its_effects_to_the_slide() {
+    let (mut p, file, slide, ids) = deck();
+    let mut animations = sample(&ids);
+    for a in &mut animations[3..] {
+        a.trigger = Some(ids[2]);
+    }
+    p.apply(&SlideOp::SetAnimations { slide, animations })
+        .unwrap();
+    let bytes = file.save(&p).unwrap();
+    check_package(&bytes);
+    let (mut q, again) = open(&bytes).unwrap();
+    let slide = q.slide_ids()[0];
+    let all = &q.slide(slide).unwrap().animations;
+    let third = all[2].shape;
+    assert_eq!(all.iter().filter(|a| a.trigger == Some(third)).count(), 3);
+    q.apply(&SlideOp::DeleteShape {
+        slide,
+        shape: third,
+    })
+    .unwrap();
+    let bytes = again.save(&q).unwrap();
+    check_package(&bytes);
+    let (r, _) = open(&bytes).unwrap();
+    let names: Vec<_> = listed(&r).into_iter().map(|a| a.0).collect();
+    assert_eq!(names, ["S0", "S1", "S0", "S1"]);
+    let left = &r.slide(r.slide_ids()[0]).unwrap().animations;
+    assert!(left.iter().all(|a| a.trigger.is_none()));
+}
+
 #[test]
 fn unknown_effects_keep_their_markup() {
     let list = crate::anim::read(TIMING, &shapes());
@@ -189,7 +320,7 @@ fn unknown_effects_keep_their_markup() {
         group: 0,
     };
     let list = [(fade, target(8)), (wipe, target(7))];
-    let out = crate::anim::write(Some(TIMING), &list).unwrap();
+    let out = crate::anim::write(Some(TIMING), &list, &file_ids()).unwrap();
     assert!(out.contains(r#"filter="wipe(down)""#) && out.contains("p:pRg"));
     assert!(out.contains(r#"build="p""#));
     let back = crate::anim::read(&out, &shapes());
@@ -226,13 +357,13 @@ proptest! {
         let list = crate::anim::read(&text, &shapes());
         let target = crate::anim::Target { id: 7, text: true, group: 0 };
         let list: Vec<_> = list.iter().map(|a| (a, target)).collect();
-        let _ = crate::anim::write(Some(&text), &list);
+        let _ = crate::anim::write(Some(&text), &list, &file_ids());
     }
 
     #[test]
     fn random_bytes_as_timing_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..300)) {
         let text = String::from_utf8_lossy(&bytes);
         prop_assert!(crate::anim::read(&text, &shapes()).is_empty());
-        let _ = crate::anim::write(Some(&text), &[]);
+        let _ = crate::anim::write(Some(&text), &[], &file_ids());
     }
 }

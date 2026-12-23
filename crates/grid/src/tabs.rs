@@ -10,6 +10,7 @@ use gpui::{
 
 use crate::book::{Book, SheetMove, rewrite_formula, sheet_index};
 use crate::menu::{ContextMenu, Item};
+use crate::names::Named;
 use crate::paint::TabEditElement;
 use crate::view::{Place, SheetEvent, SheetView, TABS_H, Target, theme};
 
@@ -497,6 +498,7 @@ impl SheetView {
             .child(
                 div()
                     .id("add-sheet")
+                    .named_as(gpui::Role::Button, "New Sheet")
                     .flex_none()
                     .px_2()
                     .text_size(px(16.))
@@ -524,6 +526,8 @@ impl SheetView {
         let ghost = name.clone();
         let tab = div()
             .id(("sheet-tab", i))
+            // "Data" alone is a tab of the ribbon as well.
+            .named_as(gpui::Role::Tab, format!("Sheet {name}"))
             .flex()
             .flex_none()
             .items_center()

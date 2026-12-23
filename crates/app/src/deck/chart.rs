@@ -10,6 +10,7 @@ use ed_model::slides::{ChartPart, ShapeId, SlideId};
 use ed_render::DisplayList;
 use ed_slides::charts::{self, Chart, KINDS, Kind, Look, Table};
 use ed_ui::actions::SlideChartCommand;
+use ed_ui::names::Named;
 use ed_ui::theme;
 use ed_xlsx::XlsxFile;
 use gpui::{
@@ -26,7 +27,7 @@ const GALLERY: &str = "SlideCharts";
 pub(crate) const PICTURE: (f32, f32) = (150.0, 96.0);
 const ACROSS: usize = 4;
 /// On a slide text is read from afar.
-const LOOK: Look = Look {
+pub(super) const LOOK: Look = Look {
     text_size: 12.0,
     framed: false,
 };
@@ -95,7 +96,7 @@ pub struct Charts {
     gallery: Option<Gallery>,
     numbers: Option<Numbers>,
     /// Why the numbers cannot be shown.
-    problem: Option<&'static str>,
+    pub(super) problem: Option<&'static str>,
     opened: u64,
 }
 
@@ -200,6 +201,12 @@ impl SlidesView {
                     self.open_numbers(w, cx);
                 }
             }
+            SlideChartCommand::Show(..)
+            | SlideChartCommand::Legend(_)
+            | SlideChartCommand::Trend(_)
+            | SlideChartCommand::SwitchRows
+            | SlideChartCommand::Style(_)
+            | SlideChartCommand::Colors(_) => self.chart_look(command, w, cx),
             SlideChartCommand::Parts => {
                 self.open_numbers(w, cx);
                 if let Some(n) = &self.charts.numbers {
@@ -315,7 +322,7 @@ impl SlidesView {
     }
 
     /// Changes the selected chart; its small sheet, if open, knows it too.
-    fn change_chart(
+    pub(super) fn change_chart(
         &mut self,
         change: impl FnOnce(&mut Chart),
         w: &mut Window,
@@ -361,6 +368,7 @@ impl SlidesView {
                     v.show_kinds(i);
                     cx.notify();
                 }))
+                .named(*name)
                 .child(*name)
         });
         let tiles = g.tiles.iter().enumerate().map(|(i, t)| {
@@ -393,6 +401,7 @@ impl SlidesView {
                     }
                     v.take_kind(w, cx);
                 }))
+                .named(t.name)
                 .child(picture.w(gpx(PICTURE.0)).h(gpx(PICTURE.1)))
                 .child(
                     div()

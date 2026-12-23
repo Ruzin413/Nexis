@@ -278,6 +278,8 @@ struct View {
     /// Room the labels take from `labels_at`.
     depth: f32,
     title: Option<(Vec<ShapedText>, Font, f32)>,
+    /// What stands between the labels and the title.
+    apart: f32,
     ticks: Vec<f64>,
     grid: Vec<f64>,
     minor: Vec<f64>,
@@ -325,10 +327,13 @@ impl Frame {
         if let Some(t) = &table {
             t.draw(cx, &groups[0], plot);
         }
-        Frame {
-            plot,
-            views: views(cx, groups, plot, area),
+        let mut views = views(cx, groups, plot, area);
+        if let (Some(t), Some([x, _])) = (&table, views.first_mut())
+            && !x.high
+        {
+            x.apart = t.height();
         }
+        Frame { plot, views }
     }
 }
 
@@ -550,6 +555,7 @@ fn view<S: Shaper + ?Sized>(
         font,
         depth,
         title,
+        apart: 0.0,
         ticks,
         grid,
         minor,
@@ -792,7 +798,7 @@ fn draw_axis<S: Shaper + ?Sized>(cx: &mut Ctx<S>, v: &View, axis: &Axis, plot: R
     }
     if let Some((lines, font, depth)) = &v.title {
         let edge = spot(0.5, if v.high { 1.0 } else { 0.0 });
-        let from = v.outside(plot) + 4.0;
+        let from = v.outside(plot) + v.apart + 4.0;
         let step = (depth - 4.0) / lines.len().max(1) as f32;
         for (i, t) in lines.iter().enumerate() {
             let i = i as f32;

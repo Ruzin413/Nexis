@@ -352,6 +352,9 @@ impl<S: Shaper> SlideEditor<S> {
                 number: 1,
                 color: Some(INK),
                 bold: false,
+                italic: false,
+                turn: None,
+                scale: None,
             };
             let r = &mut self.renderer;
             let mut tb = lay_out(&r.shaper, &mut r.fonts, pres, &request);
@@ -594,6 +597,7 @@ impl<S: Shaper> SlideEditor<S> {
             slide: Some(at.loc.slide),
             shapes: vec![at.loc.shape],
             text: Some((at, at)),
+            cells: None,
         })?;
         self.reset_typing();
         Ok(())

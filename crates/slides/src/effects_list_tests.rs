@@ -112,3 +112,53 @@ fn effects_keep_their_names_in_a_file() {
     let now = e.presentation();
     assert_eq!(group(now.slide(now.slide_ids()[0]).unwrap()), group(slide));
 }
+
+#[test]
+fn an_effect_waits_for_a_click_on_a_shape() {
+    let mut e = SlideEditor::new(ed_text::FakeShaper, ed_pptx::blank().unwrap().0);
+    let place = |x| ed_render::Rect::new(x, 300.0, 100.0, 60.0);
+    let a = e.insert_shape(crate::NewShape::Rect, place(100.0)).unwrap();
+    let b = e.insert_shape(crate::NewShape::Rect, place(400.0)).unwrap();
+    let (fly, spin, fade) = (("entr", 2, 4), ("emph", 8, 0), ("entr", 10, 0));
+    e.select_shapes(vec![a]);
+    e.add_effect(spin).unwrap();
+    e.add_effect(fly).unwrap();
+    e.select_shapes(vec![b]);
+    e.add_effect(fade).unwrap();
+    e.set_animation_start(2, AnimationStart::WithPrevious)
+        .unwrap();
+    let list = |e: &SlideEditor<_>| -> Vec<_> {
+        let all = e.animations().iter();
+        all.map(|x| (x.shape, x.kind, x.trigger)).collect()
+    };
+    let (enter, stay) = (AnimationKind::Entrance, AnimationKind::Emphasis);
+    e.choose_animation(0);
+    e.set_animation_trigger(Some(b)).unwrap();
+    let after = [(a, enter, None), (b, enter, None), (a, stay, Some(b))];
+    assert_eq!(list(&e), after);
+    // It is still the chosen one, and has nobody to change places with.
+    assert_eq!(e.chosen_animations(), [2]);
+    e.nudge_animation(false).unwrap();
+    assert_eq!(list(&e), after);
+    // Another effect in its place waits for the same click.
+    e.choose_effect(fade).unwrap();
+    assert_eq!(e.animations()[2].trigger, Some(b));
+    e.undo();
+    // A new one goes with the slide's own.
+    e.add_effect(fade).unwrap();
+    assert_eq!(e.chosen_animations(), [2]);
+    assert_eq!(e.animations()[3].trigger, Some(b));
+    e.undo();
+    e.undo();
+    assert_eq!(
+        list(&e),
+        [(a, stay, None), (a, enter, None), (b, enter, None)]
+    );
+    // All of a shape at once, the first of them on the click.
+    e.effect_chosen = None;
+    e.select_shapes(vec![b]);
+    e.set_animation_trigger(Some(b)).unwrap();
+    assert_eq!(e.animations()[2].start, AnimationStart::OnClick);
+    e.set_animation_trigger(None).unwrap();
+    assert!(e.animations().iter().all(|x| x.trigger.is_none()));
+}

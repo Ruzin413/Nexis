@@ -13,6 +13,8 @@ use super::SlidesView;
 use super::bar::button;
 
 pub const NOTES: &str = "SlideNotes";
+/// Of the notes under the slide.
+const HEIGHT: f32 = 110.0;
 
 pub fn key_bindings() -> Vec<KeyBinding> {
     let c = Some("SlideNotes > Prompt");
@@ -36,6 +38,16 @@ impl SlidesView {
         if self.notes.take().is_some() {
             return;
         }
+        self.open_notes(cx);
+        if let Some(n) = &self.notes {
+            window_focus(w, &n.text, cx);
+        }
+    }
+
+    pub(super) fn open_notes(&mut self, cx: &mut Context<Self>) {
+        if self.notes.is_some() {
+            return;
+        }
         let text = cx.new(|cx| Prompt::new("Click to add notes", cx));
         let watch = cx.observe(&text, |v: &mut Self, text, cx| {
             let current = v.editor.current_slide();
@@ -53,7 +65,6 @@ impl SlidesView {
             }
             cx.notify();
         });
-        window_focus(w, &text, cx);
         self.notes = Some(Notes {
             text,
             of: None,
@@ -73,6 +84,17 @@ impl SlidesView {
         }
         n.of = current;
         n.text.update(cx, |t, cx| t.set_text(notes, cx));
+    }
+
+    /// The box scrolls when the text is higher than its place.
+    pub(super) fn fit_notes(&mut self, cx: &mut Context<Self>) {
+        let high = match self.zoom.page {
+            true => self.page_notes_height(),
+            false => Some(HEIGHT - 18.0),
+        };
+        if let (Some(n), Some(_)) = (&self.notes, high) {
+            n.text.update(cx, |t, cx| t.set_most(high, cx));
+        }
     }
 
     /// Forgets which slide the box is of: another presentation came.
@@ -103,8 +125,9 @@ impl SlidesView {
                 .on_action(cx.listener(Self::undo))
                 .on_action(cx.listener(Self::redo))
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::focus_notes))
+                .on_mouse_down(MouseButton::Right, cx.listener(Self::notes_menu))
                 .flex_none()
-                .h(gpx(110.))
+                .h(gpx(HEIGHT))
                 .px_4()
                 .py_2()
                 .bg(rgb(theme::SURFACE))
@@ -130,9 +153,26 @@ impl SlidesView {
             .and_then(|s| self.editor.presentation().slide(s))?;
         let chosen = self.editor.chosen_animations();
         let mut click = 0;
+        let mut under = None;
         let mut rows = Vec::new();
         for (row, &i) in listed.iter().enumerate() {
             let a = &all[i];
+            let trigger = slide.trigger(a);
+            if trigger != under {
+                (under, click) = (trigger, 0);
+                let shape = trigger.and_then(|id| slide.find_shape(id));
+                let name = shape.map_or("", |s| s.name.as_str());
+                rows.push(
+                    div()
+                        .id(("animation-trigger", i))
+                        .px_2()
+                        .pt_3()
+                        .pb_1()
+                        .text_color(rgb(theme::MUTED))
+                        .child(format!("On a click of {name}")),
+                );
+            }
+            let with = |other: &usize| slide.trigger(&all[*other]) == trigger;
             let when = match a.start {
                 AnimationStart::OnClick => {
                     click += 1;
@@ -143,8 +183,8 @@ impl SlidesView {
             };
             let name = slide.find_shape(a.shape).map_or("", |s| s.name.as_str());
             let on = chosen.contains(&i);
-            let before = row.checked_sub(1).map(|r| listed[r]);
-            let after = listed.get(row + 1).map(|n| n + 1);
+            let before = row.checked_sub(1).map(|r| listed[r]).filter(with);
+            let after = listed.get(row + 1).copied().filter(with).map(|n| n + 1);
             let step = |id: &'static str, label: &'static str, gap: Option<usize>| {
                 button((id, i), label, false)
                     .when(gap.is_none(), |d| d.opacity(0.4))

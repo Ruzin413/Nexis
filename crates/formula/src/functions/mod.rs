@@ -15,6 +15,7 @@ mod database;
 mod dates;
 mod distributions;
 mod finance;
+pub(crate) mod forecast;
 mod info;
 mod lambda;
 mod logic;
@@ -115,6 +116,7 @@ static LISTS: &[&[Def]] = &[
     cash::DEFS,
     database::DEFS,
     distributions::DEFS,
+    forecast::DEFS,
     more_info::DEFS,
     more_math::DEFS,
     reshape::DEFS,

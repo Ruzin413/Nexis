@@ -37,7 +37,6 @@ proptest! {
 
     #[test]
     fn any_column_name_survives(name in "\\PC{1,12}", row in any::<bool>(), last in any::<bool>()) {
-        prop_assume!(name.trim() == name);
         let columns = TableColumns { first: name.clone(), last: last.then(|| name.clone()) };
         let expr = Expr::Table(Box::new(TableRef {
             table: Some("T".to_owned()),
