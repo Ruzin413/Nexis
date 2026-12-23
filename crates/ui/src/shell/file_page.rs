@@ -180,6 +180,7 @@ impl Shell {
     }
 
     pub(super) fn file_page(&self, cx: &mut Context<Self>) -> Div {
+        use super::ribbon::tip;
         let now = self.file_part.page;
         let page = |id, sign, label, page: Page, cx: &mut Context<Self>| {
             let click: super::Click = Box::new(
@@ -210,20 +211,32 @@ impl Shell {
             .child(self.file_entry("file-back", "arrow-left", "Back", false, Some(back)))
             .child(div().h_3())
             .child(page("file-info", "info", "Info", Page::Info, cx))
-            .child(page("file-new", "plus", "New", Page::New, cx))
-            .child(page("file-open", "folder-open", "Open", Page::Open, cx))
+            .child(page("file-new", "plus", "New", Page::New, cx).tooltip(tip(
+                "New",
+                "Ctrl+N",
+                "The keys make an empty file of the same kind at once.",
+            )))
+            .child(
+                page("file-open", "folder-open", "Open", Page::Open, cx)
+                    .tooltip(tip("Open", "Ctrl+O", "")),
+            )
             .when(saves, |d| {
-                d.child(act("file-save", "save", "Save", FileCommand::Save, cx))
-                    .child(act(
-                        "file-save-as",
-                        "copy-plus",
-                        "Save As",
-                        FileCommand::SaveAs,
-                        cx,
-                    ))
+                let save = act("file-save", "save", "Save", FileCommand::Save, cx);
+                let save_as = act(
+                    "file-save-as",
+                    "copy-plus",
+                    "Save As",
+                    FileCommand::SaveAs,
+                    cx,
+                );
+                d.child(save.tooltip(tip("Save", "Ctrl+S", "")))
+                    .child(save_as.tooltip(tip("Save As", "F12", "")))
             })
             .when(self.file_part.print.is_some(), |d| {
-                d.child(page("file-print", "printer", "Print", Page::Print, cx))
+                d.child(
+                    page("file-print", "printer", "Print", Page::Print, cx)
+                        .tooltip(tip("Print", "Ctrl+P", "")),
+                )
             })
             .when(self.kind != Kind::Pdf, |d| {
                 d.child(page(

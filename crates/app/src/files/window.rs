@@ -450,6 +450,9 @@ impl Files {
         if self.working {
             return;
         }
+        if command == FileCommand::Close && self.leave(window, cx) {
+            return window.remove_window();
+        }
         self.working = true;
         cx.spawn_in(window, async move |this, cx| {
             run(&this, command, cx).await;
@@ -860,7 +863,7 @@ async fn run(this: &WeakEntity<Files>, command: FileCommand, cx: &mut AsyncWindo
         FileCommand::SaveAs => save_command(this, true, cx).await,
         FileCommand::SavePdf => save_pdf(this, cx).await,
         FileCommand::Compare(with) => compare::compare(this, with, cx).await,
-        FileCommand::Home => home(this, cx).await,
+        FileCommand::Home | FileCommand::Close => home(this, cx).await,
         FileCommand::Restore(id) => restore(this, id, cx).await,
         FileCommand::DiscardRecovery(id) => discard(this, id, cx).await,
         FileCommand::ShowInfo => this.update(cx, |this, cx| this.show_info(cx)).ok(),

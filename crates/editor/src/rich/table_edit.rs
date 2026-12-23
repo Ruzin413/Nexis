@@ -474,7 +474,7 @@ impl<S: Shaper> Core<S> {
     }
 
     /// Column width of the section the caret is in.
-    fn column_twips(&self) -> Twips {
+    pub(super) fn column_twips(&self) -> Twips {
         let i = self.item_of(self.sel.head.block).unwrap_or(0);
         (self.sheet(i).column * 15.0).round() as Twips
     }

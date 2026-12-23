@@ -411,6 +411,18 @@ impl<S: Shaper> Editor<S> {
         self.reveal();
     }
 
+    /// Selects the whole paragraph at `at`, with its end.
+    pub fn select_paragraph_at(&mut self, at: Point) {
+        self.settle_viewport();
+        let (g, _) = self.hit_point(at);
+        let (i, _) = self.locate(g);
+        self.anchor = self.para_start(i);
+        self.head = (self.anchor + self.paras[i].text.len() + 1).min(self.len());
+        self.upstream = false;
+        self.goal_x = None;
+        self.reveal();
+    }
+
     pub fn select_all(&mut self) {
         self.anchor = 0;
         self.head = self.len();

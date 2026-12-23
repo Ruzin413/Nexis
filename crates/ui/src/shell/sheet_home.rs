@@ -200,7 +200,10 @@ impl Shell {
                         };
                         Choices::new([
                             Entry::new("Paste").keys("Ctrl+V").does(Act::send(Paste)),
-                            entry("Values", P::Values).keys("Ctrl+Shift+V"),
+                            Entry::new("Values")
+                                .keys("Ctrl+Shift+V")
+                                .help("Also of other programs: what is in the cells, in the look of this place.")
+                                .does(SheetCommand::Paste(P::Values)),
                             entry("Formulas", P::Formulas),
                             entry("Formats", P::Formats),
                             entry("Transpose", P::Transposed),

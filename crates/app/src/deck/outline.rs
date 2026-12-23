@@ -104,8 +104,7 @@ impl SlidesView {
                     self.editor.move_caret(Motion::WordLeft, false);
                     self.editor.move_caret(Motion::WordRight, true);
                 } else if ev.click_count > 2 {
-                    self.editor.move_caret(Motion::LineStart, false);
-                    self.editor.move_caret(Motion::LineEnd, true);
+                    ed_grid::select_paragraph(&mut self.editor);
                 }
             }
             Some(OutlineHit::Slide(i)) => self.editor.go_to(i),

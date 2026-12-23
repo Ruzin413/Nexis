@@ -9,7 +9,7 @@ libraries do the window (GPUI), letter shapes (HarfRust, Skrifa), line breaks
 Fonts, icons, word lists and the definitions of the shapes also come from open
 sources; their licenses are in the repository.
 
-This is the list of everything done so far. State: 23 December 2026, 19:00.
+This is the list of everything done so far. State: 23 December 2026, 19:30.
 
 **What the words mean here**
 
@@ -72,6 +72,11 @@ in the test file, are not pressed.
 - Autosave, and recovery of unsaved work after a crash.
 - Light and dark look. One Settings page.
 - Ribbon like in Office that fits every window width.
+- **Copy and paste with formats** from and to the real Word, Excel, browsers and
+  others: fonts, colors, lists, tables, links, pictures; for cells the exact values,
+  formulas, dates and merges. Tried with saved contents of the real programs and, for
+  copying out, read by the real Word and Excel; not yet with the clipboard of a PC in
+  use. On Linux text and pictures only.
 - The fonts installed on the PC. Checked in Word: Times New Roman, Cambria and
   Georgia break every line of the test documents where the real Word breaks it.
   Fonts in Excel, PowerPoint, PDF and print: not looked at yet.
@@ -115,9 +120,7 @@ Equation button and tab; envelopes for a list; pasting, replace, own margins and
 paper sizes, page number formats (i ii iii, A B C, १ २ ३), zoom buttons.
 
 **Wrong, known:** a chart that was turned is not turned in the saved file; "She go"
-and "They is" are not marked as mistakes; a line with a picture and wide spacing is
-too high; Ctrl+N does nothing (in Excel and PowerPoint too); three clicks take a
-word, not the paragraph.
+and "They is" are not marked as mistakes.
 
 ## Excel
 
@@ -225,9 +228,6 @@ hand yet. It was not counted again.
 
 Most used first:
 
-- **All three:** copy and paste with other programs keeps only the plain text, no
-  bold, colors or tables; PowerPoint takes no copied pictures. Inside Nexis the
-  formats are kept.
 - **Excel:** slicers, timeline, pivot chart.
 - **PowerPoint:** equations, the real Morph, notes and handout master, corrections
   and new colors for pictures.

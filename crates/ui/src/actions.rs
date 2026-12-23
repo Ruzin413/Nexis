@@ -97,7 +97,23 @@ pub use word_review::{CompareWith, Restrict, ReviewCommand, ReviewState, ShowMar
 
 gpui::actions!(
     editor,
-    [Undo, Redo, Cut, Copy, Paste, Bold, Italic, Percent, AutoSum]
+    [
+        Undo,
+        Redo,
+        Cut,
+        Copy,
+        Paste,
+        /// What was copied, in the look of the place it goes to.
+        PasteOurs,
+        /// The same in the look that it had there.
+        PasteTheirs,
+        /// Only the words of what was copied.
+        PasteText,
+        Bold,
+        Italic,
+        Percent,
+        AutoSum
+    ]
 );
 
 /// Paragraph alignment as the ribbon shows it.
@@ -787,7 +803,7 @@ pub struct SheetFormat {
 }
 
 // File commands, answered by the shell wherever the focus is.
-gpui::actions!(file, [Open, Save, SaveAs, Print]);
+gpui::actions!(file, [New, Open, Save, SaveAs, Print, CloseFile]);
 
 // Keys for the file commands.
 gpui::actions!(
@@ -803,11 +819,14 @@ gpui::actions!(
 pub fn bind_file_keys(cx: &mut gpui::App) {
     use gpui::KeyBinding;
     cx.bind_keys([
+        KeyBinding::new("ctrl-n", New, None),
         KeyBinding::new("ctrl-o", Open, None),
         KeyBinding::new("ctrl-s", Save, None),
         KeyBinding::new("ctrl-shift-s", SaveAs, None),
         KeyBinding::new("f12", SaveAs, None),
         KeyBinding::new("ctrl-p", Print, None),
+        KeyBinding::new("ctrl-w", CloseFile, None),
+        KeyBinding::new("ctrl-f4", CloseFile, None),
         KeyBinding::new("ctrl-f1", FoldRibbon, None),
         KeyBinding::new("f6", OtherPane, None),
     ]);
