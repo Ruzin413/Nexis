@@ -552,6 +552,8 @@ impl<'s> Builder<'s> {
         let said = Said {
             sizes: vec![16.0],
             color: Some(ink),
+            align: Some(Align::Center),
+            plain: true,
             turn,
             ..Said::default()
         };
@@ -645,7 +647,8 @@ impl<'s> Builder<'s> {
         if let Some([l, t, r, b]) = s.pad.map(|p| p.map(emu)) {
             let _ = write!(body, r#" lIns="{l}" tIns="{t}" rIns="{r}" bIns="{b}""#);
         }
-        let levels = self.levels(&s, matches!(kind, "body" | "obj" | "subTitle"));
+        let many = matches!(kind, "body" | "obj" | "subTitle" | "pic");
+        let levels = self.levels(&s, many);
         let run = |t: &str| runs_xml(t, Run::default(), c("accent1"), lang);
         let words = match kind {
             "sldNum" => field("\u{2039}#\u{203a}", lang),

@@ -293,4 +293,35 @@ mod tests {
             prop_assert_eq!(color_sets(&recipe).len(), 4);
         }
     }
+
+    #[test]
+    fn soft_boxes_are_seen_on_a_tinted_page() {
+        use super::super::{Block, Slide};
+        let block = r#"{"kind":"cards","items":[{"head":"One"},{"head":"Two"}]}"#;
+        let show: Block = serde_json::from_str(block).unwrap();
+        let mut r = Recipe {
+            slides: vec![Slide {
+                show: Some(show),
+                ..Slide::default()
+            }],
+            ..Recipe::default()
+        };
+        let from = r.clone();
+        for way in [Behind::Plain, Behind::Tinted] {
+            way.put_in(&mut r, &from);
+            let pres = make(&r).unwrap().pres;
+            let id = pres.slide_ids()[0];
+            let page = crate::background_rgb(&pres, id);
+            let boxes = pres.slide(id).unwrap().shapes.iter();
+            let boxes: Vec<u32> = boxes
+                .filter(|s| s.name.starts_with("Box"))
+                .filter_map(|s| match s.fill.as_ref()? {
+                    ed_model::slides::Fill::Solid(color) => Some(pres.rgb(id, color)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(boxes.len(), 2);
+            assert!(boxes.iter().all(|b| *b != page), "{way:?}");
+        }
+    }
 }

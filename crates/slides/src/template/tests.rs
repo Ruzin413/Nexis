@@ -240,13 +240,13 @@ fn colors_of_a_template_are_its_variants() {
     let mut e = SlideEditor::new(FakeShaper, make(recipe).unwrap().pres);
     let shown = e.variants().unwrap();
     // Whichever it was made in, it has the same ones.
-    for set in 0..4 {
+    for (set, (_, colors)) in sets.iter().enumerate() {
         let made = make_with(recipe, set, None).unwrap();
         let e = SlideEditor::new(FakeShaper, made.pres);
         assert_eq!(e.variants().unwrap(), shown);
         let slide = e.current_slide().unwrap();
         let now = e.presentation().colors(slide).unwrap().0.colors;
-        assert_eq!(now, sets[set].1);
+        assert_eq!(now, *colors);
     }
     assert_eq!(shown.to_vec(), sets.iter().map(|s| s.1).collect::<Vec<_>>());
     e.set_variant(3).unwrap();

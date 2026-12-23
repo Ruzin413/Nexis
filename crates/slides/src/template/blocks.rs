@@ -365,7 +365,7 @@ fn panel(d: &mut Draw, at: Box4, i: usize) -> Spec {
         "solid" => (Some(a), d.style.on(a)),
         "outline" => (None, c("text")),
         "tint" => (Some(a.see_through(14)), c("text")),
-        _ => (Some(c("back2")), c("text")),
+        _ => (Some(d.soft()), c("text")),
     };
     let outlined = look.fill == "outline";
     let line = match (outlined, look.line) {
@@ -814,7 +814,7 @@ fn plan(d: &mut Draw, s: &Plan, (x, y, w, h): Box4) {
     for (i, p) in periods.iter().enumerate() {
         let px = x + side + i as f64 * cw;
         if i % 2 == 0 {
-            d.rect((px, y, cw, high), 0.0, Paint::fill(c("back2"), "Column"));
+            d.rect((px, y, cw, high), 0.0, Paint::fill(d.soft(), "Column"));
         }
         let words = Words {
             align: Align::Center,
@@ -1309,7 +1309,7 @@ fn picture(d: &mut Draw, s: &Picture, (x, y, w, h): Box4) {
             dash: Some("dash"),
             ..Line::new(c("text@40"), 1.5)
         }),
-        ..Paint::fill(c("back2"), "Picture goes here")
+        ..Paint::fill(d.soft(), "Picture goes here")
     };
     d.rect(at, d.style.look.corner, p);
     let size = 72.0f64.min(at.3 * 0.5);

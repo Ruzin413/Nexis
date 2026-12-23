@@ -75,9 +75,41 @@ impl<S: Shaper> Shaper for Lines<'_, S> {
     }
 }
 
+/// How far below its top a line of this height has its letters, when it is
+/// not as high as the letters ask for: what is taken away goes from above
+/// them, but three quarters of the line stay there; what is added goes above
+/// until there are three quarters. `ascent` is where they are in a line of
+/// `natural` height.
+pub(crate) fn baseline(ascent: f32, natural: f32, height: f32) -> f32 {
+    let least = height * 0.75;
+    if ascent >= height {
+        return least;
+    }
+    (ascent - (natural - height).max(0.0)).max(least)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Calibri, Segoe UI and Georgia of size 1 with 70 to 200 % between lines,
+    /// read from a PDF file PowerPoint made.
+    #[test]
+    fn letters_are_where_powerpoint_puts_them() {
+        let measured = [
+            (0.7, [0.633, 0.632, 0.633]),
+            (0.9, [0.819, 0.854, 0.850]),
+            (1.2, [1.083, 1.082, 1.083]),
+            (1.5, [1.353, 1.351, 1.354]),
+            (2.0, [1.803, 1.803, 1.804]),
+        ];
+        for (lines, all) in measured {
+            for (ascent, there) in [0.939, 0.974, 0.969].into_iter().zip(all) {
+                let got = baseline(ascent, HEIGHT, HEIGHT * lines);
+                assert!((got - there).abs() < 0.005, "{lines} {ascent}: {got}");
+            }
+        }
+    }
     use ed_text::{NOTO_SANS_DEVANAGARI, RunStyle, TextShaper};
 
     /// In PDF files PowerPoint made, the first line of Calibri, which has

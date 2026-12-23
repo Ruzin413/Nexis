@@ -634,6 +634,16 @@ impl<'s> Draw<'s> {
         }
     }
 
+    /// The color of quiet boxes: the second background, or the first on a
+    /// page that has the second itself.
+    pub fn soft(&self) -> Spec {
+        let back2 = c("back2");
+        match &self.page {
+            Fill::One(page) if *page == back2 => c("back"),
+            _ => back2,
+        }
+    }
+
     pub fn id(&mut self) -> u32 {
         self.next += 1;
         self.next - 1

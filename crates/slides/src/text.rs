@@ -524,6 +524,11 @@ pub fn lay_out<S: Shaper>(
                 + 1.0;
             layout.wrap(&p.text.text, need.max(inner.w));
         }
+        if matches!(layout.geometry.spacing, LineSpacing::Auto(n) if n != 240) {
+            for l in &mut layout.lines {
+                l.baseline = crate::line_height::baseline(l.baseline, l.natural, l.height);
+            }
+        }
         let h = layout.flow(0.0, &Pages::ENDLESS);
         paras.push(ParaBox {
             text: p.text.text.clone(),

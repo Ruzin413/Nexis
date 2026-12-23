@@ -276,7 +276,7 @@ impl Gallery {
                 div()
                     .id(("color", i))
                     .named(format!("Color {color:06X}"))
-                    .size(px(22.))
+                    .size(px(20.))
                     .rounded_full()
                     .border_2()
                     .border_color(rgb(theme::SURFACE))
@@ -366,12 +366,15 @@ impl Gallery {
             );
         }
         let mut fonts = Vec::new();
-        let own = &ch.design().fonts;
-        let own = format!("{} / {}", own.head, own.body);
+        let font = &ch.design().fonts;
+        let own = format!("{} / {}", font.head, font.body);
         fonts.push(self.pick(("font", 99), own, ch.fonts.is_none(), cx, |c| {
             c.fonts = None
         }));
         for (i, (head, body)) in FONT_PAIRS.into_iter().enumerate() {
+            if (font.head.as_str(), font.body.as_str()) == (head, body) {
+                continue;
+            }
             let name = format!("{head} / {body}");
             let on = ch.fonts == Some(i);
             let one = self.pick(("font", i), name, on, cx, move |c| c.fonts = Some(i));
@@ -427,7 +430,10 @@ impl Gallery {
         for (i, s) in ch.design().slides.iter().enumerate() {
             let on = !ch.skip.contains(&i);
             let title = s.title.replace('\u{b}', " ");
-            let title: String = title.chars().take(44).collect();
+            let title = match title.char_indices().nth(40) {
+                Some((at, _)) => format!("{}\u{2026}", title[..at].trim_end()),
+                None => title,
+            };
             let change = move |c: &mut Choices| {
                 if !c.skip.remove(&i) && c.skip.len() + 1 < c.design().slides.len() {
                     c.skip.insert(i);
@@ -483,6 +489,8 @@ impl Gallery {
         let w = (f32::from(view.width) - PANEL - 72.).clamp(300., 860.);
         let w = w.min((f32::from(view.height) - 250.).max(170.) * 16. / 9.);
         let mut small = Vec::new();
+        // Five in a row, as wide as the large one.
+        let tiny = (w - 4. * 8.) / 5. - 4.;
         let draft = self.draft.clone();
         let large = draft.as_ref().map(|e| {
             self.thumb(e, (0, c.at), (w, w * 9. / 16.), window, cx)
@@ -500,7 +508,7 @@ impl Gallery {
                     .border_2()
                     .border_color(rgb(if on { theme::FOCUS } else { theme::BORDER }))
                     .cursor_pointer()
-                    .child(self.thumb(e, (0, i), (124., 70.), window, cx))
+                    .child(self.thumb(e, (0, i), (tiny, tiny * 9. / 16.), window, cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(c) = &mut this.creator {
                             c.at = i;
@@ -537,7 +545,7 @@ impl Gallery {
                             div()
                                 .flex()
                                 .flex_wrap()
-                                .justify_center()
+                                .w(px(w + 1.))
                                 .gap_2()
                                 .children(small),
                         ),

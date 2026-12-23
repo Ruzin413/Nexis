@@ -4,6 +4,8 @@
 //! - [`make`] builds a presentation from a [`Recipe`].
 //! - [`new_slide`] makes one slide from words and a [`Block`] in the design a
 //!   presentation has; [`crate::SlideEditor::add_block_slide`] adds it.
+//! - [`crate::SlideEditor::change_design`] gives a presentation another design
+//!   and leaves its words; `change_colors` changes only the colors.
 //! - [`ours`] are the templates of Nexis; [`Templates`] knows all, the
 //!   user's own ones too.
 //!
@@ -14,6 +16,7 @@
 mod about;
 mod blocks;
 mod build;
+mod change;
 mod chart;
 mod colors;
 mod decor;
