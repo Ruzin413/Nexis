@@ -350,5 +350,9 @@ zune-inflate 0.2.55  -  MIT OR Apache-2.0 OR Zlib
 zune-jpeg 0.5.15  -  MIT OR Apache-2.0 OR Zlib
 Carlito (font)  -  OFL-1.1
 Noto Sans Devanagari (font)  -  OFL-1.1
+Liberation Sans, Serif and Mono (fonts)  -  OFL-1.1
+Caladea (font)  -  Apache-2.0
+Gelasio (font)  -  OFL-1.1
+STIX Two Math (font)  -  OFL-1.1
 Icons (crates/ui/icons)  -  see their licence below
 SQLite (inside libsqlite3-sys)  -  public domain

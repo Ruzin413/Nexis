@@ -83,7 +83,13 @@ fn each_service_gets_only_the_fields_it_documents() {
         let body = request.json();
         assert_eq!(body.get("provider").is_some(), routing, "{id}");
         assert_eq!(body.get("stream_options").is_some(), stream_options, "{id}");
-        for field in ["max_tokens", "max_completion_tokens", "usage"] {
+        // Every answer has a limit, under one name.
+        let (name, other) = match id {
+            "openai" => ("max_completion_tokens", "max_tokens"),
+            _ => ("max_tokens", "max_completion_tokens"),
+        };
+        assert_eq!(body[name], 16_000, "{id}");
+        for field in [other, "usage"] {
             assert!(body.get(field).is_none(), "{id} sent {field}");
         }
         let auth = request.headers.get("authorization").map(String::as_str);

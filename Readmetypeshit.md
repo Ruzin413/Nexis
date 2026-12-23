@@ -9,7 +9,7 @@ libraries do the window (GPUI), letter shapes (HarfRust, Skrifa), line breaks
 Fonts, icons, word lists and the definitions of the shapes also come from open
 sources; their licenses are in the repository.
 
-This is the list of everything done so far. State: 23 December 2026, 19:30.
+This is the list of everything done so far. State: 23 December 2026, 23:00.
 
 **What the words mean here**
 
@@ -79,10 +79,29 @@ in the test file, are not pressed.
   use. On Linux text and pictures only.
 - The fonts installed on the PC. Checked in Word: Times New Roman, Cambria and
   Georgia break every line of the test documents where the real Word breaks it.
-  Fonts in Excel, PowerPoint, PDF and print: not looked at yet.
+  Fonts in Excel, PowerPoint, PDF and print: not looked at yet. Where a PC lacks
+  Arial, Times New Roman, Courier New, Cambria, Georgia or Calibri, free fonts of the
+  same widths that come with Nexis stand in, and the lines still break the same; the
+  file keeps the name of the font.
 - Chat panel at the right, like in VS Code, with a service, key and model of your
   choice. For OpenRouter, Vercel AI Gateway and Hugging Face one also chooses who
   runs the model: the cheapest, the fastest, or companies of one's own choice.
+- **What the AI can do:** read and change all three kinds of files by about 50 tools,
+  each change shown first. For slides it picks one of the templates by its
+  description, fills blocks such as steps, cards, numbers and charts that Nexis sets
+  neatly, draws, designs whole templates, looks at its slides and corrects them, and
+  saves templates. Tried with DeepSeek V4.1 Flash: slides for a wedding, a lesson, a
+  school program in Nepali, sales figures and a design of its own, each in 20 to 75
+  seconds and for less than one cent. The templates and sums were right; now and then
+  a slide still says the wrong thing, so read them before you accept.
+- **Rules for the AI in each document,** written by the user and kept inside the file,
+  also an `agent.md` in a folder and rules for all documents. Those of a stranger
+  are used only after a yes.
+- **Pictures:** Nexis always asks where one comes from: the user's own, an icon or
+  drawing, a free photo from Wikimedia Commons or Openverse with its credit, or
+  painted by an AI, with the price shown before. Painting was tried only with a
+  practice service.
+- **Web search** for the AI, off at first; tried only with a practice service.
 
 ## Word
 
@@ -188,7 +207,10 @@ formatting, selection and format pane.
 **Not tried:** the tabs for a selected shape, picture, table and diagram; video and
 audio; recording; photo album; comparing two files; gray views; thesaurus.
 
-**Wrong, known:** Morph plays as a plain fade; about 20 of 50 transitions look
+**Morph** moves shapes, pictures, words and letters as PowerPoint does, compared in
+ten cases at five moments each; charts and diagrams only fade over.
+
+**Wrong, known:** about 20 of 50 transitions look
 simpler than in PowerPoint, and 7 move the whole slide where PowerPoint moves only
 what is on it; no highlight colors beyond 16; videos over 128 MB are only linked.
 
@@ -229,8 +251,8 @@ hand yet. It was not counted again.
 Most used first:
 
 - **Excel:** slicers, timeline, pivot chart.
-- **PowerPoint:** equations, the real Morph, notes and handout master, corrections
-  and new colors for pictures.
+- **PowerPoint:** equations, notes and handout master, corrections and new colors for
+  pictures.
 - **All:** the Draw tab with pens.
 - Never tried on a real printer or on macOS. The program is not signed.
 

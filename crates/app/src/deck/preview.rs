@@ -1,10 +1,13 @@
 //! Transitions: the list for the ribbon, choosing one, and showing it once
 //! on the slide in the editor.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use ed_model::slides::{SlideError, TransitionKind, TransitionSound};
+use ed_slides::morph::By;
 use ed_slides::sounds;
 use ed_slides::transitions::picture;
 use ed_slides::transitions_list::{OFFERED, key_of, kind_of, place_of};
@@ -17,7 +20,10 @@ use gpui::{
 
 use super::SlidesView;
 use crate::canvas::{Area, Canvas};
+use crate::options::GlyphMode;
+use crate::paint::Painter;
 use crate::show::change::{Stills, layers};
+use crate::show::morphing::Player;
 
 /// Pixels of a picture in the gallery.
 const SMALL: (usize, usize) = (112, 68);
@@ -64,6 +70,7 @@ pub(super) fn draw_pictures() {
 pub(super) struct Preview {
     key: String,
     stills: Stills,
+    morph: Option<Player>,
     begun: Instant,
     long: Duration,
     chance: u64,
@@ -241,18 +248,35 @@ impl SlidesView {
         }
         self.hear(cx);
         let at = self.editor.current();
-        let stills = Stills {
-            old: at.checked_sub(1).and_then(|i| self.still(i, window)),
-            new: self.still(at, window),
+        let morph = By::of(&key).and_then(|by| self.morph_player(at, by, window));
+        let stills = match morph {
+            Some(_) => Stills::default(),
+            None => Stills {
+                old: at.checked_sub(1).and_then(|i| self.still(i, window)),
+                new: self.still(at, window),
+            },
         };
         self.preview = Some(Preview {
             key,
             stills,
+            morph,
             begun: Instant::now(),
             long,
             chance: at as u64,
         });
         cx.notify();
+    }
+
+    /// Morph from the slide before this one.
+    fn morph_player(&mut self, at: usize, by: By, window: &Window) -> Option<Player> {
+        let scale = self.geometry?.scale * window.scale_factor();
+        let morph = self.editor.morph(at.checked_sub(1)?, at, by)?;
+        let scale = scale.min((8e6 / (morph.width * morph.height).max(1.0)).sqrt());
+        let media = Rc::new(self.editor.presentation().media.clone());
+        let mut painter = Painter::new(GlyphMode::Atlas);
+        painter.pictures.at_once = true;
+        let painter = Rc::new(RefCell::new(painter));
+        Some(Player::new(morph, media, painter, scale))
     }
 
     fn still(
@@ -277,11 +301,14 @@ impl SlidesView {
     pub(super) fn end_preview(&mut self, window: &mut Window) {
         if let Some(p) = self.preview.take() {
             p.stills.drop_from(window);
+            if let Some(player) = p.morph {
+                player.drop_from(window);
+            }
         }
     }
 
     pub(super) fn render_preview(&mut self, window: &mut Window) -> Option<Div> {
-        let p = self.preview.as_ref()?;
+        let p = self.preview.as_mut()?;
         let k = p.begun.elapsed().as_secs_f32() / p.long.as_secs_f32();
         if k >= 1.0 {
             self.end_preview(window);
@@ -298,7 +325,10 @@ impl SlidesView {
             .w(px(s.w))
             .h(px(s.h))
             .bg(gpui::black())
-            .children(layers(&p.key, k, (s.w, s.h), p.chance, &p.stills));
+            .children(match &mut p.morph {
+                Some(player) => player.layers(k),
+                None => layers(&p.key, k, (s.w, s.h), p.chance, &p.stills),
+            });
         let seen = div().absolute().overflow_hidden();
         Some(
             seen.left(px(c.x))

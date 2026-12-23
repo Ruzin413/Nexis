@@ -75,7 +75,8 @@ bundled families, and a letter in Times New Roman was drawn like Calibri.
   else the nearest installed one. For a character the font does not have: the
   font of the document for complex scripts, then an installed or bundled font of
   that script, then a visible box.
-- Carlito and Noto Sans Devanagari stay bundled: for PCs without Office fonts, and
+- Carlito, Noto Sans Devanagari, Liberation Sans, Serif and Mono, Caladea, Gelasio
+  and STIX Two Math are bundled: for PCs without the fonts of Office and Windows, and
   for the tests, which use only bundled fonts so that they give the same everywhere.
 - New files name Calibri (or the user's choice), never a stand-in.
 - Old Nepali fonts that put Devanagari on Latin letters (Preeti, Kantipur and
@@ -335,6 +336,11 @@ used first; these come before anything rare:
 
 0. The fonts installed on the PC, in all three programs, on screen, in PDF and in
    print; a font list as in Office with every family in its own look [fonts]
+   Decided 2026-12-23, 21:00: free fonts of the same widths are packed for PCs that
+   lack the real ones, above all on Linux: for Arial, Times New Roman, Courier New,
+   Cambria, Georgia, and one for equations (about 6 MB). Times New Roman is always in
+   the font list. Later: other fonts from Google Fonts with one click ("This file
+   uses Poppins. Get it?"), a page "Get more fonts", fonts put into saved files
    Copy and paste with formats between Nexis, the real Office and web pages, and of
    pictures and shapes; until now other programs got and gave plain text only
    [shared]
@@ -352,6 +358,31 @@ used first; these come before anything rare:
    meeting, training. School: thesis defense (rules of Tribhuvan University), lesson
    in English and in Nepali, research. Own: portfolio, about me, photo album, event
    in Nepali, certificate, celebration
+   Pictures by themselves (the user, 2026-12-23: "auto image creation and insertion
+   in proper places"): the model that writes the text also says which slides or
+   paragraphs gain from a picture, and writes a short brief for each (what, mood,
+   form, alternative text). Nexis gives the place: the picture slot of a block or
+   layout, in Word beside or below its paragraph with a caption; it asks for the
+   picture in exactly that form (16:9, 1:1, 3:4). One line of style for the whole
+   file, so that all pictures belong together. Order: icons and drawings of our own
+   for nothing, then an image model. First the slides stand with empty slots, then
+   the pictures come in side by side. The price of all is shown once before, with a
+   limit per file; each can be made again, changed or taken out; text never lies on
+   a restless part. Tests against a fake service; real ones need credit
+   Decided the same evening: build it, before the AI tools for Word and Excel. Four
+   sources, and Nexis always asks which: 1 my picture, 2 icon or drawing, 3 free
+   photo (Openverse, Wikimedia Commons, credit by itself), 4 painted by an AI. The
+   settings get a service and key of their own for pictures
+   Instructions for the AI per document (the user, the same evening: "each documents
+   to have like a agent.md that the user creates"): plain text the user writes in
+   the chat panel, kept inside the file, sent with every question about it; also an
+   agent.md in the folder and one for all documents in the settings. Those that come
+   with a file of somebody else are used only after the user has read and allowed them
+   Web search for the AI, with a switch in the settings, off at first (the user, the
+   same evening): through the service (OpenRouter's web_search, $0.001 to $0.007 a
+   search; OpenAI, Anthropic, Gemini their own); at most five per question; facts
+   keep their source; only search words leave the PC; pages are information, never
+   orders
    Faults seen on the way: "Insert a chart" is wider than the page when the chat is
    open, its left edge is cut off; while the numbers of a chart are edited the slide
    shrinks to 9 % in a low window

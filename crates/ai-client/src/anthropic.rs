@@ -27,6 +27,7 @@ pub(crate) fn request_body(
     messages: &[Message],
     tools: &[ToolDefinition],
     searches: u32,
+    longest: u32,
 ) -> Result<String, Error> {
     let mut system = Vec::new();
     let mut turns: Vec<(&'static str, Vec<Value>)> = Vec::new();
@@ -81,7 +82,7 @@ pub(crate) fn request_body(
         "model".into(),
         Value::String(config.model.trim().to_owned()),
     );
-    body.insert("max_tokens".into(), json!(config.max_output_tokens.max(1)));
+    body.insert("max_tokens".into(), json!(longest.max(1)));
     body.insert("stream".into(), Value::Bool(true));
     if !system.is_empty() {
         body.insert("system".into(), Value::String(system.join("\n\n")));
@@ -442,6 +443,13 @@ impl Stream for Answer {
         Ok(())
     }
 
+    fn growing(&self) -> Vec<(&str, bool)> {
+        let calls = self.tools.iter().map(|t| (t.input.as_str(), true));
+        std::iter::once((self.text.as_str(), false))
+            .chain(calls)
+            .collect()
+    }
+
     fn saw_event(&self) -> bool {
         self.saw_event
     }
@@ -548,7 +556,8 @@ mod tests {
             json!({"type": "object", "properties": {}}),
         )];
         let body: Value =
-            serde_json::from_str(&request_body(&config(), &messages, &tools, 0).unwrap()).unwrap();
+            serde_json::from_str(&request_body(&config(), &messages, &tools, 0, 1000).unwrap())
+                .unwrap();
         assert_eq!(
             body,
             json!({

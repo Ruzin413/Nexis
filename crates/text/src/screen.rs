@@ -30,8 +30,11 @@ impl FontStore {
         if let Some(line) = own.and_then(|t| line_in(t.as_bytes(), size)) {
             return Some(line);
         }
-        let os2 = tables.os2().ok()?;
         let px = |v: u16| (f32::from(v) * f32::from(size) / font.units_per_em).round();
+        if let Some((up, down)) = font.line {
+            return Some((px(up), px(down)));
+        }
+        let os2 = tables.os2().ok()?;
         Some((px(os2.us_win_ascent()), px(os2.us_win_descent())))
     }
 }

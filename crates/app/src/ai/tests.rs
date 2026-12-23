@@ -1396,3 +1396,37 @@ fn too_many_steps_keep_what_was_made_and_can_go_on() {
     assert!(got.saved.is_some(), "it is kept with the chat");
     assert!(convo.retry_text().is_none());
 }
+
+/// The invitation of 2026-12-23: 131,072 tokens without a result.
+#[test]
+fn a_model_that_never_stops_is_stopped_and_asked_for_less() {
+    let server = fake::start(Duration::ZERO).unwrap();
+    let mut config = config(&server.base);
+    config.money = Some(ed_ai_client::Money {
+        limit: 0.05,
+        prompt: Some(1e-7),
+        completion: Some(2.4e-7),
+    });
+    let book = Book::new();
+    let mut convo = Conversation::new(Kind::Excel);
+    for turn in 0..2 {
+        let job = convo
+            .begin_sheet("Please never stop", turn > 0, &book, a1(), "AI")
+            .unwrap();
+        let run = runner::start(job, config.clone(), ApiKey::new(KEY));
+        let (_, saved) = finish(&mut convo, &book, &run);
+        assert!(saved.is_none());
+        let shown = entries(&convo);
+        let [.., Entry::Note(cost), Entry::Error(why)] = &shown[..] else {
+            panic!("{shown:?}");
+        };
+        assert!(why.contains("got stuck and was stopped"), "{why}");
+        assert!(why.contains("Nothing was changed."), "{why}");
+        assert!(cost.contains('$'), "{cost}");
+        // It can be sent again.
+        assert_eq!(convo.retry_text().as_deref(), Some("Please never stop"));
+    }
+    let bodies = server.bodies.lock().unwrap();
+    assert!(!bodies[0].contains("went in circles"));
+    assert!(bodies[1].contains("went in circles"));
+}

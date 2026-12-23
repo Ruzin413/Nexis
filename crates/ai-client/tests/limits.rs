@@ -221,7 +221,7 @@ fn stop_works_during_the_wait() {
 fn with_little_credit_a_shorter_answer_is_asked_for_once() {
     let got = against(vec![status(402, AFFORD), words("Short.")], |_| {});
     assert_eq!(got.result.as_ref().unwrap().text, "Short.");
-    assert!(got.sent[0].get("max_tokens").is_none());
+    assert_eq!(got.sent[0]["max_tokens"], 16_000);
     let limit = got.sent[1]["max_tokens"].as_u64().unwrap();
     assert!((10_000..11_385).contains(&limit), "{limit}");
     let told = Event::LowCredit {

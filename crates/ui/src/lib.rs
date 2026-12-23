@@ -1,6 +1,7 @@
 //! Window chrome: ribbon, sheet grid, status bar and AI chat panel.
 
 pub mod actions;
+pub mod ai_limits;
 pub mod ai_more;
 pub mod ai_pictures;
 pub mod ai_runners;

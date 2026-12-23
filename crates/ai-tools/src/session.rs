@@ -128,6 +128,8 @@ pub struct Session {
     author: String,
     /// Sent with every request, and never kept with the conversation.
     rules: Vec<DocumentRule>,
+    /// The last answer went in circles.
+    shorter: bool,
 }
 
 impl Session {
@@ -137,6 +139,7 @@ impl Session {
             messages: vec![Message::system(SYSTEM_PROMPT)],
             author: author.into(),
             rules: Vec::new(),
+            shorter: false,
         }
     }
 
@@ -168,6 +171,7 @@ impl Session {
             messages,
             author: author.into(),
             rules: Vec::new(),
+            shorter: false,
         }
     }
 
@@ -186,12 +190,19 @@ impl Session {
             messages,
             author: author.into(),
             rules: Vec::new(),
+            shorter: false,
         }
     }
 
     /// The user's rules for the document, for all requests from now on.
     pub fn set_rules(&mut self, rules: Vec<DocumentRule>) {
         self.rules = rules;
+    }
+
+    /// Whether the next request asks for a short answer, after one that went
+    /// in circles.
+    pub fn set_shorter(&mut self, on: bool) {
+        self.shorter = on;
     }
 
     /// Who is recorded on suggestions.
@@ -410,6 +421,9 @@ impl Session {
         };
         // After our own instruction, before the conversation.
         let mut extra = Vec::new();
+        if self.shorter && !self.messages.is_empty() {
+            extra.push(Message::system(SHORTER));
+        }
         if let Some(prompt) = self.messages.first() {
             let searches = config.web.is_some_and(|w| w.most > 0)
                 && ed_ai_client::web_offer(&config.provider).is_ok();
@@ -528,6 +542,9 @@ struct Executor<'t, 'e, 'f> {
 
 /// Of a picture whose place does not say.
 const USUAL_RATIO: f64 = 1.5;
+
+/// Said after an answer that went in circles.
+const SHORTER: &str = "Your last answer to this went in circles and was stopped. Think briefly, do one step at a time, and keep the arguments of each tool call short.";
 
 const REMEMBER: &str = "remember_rule";
 /// Longest rule the model may offer, in characters.

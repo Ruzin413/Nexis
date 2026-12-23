@@ -7,6 +7,7 @@ pub mod convo;
 pub mod eyes;
 pub mod fake;
 pub mod keys;
+pub mod limits;
 pub mod pages;
 pub mod painting;
 pub mod panel;
