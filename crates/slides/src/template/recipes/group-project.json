@@ -1,0 +1,440 @@
+{
+ "name": "Group project",
+ "about": "For pupils and students who show together what they found out: question, who did what, how it was studied, results with charts, what it means and sources.",
+ "good_for": [
+  "group project",
+  "research project",
+  "science fair",
+  "class presentation",
+  "college assignment",
+  "survey"
+ ],
+ "style": "geometric tiles, brick red and teal, serif titles",
+ "colors": [
+  {
+   "name": "Brick",
+   "text": "22313F",
+   "back": "FBF9F4",
+   "text2": "5A6470",
+   "back2": "F0EBE0",
+   "accents": [
+    "B5432E",
+    "2F6F73",
+    "E3A83B",
+    "22313F",
+    "8FB8AD",
+    "D9896C"
+   ]
+  },
+  {
+   "name": "Ocean",
+   "text": "14283C",
+   "back": "F7FAFB",
+   "text2": "4B6276",
+   "back2": "E6EEF2",
+   "accents": [
+    "1F6E8C",
+    "E07A3F",
+    "F0C05A",
+    "14283C",
+    "8CC0C7",
+    "6E8FB3"
+   ]
+  },
+  {
+   "name": "Olive",
+   "text": "2C2F23",
+   "back": "FBFAF3",
+   "text2": "5F6350",
+   "back2": "EEECDC",
+   "accents": [
+    "66742E",
+    "B5532E",
+    "E2B33F",
+    "2C2F23",
+    "A9B98A",
+    "C98F5C"
+   ]
+  },
+  {
+   "name": "Slate",
+   "text": "F6F3EC",
+   "back": "1F2A35",
+   "text2": "C5CBD1",
+   "back2": "2B3947",
+   "accents": [
+    "E88A72",
+    "6FC0C4",
+    "9C6C12",
+    "C9D3DE",
+    "4F8578",
+    "B3603F"
+   ]
+  }
+ ],
+ "fonts": {
+  "head": "Georgia",
+  "body": "Segoe UI"
+ },
+ "look": {
+  "title": 32,
+  "text": 20,
+  "mark": "rule",
+  "accent": "accent1",
+  "fill": "none",
+  "corner": 0,
+  "icon": "square",
+  "steps": "arrows",
+  "table": "lines"
+ },
+ "decor": [
+  {
+   "kind": "tiles",
+   "on": [
+    "title"
+   ],
+   "at": [
+    740,
+    0,
+    540,
+    720
+   ],
+   "size": 180,
+   "seed": 12,
+   "colors": [
+    "accent1",
+    "accent2",
+    "accent3",
+    "accent4",
+    "accent5",
+    "back"
+   ]
+  },
+  {
+   "kind": "tiles",
+   "on": [
+    "section"
+   ],
+   "at": [
+    0,
+    0,
+    1280,
+    180
+   ],
+   "size": 180,
+   "seed": 5,
+   "colors": [
+    "accent1",
+    "accent2",
+    "accent3",
+    "accent4",
+    "accent5",
+    "back"
+   ]
+  },
+  {
+   "kind": "tiles",
+   "on": [
+    "closing"
+   ],
+   "at": [
+    1100,
+    0,
+    180,
+    720
+   ],
+   "size": 180,
+   "seed": 9,
+   "colors": [
+    "accent1",
+    "accent2",
+    "accent3",
+    "accent4",
+    "accent5",
+    "back"
+   ]
+  },
+  {
+   "kind": "tiles",
+   "on": [
+    "quote"
+   ],
+   "at": [
+    0,
+    0,
+    120,
+    720
+   ],
+   "size": 120,
+   "seed": 4,
+   "colors": [
+    "accent1",
+    "accent2",
+    "accent3",
+    "accent4",
+    "accent5",
+    "back"
+   ]
+  },
+  {
+   "kind": "tiles",
+   "on": [
+    "inside"
+   ],
+   "not": [
+    "picture",
+    "blank"
+   ],
+   "at": [
+    1080,
+    0,
+    200,
+    40
+   ],
+   "size": 40,
+   "seed": 3,
+   "colors": [
+    "accent1",
+    "accent2",
+    "accent3",
+    "accent4",
+    "accent5"
+   ]
+  }
+ ],
+ "pages": {
+  "*": {
+   "title": {
+    "at": [
+     80,
+     58,
+     1120,
+     80
+    ]
+   },
+   "area": [
+    80,
+    176,
+    1120,
+    450
+   ]
+  },
+  "title": {
+   "title": {
+    "at": [
+     80,
+     190,
+     600,
+     210
+    ],
+    "size": 54
+   },
+   "texts": [
+    {
+     "at": [
+      80,
+      420,
+      580,
+      100
+     ],
+     "size": 20,
+     "color": "tx2"
+    }
+   ]
+  },
+  "section": {
+   "title": {
+    "at": [
+     80,
+     280,
+     1000,
+     160
+    ],
+    "size": 50
+   },
+   "texts": [
+    {
+     "at": [
+      80,
+      456,
+      900,
+      90
+     ],
+     "color": "tx2"
+    }
+   ]
+  },
+  "quote": {
+   "title": {
+    "at": [
+     230,
+     170,
+     900,
+     250
+    ],
+    "italic": true
+   },
+   "texts": [
+    {
+     "at": [
+      230,
+      440,
+      900,
+      50
+     ]
+    }
+   ]
+  }
+ },
+ "slides": [
+  {
+   "page": "title",
+   "title": "Why do pupils come late?",
+   "text": "Group project, class and subject\nNames of the group, month and year"
+  },
+  {
+   "page": "content",
+   "title": "Four people, four parts of the work",
+   "show": {
+    "kind": "cards",
+    "items": [
+     {
+      "icon": "search",
+      "head": "Name",
+      "text": "Read what others found out"
+     },
+     {
+      "icon": "clipboard-list",
+      "head": "Name",
+      "text": "Wrote and handed out the questions"
+     },
+     {
+      "icon": "calculator",
+      "head": "Name",
+      "text": "Counted and drew the charts"
+     },
+     {
+      "icon": "presentation",
+      "head": "Name",
+      "text": "Made the slides, practiced the talk"
+     }
+    ]
+   }
+  },
+  {
+   "page": "content",
+   "title": "How we found out",
+   "show": {
+    "kind": "steps",
+    "items": [
+     {
+      "head": "Ask",
+      "text": "What do we want to know? One question only"
+     },
+     {
+      "head": "Guess",
+      "text": "We expected the bus to be the reason"
+     },
+     {
+      "head": "Count",
+      "text": "120 pupils answered six questions"
+     },
+     {
+      "head": "Compare",
+      "text": "By class, by way to school, by weekday"
+     }
+    ]
+   }
+  },
+  {
+   "page": "section",
+   "title": "Results",
+   "text": "What the answers say, and what they do not"
+  },
+  {
+   "page": "content",
+   "title": "Late buses explain less than half of it",
+   "text": "Say first what the chart shows, then why\nThe bus is the most frequent reason, but not the only one\nOne in four slept too long",
+   "show": {
+    "kind": "chart",
+    "type": "bar",
+    "names": [
+     "Bus was late",
+     "Slept too long",
+     "Work at home",
+     "Long way"
+    ],
+    "series": [
+     {
+      "name": "Pupils",
+      "values": [
+       46,
+       31,
+       27,
+       16
+      ]
+     }
+    ],
+    "source": "Own survey, 120 pupils, May"
+   }
+  },
+  {
+   "page": "content",
+   "title": "Monday is the worst day",
+   "text": "On Monday twice as many come late as on Wednesday\nThe older the class, the more often",
+   "show": {
+    "kind": "chart",
+    "type": "col",
+    "names": [
+     "Mon",
+     "Tue",
+     "Wed",
+     "Thu",
+     "Fri"
+    ],
+    "series": [
+     {
+      "name": "Late pupils",
+      "values": [
+       34,
+       21,
+       17,
+       20,
+       28
+      ]
+     }
+    ],
+    "source": "Own count at the gate, two weeks"
+   }
+  },
+  {
+   "page": "content",
+   "title": "What it means",
+   "show": {
+    "kind": "cards",
+    "items": [
+     {
+      "icon": "thumbs-up",
+      "head": "We were right",
+      "text": "The bus is the reason named most often"
+     },
+     {
+      "icon": "circle-question-mark",
+      "head": "We were wrong",
+      "text": "Work at home matters more than we thought"
+     },
+     {
+      "icon": "lightbulb",
+      "head": "Our proposal",
+      "text": "Begin ten minutes later on Mondays and count again"
+     }
+    ]
+   }
+  },
+  {
+   "page": "closing",
+   "title": "Sources and thanks",
+   "text": "Author, title, year of what you read\nWho helped you, and with what\nQuestions?"
+  }
+ ]
+}

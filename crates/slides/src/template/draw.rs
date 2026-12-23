@@ -882,6 +882,7 @@ impl<'s> Draw<'s> {
         design: &str,
         rights: &[bool],
         total: bool,
+        thin: bool,
     ) {
         let n = self.id();
         let lang = self.style.lang;
@@ -894,7 +895,15 @@ impl<'s> Draw<'s> {
             ..Run::default()
         };
         let mut body = String::new();
-        for row in rows {
+        for (r, row) in rows.iter().enumerate() {
+            // Thin lines between the rows instead of bands.
+            let rule = match thin && r > 0 && r + 1 < rows.len() {
+                true => format!(
+                    r#"<a:lnB w="9525">{}</a:lnB>"#,
+                    Fill::One(c("text@22")).xml()
+                ),
+                false => String::new(),
+            };
             let _ = write!(body, r#"<a:tr h="{}">"#, emu(height));
             for (i, cell) in row.iter().enumerate() {
                 let right = rights.get(i) == Some(&true);
@@ -909,7 +918,7 @@ impl<'s> Draw<'s> {
                 let left = emu(if near { 30.0 } else { 10.0 });
                 let _ = write!(
                     body,
-                    r#"</a:txBody><a:tcPr marL="{left}" marR="{}" marT="{}" marB="{}" anchor="ctr"/></a:tc>"#,
+                    r#"</a:txBody><a:tcPr marL="{left}" marR="{}" marT="{}" marB="{}" anchor="ctr">{rule}</a:tcPr></a:tc>"#,
                     emu(10.0),
                     emu(5.0),
                     emu(5.0)
@@ -917,10 +926,11 @@ impl<'s> Draw<'s> {
             }
             body += "</a:tr>";
         }
+        let bands = if thin { "" } else { r#" bandRow="1""# };
         let last = if total { r#" lastRow="1""# } else { "" };
         let wide: f64 = widths.iter().sum();
         self.items.push(format!(
-            r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{n}" name="Table {n}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="{}" y="{}"/><a:ext cx="{}" cy="{}"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr firstRow="1"{last} bandRow="1"><a:tableStyleId>{design}</a:tableStyleId></a:tblPr><a:tblGrid>{grid}</a:tblGrid>{body}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>"#,
+            r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{n}" name="Table {n}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="{}" y="{}"/><a:ext cx="{}" cy="{}"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr firstRow="1"{last}{bands}><a:tableStyleId>{design}</a:tableStyleId></a:tblPr><a:tblGrid>{grid}</a:tblGrid>{body}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>"#,
             emu(x),
             emu(y),
             emu(wide),

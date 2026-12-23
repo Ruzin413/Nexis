@@ -15,6 +15,7 @@
 //! - `rosette`: a flower with rings of `petals`
 //! - `braid`: a border of woven waves (`depth`, `step`, `strands`)
 //! - `corners`: an ornament of `size` in each corner of the box
+//! - `wreath`: `count` leaves of `size` on a ring
 //! - `seal`: with ribbons; `confetti`: `count` small forms (`seed`)
 //! - `icons`: `names` at `places` (left, top, size)
 //! - `letters`: `text` of `size`; `picture`: a landscape (`scene`)
@@ -85,10 +86,10 @@ pub fn is_known(kind: &str) -> bool {
 }
 
 /// All building blocks.
-pub const KINDS: [&str; 23] = [
+pub const KINDS: [&str; 24] = [
     "rect", "outline", "circle", "glow", "line", "shape", "area", "bars", "tiles", "waves", "dots",
-    "rings", "rays", "track", "garland", "rosette", "braid", "corners", "seal", "confetti",
-    "icons", "letters", "picture",
+    "rings", "rays", "track", "garland", "rosette", "braid", "corners", "seal", "wreath",
+    "confetti", "icons", "letters", "picture",
 ];
 
 pub(super) fn draw(d: &mut Draw, i: &Decor) {
@@ -132,6 +133,7 @@ pub(super) fn draw(d: &mut Draw, i: &Decor) {
         "braid" => braid(d, i, at),
         "corners" => corners(d, i, at),
         "seal" => seal(d, i, at),
+        "wreath" => wreath(d, i, at),
         "confetti" => confetti(d, i, at),
         "icons" => {
             let all = colors(i, &["text"]);
@@ -598,6 +600,32 @@ fn corners(d: &mut Draw, i: &Decor, (x, y, w, h): Box4) {
             ..Paint::fill(color, "Corner")
         };
         d.path((x, y, s, s), &pen, p);
+    }
+}
+
+fn wreath(d: &mut Draw, i: &Decor, (x, y, w, _): Box4) {
+    let all = colors(i, &["accent1"]);
+    let n = count(i.count, 40, 300);
+    let size = within(i.size, 42.0, 4.0, 200.0);
+    let (m, r) = (w / 2.0, (w / 2.0 - size * 0.7).max(2.0));
+    let mut pens = vec![Pen::default(); all.len()];
+    for k in 0..n {
+        let a = 360.0 * k as f64 / n as f64;
+        let root = polar(m, m, r, a);
+        // Outside and inside of the ring in turn, all in one direction.
+        let way = a + if k % 2 == 1 { 55.0 } else { 125.0 };
+        let long = size * if k % 3 == 0 { 0.74 } else { 1.0 };
+        let near = |lean: f64| polar(root.0, root.1, long * 0.6, way + lean);
+        let tip = polar(root.0, root.1, long, way);
+        pens[k % all.len()]
+            .m(root.0, root.1)
+            .q(near(-26.0), tip)
+            .q(near(26.0), root)
+            .z();
+    }
+    d.dot(x + m, y + m, r, Paint::line(all[0], 1.5, "Ring"));
+    for (pen, color) in pens.iter().zip(&all) {
+        d.path((x, y, w, w), pen, Paint::fill(*color, "Leaves"));
     }
 }
 

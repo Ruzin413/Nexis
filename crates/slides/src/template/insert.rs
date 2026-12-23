@@ -251,6 +251,9 @@ fn fill(
             kept.push(shape);
         }
     }
+    if below_title.is_none() && !from.title.is_empty() {
+        notes.push("The layout has no place for a title.".to_owned());
+    }
     let left = texts.count();
     if left > 0 {
         notes.push(format!("The layout has no place for {left} of the texts."));
@@ -281,8 +284,8 @@ fn fill(
         at.3.clamp(100.0, size.1.max(100.0)),
     );
     let at = (
-        at.0.clamp(0.0, size.0 - w),
-        at.1.clamp(0.0, size.1 - h),
+        at.0.clamp(0.0, (size.0 - w).max(0.0)),
+        at.1.clamp(0.0, (size.1 - h).max(0.0)),
         w,
         h,
     );

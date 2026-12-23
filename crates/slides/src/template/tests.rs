@@ -27,7 +27,7 @@ fn texts(pres: &Presentation, slide: SlideId) -> String {
 
 #[test]
 fn all_recipes_can_be_read_and_made() {
-    assert_eq!(ours::all().len(), 12);
+    assert_eq!(ours::all().len(), 20);
     // With this folder set the files stay there, for the real PowerPoint.
     let folder = std::env::var_os("NEXIS_TEMPLATES").map(std::path::PathBuf::from);
     for o in ours::all() {
@@ -39,7 +39,7 @@ fn all_recipes_can_be_read_and_made() {
             "{}",
             o.id
         );
-        assert!((6..=12).contains(&o.recipe.slides.len()), "{}", o.id);
+        assert!((6..=20).contains(&o.recipe.slides.len()), "{}", o.id);
         assert_eq!(color_sets(&o.recipe).len(), 4, "{}", o.id);
         let about = About::of_file(&made.file, "");
         assert_eq!(about, o.recipe.about(), "{}", o.id);
@@ -110,6 +110,7 @@ const LOOSE: &str = r#"[
     {"kind": "table", "rows": [["Name", "Sum"], ["A", 12], ["B"]], "total": true},
     {"kind": "chart", "type": "pie", "names": ["A", "B"], "series": [{"name": "Share", "data": ["40", 60, 7]}]},
     {"kind": "chart", "names": [2024, 2025], "series": [{"values": [1]}, {"values": [2, 3]}], "source": "Own numbers"},
+    {"kind": "dashboard", "items": [{"value": 12, "label": "orders", "strong": true}, {"head": "Income", "wide": 2, "high": 2, "chart": {"type": "line", "names": ["A", "B"], "series": [{"name": "x", "values": [1, 2]}]}}, {"head": "Next", "text": "Something", "wide": 9}]},
     {"kind": "quote", "text": "Less is more.", "author": "Somebody"},
     {"kind": "picture", "caption": "The new house"},
     {"kind": "cards"}, {"kind": "chart"}, {"kind": "table"}, {"kind": "plan"}
@@ -255,7 +256,7 @@ proptest! {
         word in ".{0,200}",
         v in proptest::array::uniform4(proptest::num::f64::ANY),
         page in "(title|content|two|picture|quote|only|blank|own|\\*|)",
-        which in 0..17usize,
+        which in 0..18usize,
     ) {
         let blocks: Vec<Block> = serde_json::from_str(LOOSE).unwrap();
         let place = Place {

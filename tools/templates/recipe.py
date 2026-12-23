@@ -505,4 +505,10 @@ class Deck:
 
 
 def load(path):
-    return Deck(json.loads(open(path, encoding="utf-8").read()))
+    short = dict(left="l", center="ctr", middle="ctr", right="r", top="t", bottom="b")
+
+    def walk(o):
+        if isinstance(o, dict):
+            return {k: short.get(v, v) if k in ("align", "anchor") else walk(v) for k, v in o.items()}
+        return [walk(v) for v in o] if isinstance(o, list) else o
+    return Deck(walk(json.loads(open(path, encoding="utf-8").read())))

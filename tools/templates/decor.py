@@ -272,6 +272,24 @@ def corners(d, i):
         d.path(px, py, s, s, leaf, c, flip=flip, name="Corner")
 
 
+def wreath(d, i):
+    """Leaves on a ring, "count" of them, "size" long."""
+    x, y, w, h = box(i)
+    c = colors(i, "accent1")
+    n, size, r = i.get("count", 40), i.get("size", 42), w / 2 - i.get("size", 42) * 0.7
+    paths = [""] * len(c)
+    for k in range(n):
+        a = 360 * k / n
+        root = polar(w / 2, w / 2, r, a)
+        way = a + (55 if k % 2 else 125)
+        long = size * (1 if k % 3 else 0.74)
+        tip, one, two = polar(*root, long, way), polar(*root, long * 0.6, way - 26), polar(*root, long * 0.6, way + 26)
+        paths[k % len(c)] += f"M{root[0]:.1f} {root[1]:.1f}Q{one[0]:.1f} {one[1]:.1f} {tip[0]:.1f} {tip[1]:.1f}Q{two[0]:.1f} {two[1]:.1f} {root[0]:.1f} {root[1]:.1f}Z"
+    d.dot(x + w / 2, y + w / 2, r, None, (c[0], 1.5), name="Ring")
+    for p, color in zip(paths, c):
+        d.path(x, y, w, w, p, color, name="Leaves")
+
+
 def seal(d, i):
     """A round seal with a toothed edge and two ribbons: edge, ring, ribbons."""
     x, y, w, h = box(i)
@@ -361,5 +379,5 @@ def scenery(d, x, y, w, h, sky="bg2", far="accent1@45", near="accent1", sun="acc
 
 
 DECOR = dict(rect=rect, outline=outline, circle=circle, glow=glow, line=line, shape=shape, area=area, bars=bars, tiles=tiles, waves=waves, dots=dots,
-             rings=rings, rays=rays, track=track, garland=garland, rosette=rosette, braid=braid, corners=corners, confetti=confetti, seal=seal, icons=icons,
+             rings=rings, rays=rays, track=track, garland=garland, rosette=rosette, braid=braid, corners=corners, confetti=confetti, seal=seal, wreath=wreath, icons=icons,
              letters=letters, picture=picture)

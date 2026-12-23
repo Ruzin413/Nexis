@@ -1,0 +1,47 @@
+{
+  "name": "School lesson",
+  "about": "For teachers who prepare a lesson in English: aims, a question to begin with, an explanation with a picture, new words, an exercise and homework.",
+  "good_for": ["school lesson", "class", "teacher", "science", "homework", "primary school"],
+  "style": "exercise book, blue lines, red margin, sticky notes",
+  "colors": [
+    {"name": "Exercise book", "text": "1F2D4D", "back": "FFFEFA", "text2": "4F5E80", "back2": "FFF4C7", "accents": ["2C6BC9", "E4574C", "FFD75E", "57B894", "F4A259", "9CC3F2"]},
+    {"name": "Garden", "text": "22361F", "back": "FEFFF9", "text2": "50664B", "back2": "EAF6D8", "accents": ["3C8B4E", "E07B39", "F9D65C", "5BB5C9", "D77A9B", "A8D8A0"]},
+    {"name": "Berries", "text": "3A1F3D", "back": "FFFDFE", "text2": "6D4F70", "back2": "FBE8F1", "accents": ["A03A7C", "3E8FB0", "FFD27A", "79B77A", "F09A6A", "DDAFD2"]},
+    {"name": "Night sky", "text": "FFFFFF", "back": "1B2547", "text2": "C5CFEE", "back2": "2B3763", "accents": ["9CC3FF", "B8453C", "8A6A12", "2E7D61", "A65F1F", "4A5F9E"]}
+  ],
+  "fonts": {"head": "Trebuchet MS", "body": "Candara"},
+  "look": {"title": 34, "text": 24, "bold": true, "mark": "none", "accent": "accent1", "fill": "soft", "corner": 0, "shadow": true, "icon": "circle", "steps": "path", "dashed": true, "table": "header"},
+  "decor": [
+    {"kind": "line", "on": ["*"], "at": [0, 144, 1280, 0], "color": "accent1@24", "width": 1.5}, {"kind": "line", "on": ["*"], "at": [0, 192, 1280, 0], "color": "accent1@24", "width": 1.5}, {"kind": "line", "on": ["*"], "at": [0, 240, 1280, 0], "color": "accent1@24", "width": 1.5}, {"kind": "line", "on": ["*"], "at": [0, 288, 1280, 0], "color": "accent1@24", "width": 1.5},
+    {"kind": "line", "on": ["*"], "at": [0, 336, 1280, 0], "color": "accent1@24", "width": 1.5}, {"kind": "line", "on": ["*"], "at": [0, 384, 1280, 0], "color": "accent1@24", "width": 1.5}, {"kind": "line", "on": ["*"], "at": [0, 432, 1280, 0], "color": "accent1@24", "width": 1.5}, {"kind": "line", "on": ["*"], "at": [0, 480, 1280, 0], "color": "accent1@24", "width": 1.5},
+    {"kind": "line", "on": ["*"], "at": [0, 528, 1280, 0], "color": "accent1@24", "width": 1.5}, {"kind": "line", "on": ["*"], "at": [0, 576, 1280, 0], "color": "accent1@24", "width": 1.5}, {"kind": "line", "on": ["*"], "at": [0, 624, 1280, 0], "color": "accent1@24", "width": 1.5}, {"kind": "line", "on": ["*"], "at": [0, 672, 1280, 0], "color": "accent1@24", "width": 1.5},
+    {"kind": "line", "on": ["*"], "at": [96, 0, 0, 720], "color": "accent2@70", "width": 2},
+    {"kind": "dots", "on": ["*"], "at": [20, 60, 56, 600], "step": 200, "small": 0, "large": 0, "color": "text@14"},
+    {"kind": "circle", "on": ["*"], "at": [34, 110, 30, 30], "color": "text@16"}, {"kind": "circle", "on": ["*"], "at": [34, 345, 30, 30], "color": "text@16"}, {"kind": "circle", "on": ["*"], "at": [34, 580, 30, 30], "color": "text@16"},
+    {"kind": "rect", "on": ["title"], "at": [860, 110, 300, 300], "turn": 5, "color": "accent3"},
+    {"kind": "icons", "on": ["title"], "names": ["earth", "sun"], "places": [[920, 170, 180], [780, 440, 150]], "colors": ["accent1", "accent5"], "weight": 1.4},
+    {"kind": "icons", "on": ["title", "closing"], "names": ["pencil"], "places": [[1080, 520, 120]], "colors": ["accent2"], "weight": 1.4},
+    {"kind": "rect", "on": ["closing"], "at": [900, 130, 260, 260], "turn": -5, "color": "accent3"},
+    {"kind": "icons", "on": ["closing"], "names": ["house"], "places": [[960, 190, 140]], "colors": ["accent1"], "weight": 1.4}
+  ],
+  "pages": {
+    "*": {"title": {"at": [130, 44, 1070, 88]}, "area": [130, 158, 1070, 460]},
+    "title": {"title": {"at": [130, 190, 620, 190], "size": 60}, "texts": [{"at": [130, 396, 580, 100], "size": 24, "color": "text2"}]},
+    "section": {"title": {"at": [130, 230, 980, 150]}, "texts": [{"at": [130, 396, 940, 90], "size": 24}]},
+    "picture": {"title": {"at": [740, 90, 460, 110]}, "texts": [{"at": [740, 216, 460, 400], "size": 24}], "frames": [{"at": [140, 100, 540, 500], "border": 12, "color": "white", "turn": -1.5, "scene": 1, "colors": {"sky": "accent6", "far": "accent4@60", "near": "accent4", "sun": "accent3"}}]},
+    "quote": {"title": {"at": [170, 150, 960, 260]}, "texts": [{"at": [170, 430, 960, 50]}]},
+    "closing": {"title": {"at": [130, 130, 700, 130]}, "texts": [{"at": [130, 280, 700, 300], "size": 26, "bullets": true}]}
+  },
+  "slides": [
+    {"page": "title", "title": "Why do we have seasons?", "text": "Science, class 6\nName of the teacher"},
+    {"page": "content", "title": "Today we learn", "show": {"kind": "list", "items": [
+      {"icon": "earth", "head": "How the Earth moves", "text": "Around the sun, in one year"}, {"icon": "compass", "head": "Why its axis matters", "text": "It leans, and always the same way"}, {"icon": "sun", "head": "Why summer is warm", "text": "The answer is not the distance"}]}},
+    {"page": "quote", "title": "Is the Earth closer to the sun in summer?", "text": "Raise your hand: yes, no, or not sure"},
+    {"page": "picture", "title": "Look at the picture", "text": "Put a drawing of the Earth and the sun here\nWhere does the light fall straight?\nWhere does it fall at a slant?"},
+    {"page": "content", "title": "One year in four steps", "show": {"kind": "circle", "middle": "The axis always leans the same way", "items": [
+      {"head": "June", "text": "The north leans to the sun"}, {"head": "September", "text": "Day and night are equal"}, {"head": "December", "text": "The south leans to the sun"}, {"head": "March", "text": "Day and night are equal"}]}},
+    {"page": "content", "title": "New words", "show": {"kind": "table", "rows": [["Word", "What it means", "Example"], ["Axis", "The line around which a thing turns", "The pin of a globe"], ["Orbit", "The way around the sun", "Once around takes a year"], ["Season", "A part of the year with its own weather", "Spring, monsoon, autumn, winter"]]}},
+    {"page": "content", "title": "Try it with a lamp and a ball", "show": {"kind": "steps", "items": [{"head": "Prepare", "text": "A lamp is the sun"}, {"head": "Lean", "text": "Hold the ball at a slant"}, {"head": "Walk", "text": "Once around the lamp"}, {"head": "Tell", "text": "Where is it summer?"}]}},
+    {"page": "closing", "title": "Homework", "text": "Draw the Earth in June and in December\nWrite one sentence below each drawing\nAsk at home: what grows here in which season?"}
+  ]
+}

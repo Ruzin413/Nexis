@@ -47,6 +47,12 @@ pub enum Block {
     /// 3 to 6 `items` that lead to each other; `middle` stands in between.
     #[serde(alias = "cycle")]
     Circle(Items),
+    /// Boxes of different sizes in a grid of four columns, for figures and
+    /// charts on one page: up to 10 `items`, each with a `value` and `text`,
+    /// a `chart` below a `head`, or `head` and `text`; `wide` 1 to 4, `high`
+    /// 1 or 2.
+    #[serde(alias = "dashboard", alias = "bento")]
+    Board(Items),
     Table(Table),
     Chart(Chart),
     Quote(Quote),
@@ -90,6 +96,16 @@ pub struct Item {
         skip_serializing_if = "String::is_empty"
     )]
     pub value: String,
+    /// On a board: how many of the four columns it takes, and of the rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wide: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub high: Option<f64>,
+    /// On a board: filled with the accent. For the one that matters most.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub strong: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chart: Option<Chart>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -167,6 +183,9 @@ pub struct Chart {
     /// Where the numbers come from.
     #[serde(deserialize_with = "words", skip_serializing_if = "String::is_empty")]
     pub source: String,
+    /// Drawn in a small box.
+    #[serde(skip)]
+    pub(super) small: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -206,6 +225,7 @@ impl Block {
             Block::Plan(s) => plan(d, s, at),
             Block::List(s) => list(d, s, at),
             Block::Circle(s) => circle(d, s, at),
+            Block::Board(s) => board(d, s, at),
             Block::Table(s) => table(d, s, at),
             Block::Chart(s) => chart(d, s, at),
             Block::Quote(s) => quote(d, s, at),
@@ -704,13 +724,20 @@ fn timeline(d: &mut Draw, s: &Items, (x, y, w, h): Box4) {
     // Many stand above and below in turn.
     let both = n > 4;
     let tw = cw * if both { 1.7 } else { 1.0 } - 24.0;
-    let room = if both { h / 2.0 - 34.0 } else { h - 80.0 };
+    let room = match both {
+        true => h / 2.0 - 34.0,
+        false => h * 0.72 - 40.0,
+    };
+    let (small, medium, large) = match both {
+        true => (18.0, 18.0, 22.0),
+        false => (21.0, 22.0, 26.0),
+    };
     let dates = items.iter().map(|i| i.date.as_str());
-    let (ds, dh) = Room::text(tw, 40.0, 18.0).bold().fit(d, dates);
-    let (hs, hh) = Room::head(tw, 72.0, 22.0).fit(d, heads(items));
+    let (ds, dh) = Room::text(tw, 44.0, medium).bold().fit(d, dates);
+    let (hs, hh) = Room::head(tw, 84.0, large).fit(d, heads(items));
     let left = (room - dh - hh - 10.0).max(16.0);
-    let (ts, th) = Room::text(tw, left, 18.0).fit(d, body(items));
-    let mid = y + if both { h / 2.0 } else { 40.0 };
+    let (ts, th) = Room::text(tw, left, small).fit(d, body(items));
+    let mid = y + h * if both { 0.5 } else { 0.28 };
     let main = d.style.main();
     let inks = d.same_ink(n, (x, y, w, h), ds, true);
     d.rect((x, mid - 3.0, w, 6.0), 0.0, Paint::fill(main, "Time line"));
@@ -950,6 +977,143 @@ fn circle(d: &mut Draw, s: &Items, (x, y, w, h): Box4) {
     }
 }
 
+/// Where each item of a board goes: row, column, width, height.
+fn packed(items: &[Item]) -> Vec<(usize, usize, usize, usize)> {
+    let mut taken: Vec<[bool; 4]> = Vec::new();
+    let part = |v: Option<f64>, most: f64| {
+        let v = v.filter(|v| v.is_finite()).unwrap_or(1.0);
+        v.round().clamp(1.0, most) as usize
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let (w, h) = (part(item.wide, 4.0), part(item.high, 2.0));
+        let mut at = 0;
+        let (r, k) = loop {
+            let (r, k) = (at / 4, at % 4);
+            while taken.len() < r + h {
+                taken.push([false; 4]);
+            }
+            let rows = &taken[r..r + h];
+            if k + w <= 4 && rows.iter().all(|t| t[k..k + w].iter().all(|v| !v)) {
+                break (r, k);
+            }
+            at += 1;
+        };
+        for t in &mut taken[r..r + h] {
+            t[k..k + w].fill(true);
+        }
+        out.push((r, k, w, h));
+    }
+    out
+}
+
+fn board(d: &mut Draw, s: &Items, (x, y, w, h): Box4) {
+    let items = first(d, &s.items, 10, "boxes");
+    if items.is_empty() {
+        return;
+    }
+    let places = packed(items);
+    let rows = places.iter().map(|p| p.0 + p.3).max().unwrap_or(1);
+    let (gap, pad) = (18.0, 20.0);
+    let cw = (w - 3.0 * gap) / 4.0;
+    let rh = 260.0f64.min((h - gap * (rows - 1) as f64) / rows as f64);
+    // The room inside of a box.
+    let inner = |p: &(usize, usize, usize, usize)| {
+        let long = |n: usize, one: f64| n as f64 * (one + gap) - gap - 2.0 * pad;
+        (long(p.2, cw).max(20.0), long(p.3, rh).max(16.0))
+    };
+    let (mut hs, mut vs) = (18.0f64, 44.0f64);
+    for (item, p) in items.iter().zip(&places) {
+        let (iw, ih) = inner(p);
+        let once = |t| std::iter::once(t);
+        if !item.head.is_empty() {
+            let room = Room::head(iw, 52.0, hs);
+            hs = hs.min(room.fit(d, once(item.head.as_str())).0);
+        }
+        if !item.value.is_empty() {
+            let room = Room::head(iw, ih * 0.5, vs);
+            vs = vs.min(room.fit(d, once(item.value.as_str())).0);
+        }
+    }
+    let head = d.style.head.clone();
+    let high = |t: &str, iw: f64, size: f64, more: f64| {
+        let set = measure::Set {
+            face: &head,
+            bold: true,
+            line: 1.0,
+            gap: 0.0,
+        };
+        match t.is_empty() {
+            true => 0.0,
+            false => tall(t, iw, size, set) + more,
+        }
+    };
+    let mut ts = 18.0f64;
+    for (item, p) in items.iter().zip(&places) {
+        if item.chart.is_none() && !item.text.is_empty() {
+            let (iw, ih) = inner(p);
+            let used = high(&item.head, iw, hs, 6.0) + high(&item.value, iw, vs, 4.0);
+            let room = Room::text(iw, (ih - used + 4.0).max(10.0), ts).gap(3.0);
+            ts = ts.min(room.fit(d, std::iter::once(item.text.as_str())).0);
+        }
+    }
+    for (item, p) in items.iter().zip(&places) {
+        let (iw, ih) = inner(p);
+        let px = x + p.1 as f64 * (cw + gap);
+        let py = y + p.0 as f64 * (rh + gap);
+        let at = (px, py, iw + 2.0 * pad, ih + 2.0 * pad);
+        let main = d.style.main();
+        let ink = match item.strong {
+            true => {
+                let corner = d.style.look.corner;
+                d.rect(at, corner, Paint::fill(main, "Box"));
+                d.style.on(main)
+            }
+            false => panel(d, at, 0),
+        };
+        let (left, bottom) = (px + pad, py + pad + ih);
+        let mut top = py + pad;
+        if !item.head.is_empty() {
+            let used = high(&item.head, iw, hs, 0.0);
+            let words = heading(d, &item.head, hs, ink);
+            d.text((left, top, iw, used), words);
+            top += used + 6.0;
+        }
+        if let Some(c) = &item.chart {
+            let small = Chart {
+                small: true,
+                ..c.clone()
+            };
+            let room = (left - 6.0, top, iw + 12.0, (bottom - top + 6.0).max(20.0));
+            chart(d, &small, room);
+            continue;
+        }
+        if !item.value.is_empty() {
+            let used = high(&item.value, iw, vs, 0.0);
+            let at = (left, top, iw, used);
+            let color = match item.strong {
+                true => ink,
+                false => d.ink(main, at, vs, false),
+            };
+            let words = Words {
+                head: true,
+                anchor: Anchor::Middle,
+                name: "Value",
+                ..Words::new(&item.value, vs, color)
+            };
+            d.text(at, words);
+            top += used + 4.0;
+        }
+        if !item.text.is_empty() {
+            let words = Words {
+                after: 3.0,
+                ..Words::new(&item.text, ts, ink)
+            };
+            d.text((left, top, iw, (bottom - top).max(16.0)), words);
+        }
+    }
+}
+
 /// The designs of tables that Office knows by these numbers: without an
 /// accent, with the first, with the second.
 const DESIGNS: [(&str, [&str; 3]); 3] = [
@@ -1047,6 +1211,7 @@ fn table(d: &mut Draw, s: &Table, (x, y, w, h): Box4) {
         _ => 0,
     };
     let design = design[accent];
+    let thin = !matches!(look.table.as_str(), "header" | "grid");
     d.table(
         (x, y),
         &widths,
@@ -1056,6 +1221,7 @@ fn table(d: &mut Draw, s: &Table, (x, y, w, h): Box4) {
         design,
         &rights,
         s.total,
+        thin,
     );
 }
 
@@ -1094,7 +1260,10 @@ fn chart(d: &mut Draw, s: &Chart, (x, y, w, h): Box4) {
         names: names.to_vec(),
         series: series.iter().map(values).collect(),
         colors: (0..6).map(color).collect(),
-        size: if names.len() > 12 { 13.0 } else { 16.0 },
+        size: match () {
+            _ if s.small || names.len() > 12 => 13.0,
+            _ => 16.0,
+        },
         legend: several.then_some(if round { "r" } else { "t" }),
         labels: s.labels.unwrap_or(round || !several && names.len() <= 12),
         format: match s.format.as_str() {
@@ -1103,6 +1272,7 @@ fn chart(d: &mut Draw, s: &Chart, (x, y, w, h): Box4) {
         },
         axis,
         many: s.many && series.len() == 1,
+        inks: (0..6).map(|k| d.style.on(color(k))).collect(),
     };
     d.chart((x, y, w, h - below), &plan);
     if !s.source.is_empty() {

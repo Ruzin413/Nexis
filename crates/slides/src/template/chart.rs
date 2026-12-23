@@ -53,6 +53,8 @@ pub(super) struct Plan {
     pub axis: bool,
     /// Every bar of the only series has a color of its own.
     pub many: bool,
+    /// Letters on slices and stacked bars, for each of `colors`.
+    pub inks: Vec<Spec>,
 }
 
 /// The parts of a chart in a file.
@@ -90,7 +92,13 @@ impl Plan {
         given.copied().unwrap_or(c("accent1"))
     }
 
-    fn labels(&self) -> String {
+    fn ink(&self, i: usize) -> Spec {
+        let given = self.inks.get(i % self.inks.len().max(1));
+        given.copied().unwrap_or(c("back"))
+    }
+
+    /// Of the series `i`.
+    fn labels(&self, i: usize) -> String {
         if !self.labels {
             return NOTHING.into();
         }
@@ -107,14 +115,22 @@ impl Plan {
         };
         let percent = self.kind.is_round();
         let format = if percent { "0%" } else { self.format.as_str() };
-        let ink = c(if inside { "back" } else { "text" });
-        format!(
-            r#"<c:dLbls><c:numFmt formatCode="{}" sourceLinked="0"/><c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>{}{place}<c:showLegendKey val="0"/><c:showVal val="{}"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="{}"/><c:showBubbleSize val="0"/></c:dLbls>"#,
-            escape(format),
-            self.words(ink, true),
-            u8::from(!percent),
-            u8::from(percent)
-        )
+        let one = |ink: Spec| {
+            format!(
+                r#"<c:numFmt formatCode="{}" sourceLinked="0"/><c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>{}{place}<c:showLegendKey val="0"/><c:showVal val="{}"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="{}"/><c:showBubbleSize val="0"/>"#,
+                escape(format),
+                self.words(ink, true),
+                u8::from(!percent),
+                u8::from(percent)
+            )
+        };
+        // Every slice has a color of its own.
+        let slices = if percent { self.names.len() } else { 0 };
+        let each: String = (0..slices)
+            .map(|k| format!(r#"<c:dLbl><c:idx val="{k}"/>{}</c:dLbl>"#, one(self.ink(k))))
+            .collect();
+        let ink = if inside { self.ink(i) } else { c("text") };
+        format!("<c:dLbls>{each}{}</c:dLbls>", one(ink))
     }
 
     fn series(&self, i: usize) -> String {
@@ -159,7 +175,7 @@ impl Plan {
             }
         }
         if self.labels {
-            out += &self.labels();
+            out += &self.labels(i);
         }
         let point = |(k, v): (usize, String)| format!(r#"<c:pt idx="{k}"><c:v>{v}</c:v></c:pt>"#);
         let names: String = self

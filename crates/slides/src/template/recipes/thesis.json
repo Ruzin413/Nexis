@@ -1,138 +1,47 @@
 {
-  "name": "Thesis",
-  "about": "For students and researchers who defend a thesis or present a study: question, method, results, discussion and sources, calm enough for a long talk.",
-  "good_for": ["thesis", "defense", "research talk", "seminar", "conference paper", "study"],
+  "name": "Thesis defense",
+  "about": "For students who defend a thesis in about ten minutes: question, literature, methods, results with charts and tables, discussion, conclusion and sources. The notes tell what belongs on each slide.",
+  "good_for": ["thesis defense", "thesis", "dissertation", "research talk", "seminar", "conference", "proposal defense"],
   "style": "calm, dark red on ivory, serif, fine lines",
   "colors": [
-    {
-      "name": "Bordeaux",
-      "text": "2A2024",
-      "back": "FFFDF9",
-      "text2": "6B5359",
-      "back2": "F4EDE6",
-      "accents": ["7B2D3B", "B08A4A", "4F6D7A", "8A6F7C", "5E7F63", "A45B4A"]
-    },
-    {
-      "name": "Oxford",
-      "text": "1A2233",
-      "back": "FFFFFF",
-      "text2": "4D5B75",
-      "back2": "EEF1F6",
-      "accents": ["1F3A68", "B08A4A", "7B3F4C", "5F7FA8", "557A6B", "8C7A5C"]
-    },
-    {
-      "name": "Moss",
-      "text": "20281F",
-      "back": "FDFDF8",
-      "text2": "56634F",
-      "back2": "EDF0E4",
-      "accents": ["3D5A3A", "B08A4A", "7A4B3A", "7E9A6D", "4F6D7A", "A0793D"]
-    },
-    {
-      "name": "Lamp light",
-      "text": "F7F1EA",
-      "back": "241C20",
-      "text2": "D8C7C0",
-      "back2": "34292E",
-      "accents": ["DE8A9A", "D8B470", "8FB8CC", "C7A6B8", "9CC7A3", "E09A8A"]
-    }
+    {"name": "Bordeaux", "text": "2A2024", "back": "FFFDF9", "text2": "665057", "back2": "F4EDE6", "accents": ["7B2D3B", "B9AAA3", "4A3B40", "A9707A", "DDD0C8", "857379"]},
+    {"name": "Oxford", "text": "1A2233", "back": "FFFFFF", "text2": "4D5B75", "back2": "EEF1F6", "accents": ["1F3A68", "A9B4C8", "3A465C", "6F88B4", "D3DBE7", "77849B"]},
+    {"name": "Moss", "text": "20281F", "back": "FDFDF8", "text2": "56634F", "back2": "EDF0E4", "accents": ["3D5A3A", "B0BBA6", "3E4A3A", "7E9A6D", "D7DECC", "7C8974"]},
+    {"name": "Lamp light", "text": "F7F1EA", "back": "241C20", "text2": "D8C7C0", "back2": "34292E", "accents": ["DE8A9A", "5C4C52", "E9D9D2", "8A4552", "4A3B41", "A8949A"]}
   ],
   "fonts": {"head": "Palatino Linotype", "body": "Calibri"},
   "back": {"section": "accent1"},
-  "look": {
-    "title": 32,
-    "text": 22,
-    "mark": "rule",
-    "accent": "accent1",
-    "many": false,
-    "fill": "outline",
-    "line": 1.25,
-    "corner": 0,
-    "icon": "plain",
-    "steps": "path",
-    "table": "lines"
-  },
+  "look": {"title": 34, "text": 24, "mark": "rule", "accent": "accent1", "many": false, "fill": "outline", "line": 1.25, "corner": 0, "icon": "plain", "steps": "path", "table": "lines"},
   "decor": [
-    {"kind": "rect", "on": ["title"], "at": [0, 0, 400, 720], "color": "accent1"},
-    {"kind": "rings", "on": ["title"], "at": [-280, 20, 680, 680], "count": 17, "color": "bg1@30", "width": 1},
-    {"kind": "rect", "on": ["title"], "at": [400, 0, 8, 720], "color": "accent2"},
-    {"kind": "rings", "on": ["section"], "at": [780, 60, 800, 800], "count": 20, "color": "bg1@26", "width": 1},
-    {"kind": "rect", "on": ["inside", "quote", "closing"], "not": ["picture"], "at": [0, 0, 24, 720], "color": "accent1"},
-    {"kind": "rect", "on": ["inside", "quote", "closing"], "not": ["picture"], "at": [24, 0, 4, 720], "color": "accent2"},
+    {"kind": "rect", "on": ["title"], "at": [0, 0, 340, 720], "color": "accent1"},
+    {"kind": "rings", "on": ["title"], "at": [-340, 20, 680, 680], "count": 17, "color": "back@30", "width": 1},
+    {"kind": "rings", "on": ["section"], "at": [780, 60, 800, 800], "count": 20, "color": "back@26", "width": 1},
+    {"kind": "rect", "on": ["inside", "quote", "closing"], "not": ["picture"], "at": [0, 0, 20, 720], "color": "accent1"},
     {"kind": "rings", "on": ["closing"], "at": [880, 320, 640, 640], "count": 16, "color": "accent1@30", "width": 1}
   ],
   "pages": {
-    "title": {"title": {"at": [470, 170, 730, 230], "size": 46, "line": 100}, "texts": [{"at": [470, 424, 730, 130], "size": 22, "color": "tx2"}]},
-    "section": {"title": {"color": "bg1"}, "texts": [{"color": "bg1"}]},
-    "quote": {"title": {"italic": true}}
+    "*": {"title": {"at": [80, 40, 1120, 84]}, "area": [80, 152, 1120, 480]},
+    "title": {"title": {"at": [410, 90, 800, 250], "size": 42, "line": 100}, "texts": [{"at": [410, 360, 800, 280], "size": 24, "color": "text2"}]},
+    "section": {"title": {"color": "back"}, "texts": [{"color": "back", "size": 24}]},
+    "quote": {"title": {"italic": true}},
+    "closing": {"title": {"at": [90, 200, 900, 150], "size": 54}, "texts": [{"at": [90, 370, 760, 130], "size": 24}]}
   },
   "slides": [
-    {
-      "page": "title",
-      "title": "Title of the thesis, as it stands on its first page",
-      "text": "Your name\nUniversity, department and degree\nSupervisor and date"
-    },
-    {
-      "page": "content",
-      "title": "Question and aim",
-      "text": "What is not known yet, in one sentence\nWhy it matters, and to whom\nThe question of this thesis\n\tIt can be answered with yes, no or a number\nWhat this work leaves out"
-    },
-    {
-      "page": "content",
-      "title": "How it was studied",
-      "show": {
-        "kind": "steps",
-        "items": [
-          {"icon": "search", "head": "Reading", "text": "112 papers of the last ten years"},
-          {"icon": "clipboard-list", "head": "Survey", "text": "340 answers from five schools"},
-          {"icon": "chart-column", "head": "Analysis", "text": "Two groups compared with a t-test"},
-          {"icon": "check", "head": "Check", "text": "Repeated with a second sample"}
-        ]
-      }
-    },
-    {
-      "page": "content",
-      "title": "Main result",
-      "text": "Say in one sentence what the figure shows\nGive size and uncertainty, not only that it is significant\nPoint out what you did not expect",
-      "show": {
-        "kind": "chart",
-        "type": "col",
-        "names": ["Before", "After 3 months", "After 6 months"],
-        "series": [{"name": "With training", "values": [52, 64, 71]}, {"name": "Without", "values": [51, 54, 55]}],
-        "size": 15
-      }
-    },
-    {
-      "page": "content",
-      "title": "Results in detail",
-      "show": {
-        "kind": "table",
-        "rows": [
-          ["Group", "Students", "Mean", "Deviation", "p"],
-          ["With training", "172", "71.3", "8.4", "0.003"],
-          ["Without training", "168", "55.1", "9.0", "–"],
-          ["Girls", "181", "64.0", "8.9", "0.021"],
-          ["Boys", "159", "62.7", "9.3", "0.034"]
-        ]
-      }
-    },
-    {
-      "page": "content",
-      "title": "What it means",
-      "show": {
-        "kind": "cards",
-        "items": [
-          {"head": "Agrees with", "text": "Earlier studies that found the same effect in smaller groups"},
-          {"head": "Is new", "text": "The effect lasts for six months and does not depend on the school"},
-          {"head": "Limits", "text": "One country, one age group, answers given by the students themselves"}
-        ]
-      }
-    },
-    {
-      "page": "content",
-      "title": "Sources",
-      "text": "Author, A. (Year). Title of the article. Name of the journal, volume, pages.\nAuthor, B., & Author, C. (Year). Title of the book. Publisher.\nAuthor, D. (Year). Title of the web page. Name of the site, date visited."
-    },
-    {"page": "closing", "title": "Thank you", "text": "I look forward to your questions\nName and e-mail"}
+    {"page": "title", "title": "Title of the thesis, exactly as on its first page", "text": "Your name and roll number\nInstitute, campus and university\nSupervisor: name and title\nMonth and year", "notes": "Half a minute. Greet the committee, say your name, the title and the name of your supervisor."},
+    {"page": "content", "title": "Outline", "show": {"kind": "list", "columns": 2, "items": [
+      {"sign": "1", "head": "Introduction"}, {"sign": "2", "head": "Literature"}, {"sign": "3", "head": "Methods"}, {"sign": "4", "head": "Results"}, {"sign": "5", "head": "Discussion"}, {"sign": "6", "head": "Conclusion"}]}, "notes": "Ten seconds. Do not read the list aloud."},
+    {"page": "content", "title": "What is not known yet", "text": "What is known, in one sentence\nThe gap: what nobody has studied, or not here\nWhy it matters, and for whom", "notes": "One minute. Lead from what everybody knows to the gap. Name one or two sources."},
+    {"page": "content", "title": "Objectives", "text": "**General:** what this work wants to find out\n**First:** a verb and something that can be measured\n**Second:** to compare two groups or places\n**Third:** to propose what should be done", "notes": "Half a minute. The results and the conclusion follow the same order."},
+    {"page": "content", "title": "What others found", "show": {"kind": "table", "rows": [["Study", "Where and how", "Result"], ["Author, year", "112 plots, one season", "The effect is clear in wet places"], ["Author, year", "Interviews, 80 homes", "Income matters more than distance"], ["Author, year", "Pictures of ten years", "No study from the middle hills"]]}, "notes": "One minute. Not a list of all you have read: only what leads to your question."},
+    {"page": "content", "title": "Study area and sample", "text": "Where, and why there\nHow many, and how they were chosen\nWhen the data were collected", "show": {"kind": "picture", "text": "Map of the study area, with its source"}, "notes": "One minute with the next slide. A map says more than a description."},
+    {"page": "content", "title": "From the field to the answer", "show": {"kind": "steps", "items": [
+      {"icon": "clipboard-list", "head": "Collect", "text": "340 answers, 60 plots"}, {"icon": "list-checks", "head": "Clean", "text": "12 were left out"}, {"icon": "chart-column", "head": "Analyze", "text": "ANOVA at 5 %"}, {"icon": "check", "head": "Check", "text": "Repeated by a second person"}]}, "notes": "Say why this method and not another one. The committee will ask."},
+    {"page": "content", "title": "Training raises the result by a third", "text": "The title says the finding, the chart proves it\nSize and uncertainty, not only that it is significant", "show": {"kind": "chart", "type": "col", "names": ["Before", "3 months", "6 months"], "series": [{"name": "With training", "values": [52, 64, 71]}, {"name": "Without", "values": [51, 54, 55]}], "source": "Field survey 2026, n = 340, p < 0.05"}, "notes": "One minute for each result. First what is on the axes, then what one sees."},
+    {"page": "content", "title": "The effect is the same for all groups", "show": {"kind": "table", "rows": [["Group", "n", "Mean", "Deviation", "p"], ["With training", "172", "71.3", "8.4", "0.003"], ["Without training", "168", "55.1", "9.0", "0.410"], ["Women", "181", "64.0", "8.9", "0.021"], ["Men", "159", "62.7", "9.3", "0.034"]]}, "notes": "Show only the rows you speak about. The full table belongs in the thesis."},
+    {"page": "content", "title": "What it means", "show": {"kind": "cards", "items": [
+      {"head": "Agrees with", "text": "Earlier studies in smaller groups"}, {"head": "Is new", "text": "The effect lasts for six months"}, {"head": "Limits", "text": "One district, one season"}]}, "notes": "One minute. Name the limits yourself before somebody else does."},
+    {"page": "content", "title": "Conclusion", "text": "Answer to the first objective\nAnswer to the second objective\nWhat this work adds\nWhat should be done, and what should be studied next", "notes": "One minute. No new numbers here."},
+    {"page": "content", "title": "References", "text": "Author, A. (Year). Title of the article. Journal, volume, pages.\nAuthor, B., & Author, C. (Year). Title of the book. Publisher.\nAuthor, D. (Year). Title of the page. Site.", "notes": "Only what was named on the slides."},
+    {"page": "closing", "title": "Thank you", "text": "I look forward to your questions\nName and e-mail", "notes": "Leave this slide on while you answer. Keep spare slides with details behind it."}
   ]
 }

@@ -1,189 +1,42 @@
 {
-  "name": "Marketing",
-  "about": "For shops, agencies and clubs that plan a campaign or present an offer: audience, message, channels, calendar and what it brought.",
-  "good_for": ["marketing plan", "campaign", "product offer", "social media", "sales talk", "advertising"],
-  "style": "loud, coral, yellow and violet, playful shapes",
+  "name": "Marketing plan",
+  "about": "For shops, agencies and organizations that plan a campaign: audience, message, the way to a customer, budget, calendar and the numbers it has to reach.",
+  "good_for": ["marketing plan", "campaign", "product launch", "social media", "sales", "advertising budget"],
+  "style": "large coral circle, dark plum, bold titles",
   "colors": [
-    {
-      "name": "Pop",
-      "text": "241645",
-      "back": "FFFFFF",
-      "text2": "5B4B85",
-      "back2": "FFF3E9",
-      "accents": ["FF6B57", "FFC93C", "3CCFB4", "B79CFF", "FF9EC4", "7CC6FE"]
-    },
-    {
-      "name": "Citrus",
-      "text": "15332E",
-      "back": "FFFFFF",
-      "text2": "42665E",
-      "back2": "F2F9E6",
-      "accents": ["8FD14F", "FFB627", "FF8A5B", "5CC8D7", "FFD9A0", "B5C8F5"]
-    },
-    {
-      "name": "Candy",
-      "text": "3A1036",
-      "back": "FFFFFF",
-      "text2": "7A3E73",
-      "back2": "FDEFF8",
-      "accents": ["FF7AB8", "FFD166", "8ED1FC", "B4E197", "C8A9FF", "FFB199"]
-    },
-    {
-      "name": "Neon night",
-      "text": "FFFFFF",
-      "back": "1B1038",
-      "text2": "CFC2F2",
-      "back2": "2B1C54",
-      "accents": ["D93A2B", "9A6A00", "15806C", "7A55E0", "C73B78", "2573B5"]
-    }
+    {"name": "Coral", "text": "2A1D33", "back": "FFFFFF", "text2": "6A5B74", "back2": "F6F3F7", "accents": ["E8503A", "3A2A45", "B9AEC0", "F2A090", "E4DDE7", "85778F"]},
+    {"name": "Cobalt", "text": "17213A", "back": "FFFFFF", "text2": "56617C", "back2": "F2F5FA", "accents": ["2456E6", "1E2C4F", "AEB9D0", "8AA6F2", "DDE4F1", "75819C"]},
+    {"name": "Lime", "text": "1E2A1C", "back": "FFFFFF", "text2": "586853", "back2": "F3F7EF", "accents": ["3F8F1F", "26381F", "B2C2AA", "9CCB84", "DFE9D9", "7B8C74"]},
+    {"name": "After dark", "text": "FFFFFF", "back": "1D1426", "text2": "CDBFD8", "back2": "2D2139", "accents": ["FF8A75", "E9DEF0", "5A4A68", "9C4537", "40314E", "9A8AA6"]}
   ],
   "fonts": {"head": "Arial Black", "body": "Arial"},
-  "back": {"title": "accent2", "section": "accent1", "closing": "accent4"},
-  "look": {
-    "title": 30,
-    "text": 20,
-    "mark": "none",
-    "accent": "accent1",
-    "fill": "solid",
-    "corner": 24,
-    "icon": "circle",
-    "steps": "arrows",
-    "table": "header"
-  },
+  "back": {"section": "accent2", "closing": "accent2"},
+  "look": {"title": 28, "text": 20, "mark": "none", "accent": "accent1", "many": false, "fill": "soft", "corner": 0, "icon": "circle", "steps": "arrows", "table": "header"},
   "decor": [
-    {"kind": "circle", "on": ["title"], "at": [700, -90, 760, 760], "color": "accent1"},
-    {"kind": "dots", "on": ["title"], "at": [620, 380, 380, 320], "step": 26, "small": 2, "large": 9, "way": "down", "color": "tx1"},
-    {"kind": "shape", "form": "triangle", "on": ["title"], "at": [990, 420, 300, 270], "color": "accent3", "turn": -14},
-    {
-      "kind": "shape",
-      "form": "blockArc",
-      "on": ["title"],
-      "at": [840, 90, 300, 300],
-      "color": "accent4",
-      "adjust": [10800000, 0, 25000],
-      "turn": -30
-    },
-    {
-      "kind": "confetti",
-      "on": ["title"],
-      "at": [40, 30, 560, 130],
-      "count": 8,
-      "size": 30,
-      "seed": 8,
-      "colors": ["accent1", "accent3", "accent4", "tx1"]
-    },
-    {"kind": "dots", "on": ["section"], "at": [860, 0, 420, 720], "step": 30, "small": 0, "large": 12, "way": "right", "color": "accent2"},
-    {
-      "kind": "confetti",
-      "on": ["section"],
-      "at": [60, 50, 720, 170],
-      "count": 10,
-      "size": 32,
-      "seed": 5,
-      "colors": ["accent2", "accent3", "bg1", "tx1"]
-    },
-    {"kind": "circle", "on": ["closing"], "at": [840, 260, 620, 620], "color": "accent2"},
-    {"kind": "dots", "on": ["closing"], "at": [780, 80, 340, 300], "step": 26, "small": 2, "large": 9, "way": "up", "color": "tx1"},
-    {
-      "kind": "confetti",
-      "on": ["closing"],
-      "at": [60, 40, 640, 140],
-      "count": 9,
-      "size": 30,
-      "seed": 11,
-      "colors": ["accent1", "accent2", "accent3", "tx1"]
-    },
-    {
-      "kind": "confetti",
-      "on": ["inside"],
-      "not": ["picture"],
-      "at": [1060, 24, 200, 110],
-      "count": 5,
-      "size": 26,
-      "seed": 4,
-      "colors": ["accent1", "accent2", "accent3", "accent4"]
-    },
-    {
-      "kind": "confetti",
-      "on": ["quote"],
-      "at": [40, 40, 1200, 130],
-      "count": 14,
-      "size": 30,
-      "seed": 6,
-      "colors": ["accent1", "accent2", "accent3", "accent4"]
-    }
+    {"kind": "circle", "on": ["title"], "at": [690, -60, 800, 800], "color": "accent1"},
+    {"kind": "circle", "on": ["title"], "at": [900, 380, 420, 420], "color": "accent2"},
+    {"kind": "dots", "on": ["title"], "at": [640, 40, 260, 240], "step": 24, "small": 3, "large": 3, "color": "accent2"},
+    {"kind": "circle", "on": ["section", "closing"], "at": [900, 280, 640, 640], "color": "accent1"},
+    {"kind": "dots", "on": ["section", "closing"], "at": [840, 90, 260, 240], "step": 24, "small": 3, "large": 3, "color": "back@70"},
+    {"kind": "circle", "on": ["inside"], "not": ["picture"], "at": [1190, -70, 160, 160], "color": "accent1"}
   ],
   "pages": {
-    "*": {"title": {"at": [80, 50, 960, 90]}, "area": [80, 170, 1120, 460]},
-    "title": {"title": {"at": [80, 190, 640, 240], "size": 62, "line": 90}, "texts": [{"at": [80, 446, 520, 100], "size": 22}]},
-    "section": {"title": {"at": [80, 260, 800, 180], "size": 54}, "texts": [{"at": [80, 456, 740, 90], "size": 22}]},
-    "closing": {"title": {"at": [80, 210, 720, 180], "size": 54}, "texts": [{"at": [80, 404, 640, 160], "size": 22}]}
+    "*": {"title": {"at": [80, 46, 1080, 90]}, "area": [80, 164, 1120, 466]},
+    "title": {"title": {"at": [80, 190, 580, 220], "size": 52, "line": 92}, "texts": [{"at": [80, 430, 500, 110], "size": 22, "color": "text2"}]},
+    "section": {"title": {"at": [90, 250, 760, 170], "size": 46, "color": "back"}, "texts": [{"at": [90, 434, 700, 90], "size": 22, "color": "back"}]},
+    "closing": {"title": {"at": [90, 180, 740, 170], "size": 44, "color": "back"}, "texts": [{"at": [90, 366, 700, 180], "size": 24, "color": "back"}]}
   },
   "slides": [
-    {"page": "title", "title": "Spring campaign", "text": "Brand or shop\nThe idea in one short sentence"},
-    {
-      "page": "content",
-      "title": "Who we talk to",
-      "show": {
-        "kind": "cards",
-        "items": [
-          {"icon": "face-slightly-smiling", "head": "Young families", "text": "Shop on Saturday, compare prices, ask friends first"},
-          {"icon": "graduation-cap", "head": "Students", "text": "Little money, much time, always on the phone"},
-          {"icon": "briefcase", "head": "Offices", "text": "Order every month and want one bill"}
-        ]
-      }
-    },
-    {"page": "section", "title": "One message", "text": "If people remember only one sentence, it should be this one"},
-    {
-      "page": "content",
-      "title": "The way to a customer",
-      "show": {
-        "kind": "steps",
-        "items": [
-          {"head": "See", "text": "Posters at the bus stop, short videos"},
-          {"head": "Like", "text": "Pictures of real customers"},
-          {"head": "Try", "text": "A free sample on Saturday"},
-          {"head": "Buy", "text": "Ten percent off in the first week"}
-        ]
-      }
-    },
-    {
-      "page": "content",
-      "title": "Where the money goes",
-      "text": "Most of it goes where our customers already are\nPrint only for the opening week\nWe look at the numbers every Friday and move money",
-      "show": {
-        "kind": "chart",
-        "type": "doughnut",
-        "names": ["Videos", "Posters", "Samples", "Radio"],
-        "series": [{"name": "Share", "values": [45, 25, 20, 10]}],
-        "size": 15
-      }
-    },
-    {
-      "page": "content",
-      "title": "What happens when",
-      "show": {
-        "kind": "plan",
-        "periods": ["Week 1", "Week 2", "Week 3", "Week 4", "Week 5", "Week 6"],
-        "rows": [
-          {"name": "Videos", "bars": [{"text": "Filming", "from": 1, "to": 2}, {"text": "One every day", "from": 3, "to": 6}]},
-          {"name": "Posters", "bars": [{"text": "Print", "from": 2, "to": 2}, {"text": "In the town", "from": 3, "to": 5}]},
-          {"name": "Shop", "bars": [{"text": "Training", "from": 2, "to": 3}, {"text": "Samples", "from": 4, "to": 6}]}
-        ]
-      }
-    },
-    {
-      "page": "content",
-      "title": "What it has to bring",
-      "show": {
-        "kind": "numbers",
-        "items": [
-          {"value": "50,000", "text": "people see one of our videos"},
-          {"value": "2,000", "text": "try a sample"},
-          {"value": "400", "text": "buy for the first time"}
-        ]
-      }
-    },
-    {"page": "closing", "title": "Let’s start", "text": "What we need from you this week\nName, phone and e-mail"}
+    {"page": "title", "title": "Marketing plan 2027", "text": "Brand or product\nTeam and date"},
+    {"page": "content", "title": "We talk to people who repair, not replace", "show": {"kind": "cards", "items": [
+      {"icon": "house", "head": "Families", "text": "Compare prices, ask friends first"}, {"icon": "graduation-cap", "head": "Students", "text": "Little money, always on the phone"}, {"icon": "briefcase", "head": "Offices", "text": "Order monthly, want one bill"}]}},
+    {"page": "section", "title": "“It lasts.”", "text": "If people remember only one sentence, it is this one"},
+    {"page": "content", "title": "Four steps to a customer", "show": {"kind": "steps", "items": [
+      {"head": "See", "text": "Short videos, posters at bus stops"}, {"head": "Like", "text": "Pictures of real customers"}, {"head": "Try", "text": "Free check of an old piece"}, {"head": "Buy", "text": "Ten percent off in the first week"}]}},
+    {"page": "content", "title": "Most money goes where our customers are", "text": "Print only for the opening week\nWe look at the numbers every Friday and move money", "show": {"kind": "chart", "type": "bar", "names": ["Videos", "Posters", "Free checks", "Radio"], "series": [{"name": "Share in %", "values": [45, 25, 20, 10]}], "source": "Budget: 20,000 for six weeks"}},
+    {"page": "content", "title": "Six weeks from the first film to the last sale", "show": {"kind": "plan", "periods": ["Week 1", "Week 2", "Week 3", "Week 4", "Week 5", "Week 6"], "rows": [
+      {"name": "Videos", "bars": [{"text": "Filming", "from": 1, "to": 2}, {"text": "One every day", "from": 3, "to": 6}]}, {"name": "Posters", "bars": [{"text": "Print", "from": 2, "to": 2}, {"text": "In the town", "from": 3, "to": 5}]}, {"name": "Shop", "bars": [{"text": "Training", "from": 2, "to": 3}, {"text": "Free checks", "from": 4, "to": 6}]}]}},
+    {"page": "content", "title": "What it has to bring", "show": {"kind": "numbers", "items": [{"value": "50,000", "text": "people see a video to its end"}, {"value": "2,000", "text": "bring something for a check"}, {"value": "400", "text": "buy for the first time"}]}},
+    {"page": "closing", "title": "Decisions we need today", "text": "The budget of 20,000\nThe sentence we use everywhere\nWho speaks for us in the videos"}
   ]
 }

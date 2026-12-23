@@ -18,19 +18,27 @@ macro_rules! recipes {
 }
 
 /// In the order of the gallery.
-const RECIPES: [(&str, &str); 12] = recipes![
+const RECIPES: [(&str, &str); 20] = recipes![
     "business-plan",
     "pitch",
-    "project-report",
+    "proposal",
+    "company-profile",
+    "quarterly-report",
     "roadmap",
     "marketing",
+    "strategy",
+    "meeting",
     "training",
     "thesis",
+    "lesson-en",
     "lesson-ne",
+    "group-project",
     "portfolio",
+    "about-me",
     "photo-album",
     "event-ne",
     "certificate",
+    "celebration",
 ];
 
 /// Before the name of one of ours, in its [`TemplateId`].

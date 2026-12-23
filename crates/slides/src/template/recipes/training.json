@@ -1,149 +1,454 @@
 {
-  "name": "Training",
-  "about": "For trainers and teachers: aims, agenda, exercises in groups, a short quiz and what to take home, with much room for pictures and talk.",
-  "good_for": ["training", "workshop", "course", "lesson", "onboarding", "school lesson in English"],
-  "style": "friendly, soft waves, blue and peach",
-  "colors": [
-    {
-      "name": "Lake",
-      "text": "1D2B53",
-      "back": "FFFFFF",
-      "text2": "4F5F8A",
-      "back2": "EEF4FF",
-      "accents": ["3B6FE0", "FF9F7A", "45C4B0", "FFD166", "A48CF0", "7EC8F2"]
-    },
-    {
-      "name": "Meadow",
-      "text": "1F3A2E",
-      "back": "FFFFFF",
-      "text2": "4E6E5F",
-      "back2": "ECF7EF",
-      "accents": ["2F8F62", "F9B572", "6BB7D6", "F4D35E", "9BCB6C", "C79AD9"]
-    },
-    {
-      "name": "Sunset",
-      "text": "3B1F3F",
-      "back": "FFFFFF",
-      "text2": "75517A",
-      "back2": "FFF1EC",
-      "accents": ["C74B6B", "FFB36B", "7C8FE0", "FFD98A", "E58FB1", "7CC4B8"]
-    },
-    {
-      "name": "Deep lake",
-      "text": "FFFFFF",
-      "back": "14213F",
-      "text2": "C3D0EE",
-      "back2": "203158",
-      "accents": ["86A9FF", "B9502B", "1C7E70", "8D6B0F", "B3A0FF", "2D7CA8"]
-    }
-  ],
-  "fonts": {"head": "Trebuchet MS", "body": "Candara"},
-  "look": {
-    "title": 34,
-    "text": 22,
-    "bold": true,
-    "mark": "none",
-    "accent": "accent1",
-    "fill": "soft",
-    "corner": 28,
-    "icon": "circle",
-    "steps": "path",
-    "dashed": true,
-    "table": "header"
+ "name": "Training",
+ "about": "For trainers and teachers: aims, agenda, exercises in groups, a short quiz and what to take home, with much room for pictures and talk.",
+ "good_for": [
+  "training",
+  "workshop",
+  "course",
+  "lesson",
+  "onboarding",
+  "school lesson in English"
+ ],
+ "style": "friendly, soft waves, blue and peach",
+ "colors": [
+  {
+   "name": "Lake",
+   "text": "1D2B53",
+   "back": "FFFFFF",
+   "text2": "4F5F8A",
+   "back2": "EEF4FF",
+   "accents": [
+    "3B6FE0",
+    "FF9F7A",
+    "45C4B0",
+    "FFD166",
+    "A48CF0",
+    "7EC8F2"
+   ]
   },
-  "decor": [
-    {"kind": "waves", "on": ["title"], "at": [0, 400, 1280, 320], "count": 1.2, "depth": 46, "colors": ["accent6@45", "accent1@55", "accent1"]},
-    {"kind": "circle", "on": ["title"], "at": [960, 90, 190, 190], "color": "accent4"},
-    {
-      "kind": "icons",
-      "on": ["title"],
-      "names": ["cloud", "sailboat"],
-      "places": [[760, 110, 130], [880, 330, 170]],
-      "colors": ["accent6", "accent2"],
-      "weight": 1.5
-    },
-    {"kind": "waves", "on": ["section"], "at": [0, 430, 1280, 290], "count": 1.4, "depth": 40, "colors": ["accent2@40", "accent2@60", "accent2"]},
-    {
-      "kind": "waves",
-      "on": ["inside", "quote"],
-      "not": ["picture"],
-      "at": [0, 644, 1280, 76],
-      "count": 2,
-      "depth": 12,
-      "colors": ["accent6@35", "accent1@30"]
-    },
-    {"kind": "waves", "on": ["closing"], "at": [0, 440, 1280, 280], "count": 1.2, "depth": 44, "colors": ["accent3@40", "accent3@60", "accent3"]}
-  ],
-  "pages": {
-    "*": {"title": {"at": [80, 46, 1120, 90]}, "area": [80, 160, 1120, 460]},
-    "title": {"title": {"at": [80, 110, 700, 170], "size": 58}, "texts": [{"at": [80, 296, 640, 90], "size": 22, "color": "tx2"}]},
-    "section": {"title": {"at": [80, 150, 1000, 150], "size": 52}, "texts": [{"at": [80, 316, 900, 80], "size": 22, "color": "tx2"}]},
-    "quote": {"title": {"at": [170, 130, 940, 250]}, "texts": [{"at": [170, 400, 940, 50]}]},
-    "closing": {"title": {"at": [80, 110, 900, 130], "size": 54}, "texts": [{"at": [80, 256, 820, 170], "size": 22}]}
+  {
+   "name": "Meadow",
+   "text": "1F3A2E",
+   "back": "FFFFFF",
+   "text2": "4E6E5F",
+   "back2": "ECF7EF",
+   "accents": [
+    "2F8F62",
+    "F9B572",
+    "6BB7D6",
+    "F4D35E",
+    "9BCB6C",
+    "C79AD9"
+   ]
   },
-  "slides": [
-    {"page": "title", "title": "Welcome aboard", "text": "Subject of the training\nYour name and the date"},
+  {
+   "name": "Sunset",
+   "text": "3B1F3F",
+   "back": "FFFFFF",
+   "text2": "75517A",
+   "back2": "FFF1EC",
+   "accents": [
+    "C74B6B",
+    "FFB36B",
+    "7C8FE0",
+    "FFD98A",
+    "E58FB1",
+    "7CC4B8"
+   ]
+  },
+  {
+   "name": "Deep lake",
+   "text": "FFFFFF",
+   "back": "14213F",
+   "text2": "C3D0EE",
+   "back2": "203158",
+   "accents": [
+    "86A9FF",
+    "B9502B",
+    "1C7E70",
+    "8D6B0F",
+    "B3A0FF",
+    "2D7CA8"
+   ]
+  }
+ ],
+ "fonts": {
+  "head": "Trebuchet MS",
+  "body": "Candara"
+ },
+ "look": {
+  "title": 34,
+  "text": 22,
+  "bold": true,
+  "mark": "none",
+  "accent": "accent1",
+  "fill": "soft",
+  "corner": 28,
+  "icon": "circle",
+  "steps": "path",
+  "dashed": true,
+  "table": "header",
+  "many": false
+ },
+ "decor": [
+  {
+   "kind": "waves",
+   "on": [
+    "title"
+   ],
+   "at": [
+    0,
+    400,
+    1280,
+    320
+   ],
+   "count": 1.2,
+   "depth": 46,
+   "colors": [
+    "accent6@45",
+    "accent1@55",
+    "accent1"
+   ]
+  },
+  {
+   "kind": "circle",
+   "on": [
+    "title"
+   ],
+   "at": [
+    960,
+    90,
+    190,
+    190
+   ],
+   "color": "accent4"
+  },
+  {
+   "kind": "icons",
+   "on": [
+    "title"
+   ],
+   "names": [
+    "cloud",
+    "sailboat"
+   ],
+   "places": [
+    [
+     760,
+     110,
+     130
+    ],
+    [
+     880,
+     330,
+     170
+    ]
+   ],
+   "colors": [
+    "accent6",
+    "accent2"
+   ],
+   "weight": 1.5
+  },
+  {
+   "kind": "waves",
+   "on": [
+    "section"
+   ],
+   "at": [
+    0,
+    430,
+    1280,
+    290
+   ],
+   "count": 1.4,
+   "depth": 40,
+   "colors": [
+    "accent2@40",
+    "accent2@60",
+    "accent2"
+   ]
+  },
+  {
+   "kind": "waves",
+   "on": [
+    "inside",
+    "quote"
+   ],
+   "not": [
+    "picture"
+   ],
+   "at": [
+    0,
+    644,
+    1280,
+    76
+   ],
+   "count": 2,
+   "depth": 12,
+   "colors": [
+    "accent6@35",
+    "accent1@30"
+   ]
+  },
+  {
+   "kind": "waves",
+   "on": [
+    "closing"
+   ],
+   "at": [
+    0,
+    440,
+    1280,
+    280
+   ],
+   "count": 1.2,
+   "depth": 44,
+   "colors": [
+    "accent3@40",
+    "accent3@60",
+    "accent3"
+   ]
+  }
+ ],
+ "pages": {
+  "*": {
+   "title": {
+    "at": [
+     80,
+     46,
+     1120,
+     90
+    ]
+   },
+   "area": [
+    80,
+    160,
+    1120,
+    460
+   ]
+  },
+  "title": {
+   "title": {
+    "at": [
+     80,
+     110,
+     700,
+     170
+    ],
+    "size": 58
+   },
+   "texts": [
     {
-      "page": "content",
-      "title": "What you can do afterwards",
-      "show": {
-        "kind": "cards",
-        "items": [
-          {"icon": "eye", "head": "Understand", "text": "Explain the subject to a colleague in two minutes"},
-          {"icon": "wrench", "head": "Do", "text": "Carry out the most common task without help"},
-          {"icon": "life-buoy", "head": "Help yourself", "text": "Know where to look when something goes wrong"}
-        ]
-      }
-    },
-    {
-      "page": "content",
-      "title": "Our day",
-      "show": {
-        "kind": "list",
-        "columns": 2,
-        "items": [
-          {"sign": "9:00", "head": "Who is here", "text": "Names and expectations"},
-          {"sign": "9:30", "head": "First part", "text": "The basics, with examples"},
-          {"sign": "11:00", "head": "Exercise", "text": "In groups of three"},
-          {"sign": "12:00", "head": "Lunch", "text": "One hour"},
-          {"sign": "13:00", "head": "Second part", "text": "Difficult cases"},
-          {"sign": "15:00", "head": "Questions", "text": "And what comes next"}
-        ]
-      }
-    },
-    {"page": "section", "title": "Part one: the basics", "text": "What everybody should have seen once"},
-    {
-      "page": "content",
-      "title": "How it works",
-      "show": {
-        "kind": "steps",
-        "items": [
-          {"head": "Prepare", "text": "Put everything ready"},
-          {"head": "Try", "text": "Do it once, slowly"},
-          {"head": "Check", "text": "Compare with the example"},
-          {"head": "Repeat", "text": "Until it feels easy"}
-        ]
-      }
-    },
-    {
-      "page": "picture",
-      "title": "Look closely",
-      "text": "Put a picture of the real thing here: a machine, a form, a place.\nAsk what people see before you explain it."
-    },
-    {
-      "page": "content",
-      "title": "Exercise in groups",
-      "text": "Read the case on your sheet: 5 minutes\nWrite down two ways to solve it: 10 minutes\nChoose one and say why: 5 minutes",
-      "show": {
-        "kind": "numbers",
-        "style": "down",
-        "items": [{"value": "3", "text": "people in a group"}, {"value": "20", "text": "minutes in all"}, {"value": "1", "text": "answer from each group"}]
-      }
-    },
-    {
-      "page": "closing",
-      "title": "Take this home",
-      "text": "The one sentence you should remember\nThe first thing to do tomorrow\nWhere to find the slides and whom to ask"
+     "at": [
+      80,
+      296,
+      640,
+      90
+     ],
+     "size": 22,
+     "color": "tx2"
     }
-  ]
+   ]
+  },
+  "section": {
+   "title": {
+    "at": [
+     80,
+     150,
+     1000,
+     150
+    ],
+    "size": 52
+   },
+   "texts": [
+    {
+     "at": [
+      80,
+      316,
+      900,
+      80
+     ],
+     "size": 22,
+     "color": "tx2"
+    }
+   ]
+  },
+  "quote": {
+   "title": {
+    "at": [
+     170,
+     130,
+     940,
+     250
+    ]
+   },
+   "texts": [
+    {
+     "at": [
+      170,
+      400,
+      940,
+      50
+     ]
+    }
+   ]
+  },
+  "closing": {
+   "title": {
+    "at": [
+     80,
+     110,
+     900,
+     130
+    ],
+    "size": 54
+   },
+   "texts": [
+    {
+     "at": [
+      80,
+      256,
+      820,
+      170
+     ],
+     "size": 22
+    }
+   ]
+  }
+ },
+ "slides": [
+  {
+   "page": "title",
+   "title": "Welcome aboard",
+   "text": "Subject of the training\nYour name and the date"
+  },
+  {
+   "page": "content",
+   "title": "What you can do afterwards",
+   "show": {
+    "kind": "cards",
+    "items": [
+     {
+      "icon": "eye",
+      "head": "Understand",
+      "text": "Explain the subject to a colleague in two minutes"
+     },
+     {
+      "icon": "wrench",
+      "head": "Do",
+      "text": "Carry out the most common task without help"
+     },
+     {
+      "icon": "life-buoy",
+      "head": "Help yourself",
+      "text": "Know where to look when something goes wrong"
+     }
+    ]
+   }
+  },
+  {
+   "page": "content",
+   "title": "Our day",
+   "show": {
+    "kind": "list",
+    "columns": 2,
+    "items": [
+     {
+      "sign": "9:00",
+      "head": "Who is here",
+      "text": "Names and expectations"
+     },
+     {
+      "sign": "9:30",
+      "head": "First part",
+      "text": "The basics, with examples"
+     },
+     {
+      "sign": "11:00",
+      "head": "Exercise",
+      "text": "In groups of three"
+     },
+     {
+      "sign": "12:00",
+      "head": "Lunch",
+      "text": "One hour"
+     },
+     {
+      "sign": "13:00",
+      "head": "Second part",
+      "text": "Difficult cases"
+     },
+     {
+      "sign": "15:00",
+      "head": "Questions",
+      "text": "And what comes next"
+     }
+    ]
+   }
+  },
+  {
+   "page": "section",
+   "title": "Part one: the basics",
+   "text": "What everybody should have seen once"
+  },
+  {
+   "page": "content",
+   "title": "How it works",
+   "show": {
+    "kind": "steps",
+    "items": [
+     {
+      "head": "Prepare",
+      "text": "Put everything ready"
+     },
+     {
+      "head": "Try",
+      "text": "Do it once, slowly"
+     },
+     {
+      "head": "Check",
+      "text": "Compare with the example"
+     },
+     {
+      "head": "Repeat",
+      "text": "Until it feels easy"
+     }
+    ]
+   }
+  },
+  {
+   "page": "picture",
+   "title": "Look closely",
+   "text": "Put a picture of the real thing here: a machine, a form, a place.\nAsk what people see before you explain it."
+  },
+  {
+   "page": "content",
+   "title": "Exercise in groups",
+   "text": "Read the case on your sheet: 5 minutes\nWrite down two ways to solve it: 10 minutes\nChoose one and say why: 5 minutes",
+   "show": {
+    "kind": "numbers",
+    "style": "down",
+    "items": [
+     {
+      "value": "3",
+      "text": "people in a group"
+     },
+     {
+      "value": "20",
+      "text": "minutes in all"
+     },
+     {
+      "value": "1",
+      "text": "answer from each group"
+     }
+    ]
+   }
+  },
+  {
+   "page": "closing",
+   "title": "Take this home",
+   "text": "The one sentence you should remember\nThe first thing to do tomorrow\nWhere to find the slides and whom to ask"
+  }
+ ]
 }

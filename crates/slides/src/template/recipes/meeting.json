@@ -1,0 +1,42 @@
+{
+  "name": "Meeting",
+  "about": "For whoever leads a meeting: agenda with times, status, one topic to decide with its options, decisions and who does what by when.",
+  "good_for": ["meeting", "agenda", "minutes", "team meeting", "committee", "decision", "kick-off"],
+  "style": "quiet, calendar grid, cyan on white",
+  "colors": [
+    {"name": "Calendar", "text": "1A2530", "back": "FFFFFF", "text2": "596875", "back2": "F1F5F7", "accents": ["0E7490", "CBD6DC", "44545F", "7FB3C2", "E3EAED", "8795A0"]},
+    {"name": "Moss", "text": "1F281E", "back": "FFFFFF", "text2": "5C6A59", "back2": "F2F5F0", "accents": ["3F7D35", "CED9CA", "48573F", "9BBF92", "E4EAE1", "879383"]},
+    {"name": "Violet", "text": "231F33", "back": "FFFFFF", "text2": "635E78", "back2": "F4F3F8", "accents": ["5B47B5", "D3CFE4", "4C4766", "A99FDC", "E7E5F0", "8B87A0"]},
+    {"name": "Evening", "text": "F1F6F8", "back": "13202A", "text2": "B2C2CC", "back2": "1F2F3B", "accents": ["5CC4DD", "3A4D5A", "C7D5DC", "2E7486", "2A3B47", "8398A4"]}
+  ],
+  "fonts": {"head": "Segoe UI Semibold", "body": "Segoe UI"},
+  "look": {"title": 32, "text": 22, "mark": "none", "accent": "accent1", "many": false, "fill": "none", "corner": 6, "icon": "square", "steps": "path", "table": "lines"},
+  "decor": [
+    {"kind": "rect", "on": ["title"], "at": [760, 0, 520, 720], "color": "back2"},
+    {"kind": "rect", "on": ["title"], "at": [800, 80, 140, 100], "corner": 6, "color": "back"}, {"kind": "rect", "on": ["title"], "at": [960, 80, 140, 100], "corner": 6, "color": "back"}, {"kind": "rect", "on": ["title"], "at": [1120, 80, 140, 100], "corner": 6, "color": "accent2"},
+    {"kind": "rect", "on": ["title"], "at": [800, 200, 140, 100], "corner": 6, "color": "accent2"}, {"kind": "rect", "on": ["title"], "at": [960, 200, 140, 100], "corner": 6, "color": "accent1"}, {"kind": "rect", "on": ["title"], "at": [1120, 200, 140, 100], "corner": 6, "color": "back"},
+    {"kind": "rect", "on": ["title"], "at": [800, 320, 140, 100], "corner": 6, "color": "back"}, {"kind": "rect", "on": ["title"], "at": [960, 320, 140, 100], "corner": 6, "color": "back"}, {"kind": "rect", "on": ["title"], "at": [1120, 320, 140, 100], "corner": 6, "color": "back"},
+    {"kind": "rect", "on": ["title"], "at": [800, 440, 140, 100], "corner": 6, "color": "back"}, {"kind": "rect", "on": ["title"], "at": [960, 440, 140, 100], "corner": 6, "color": "accent2"}, {"kind": "rect", "on": ["title"], "at": [1120, 440, 140, 100], "corner": 6, "color": "back"},
+    {"kind": "rect", "on": ["title"], "at": [800, 560, 140, 100], "corner": 6, "color": "back"}, {"kind": "rect", "on": ["title"], "at": [960, 560, 140, 100], "corner": 6, "color": "back"}, {"kind": "rect", "on": ["title"], "at": [1120, 560, 140, 100], "corner": 6, "color": "back"},
+    {"kind": "icons", "on": ["title"], "names": ["check"], "places": [[1000, 220, 60]], "colors": ["back"], "weight": 2.4},
+    {"kind": "rect", "on": ["section", "closing", "quote"], "at": [0, 0, 40, 720], "color": "accent1"},
+    {"kind": "rect", "on": ["inside"], "not": ["picture"], "at": [0, 52, 40, 72], "color": "accent1"}
+  ],
+  "pages": {
+    "*": {"title": {"at": [80, 46, 1120, 84]}, "area": [80, 160, 1120, 470]},
+    "title": {"title": {"at": [80, 200, 620, 190], "size": 54}, "texts": [{"at": [80, 410, 600, 120], "size": 20, "color": "text2"}]},
+    "section": {"title": {"at": [110, 260, 900, 150]}, "texts": [{"at": [110, 424, 900, 90], "size": 22, "color": "text2"}]},
+    "closing": {"title": {"at": [110, 150, 1000, 130]}, "texts": [{"at": [110, 300, 1000, 270], "size": 24, "bullets": true}]}
+  },
+  "slides": [
+    {"page": "title", "title": "Team meeting", "text": "Day, time and room\nInvited: names or teams"},
+    {"page": "content", "title": "One hour, four topics", "show": {"kind": "list", "items": [
+      {"sign": "9:00", "head": "What happened since last time", "text": "Everybody, one minute each"}, {"sign": "9:15", "head": "Numbers of the month", "text": "Report, no discussion"}, {"sign": "9:25", "head": "New opening hours", "text": "To be decided today"}, {"sign": "9:50", "head": "Who does what", "text": "Tasks and dates"}]}},
+    {"page": "content", "title": "Eight of eleven tasks are done", "text": "Late: new price list, waits for the printer\nLate: training plan, now due on Friday\nDropped: summer party, no date found", "show": {"kind": "chart", "type": "doughnut", "names": ["Done", "Late", "Dropped"], "series": [{"name": "Tasks", "values": [8, 2, 1]}]}},
+    {"page": "content", "title": "Three ways to open longer", "show": {"kind": "table", "rows": [["", "Late on Thursday", "Every Saturday", "As today"], ["Customers who ask for it", "46 %", "38 %", "16 %"], ["Extra hours a week", "4", "6", "0"], ["Cost in a month", "900", "1,700", "0"], ["Needed people", "2", "3", "0"]]}},
+    {"page": "content", "title": "Decided today", "show": {"kind": "list", "items": [
+      {"icon": "check", "head": "Open until eight on Thursday", "text": "From the first of next month, for three months on trial"}, {"icon": "check", "head": "Saturday stays closed", "text": "To be looked at again in spring"}, {"icon": "circle-question-mark", "head": "Still open: who covers illness", "text": "Proposal at the next meeting"}]}},
+    {"page": "content", "title": "Who does what, by when", "show": {"kind": "table", "rows": [["Task", "Who", "By when"], ["New sign on the door", "Name", "28 May"], ["Plan for Thursday evenings", "Name", "30 May"], ["Tell the customers", "Name", "1 June"], ["Count the visitors", "Name", "Every Thursday"]]}},
+    {"page": "closing", "title": "Next meeting", "text": "Day, time and room\nTopics can be sent in until the day before\nThe minutes come today by e-mail"}
+  ]
+}

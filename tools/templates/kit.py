@@ -351,16 +351,19 @@ class Draw:
     def table(self, x, y, widths, rows, height=36, sz=14, style="{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}", al=(), last=False,
               first=False, bands=True, pad=10):
         n = self.id()
+        thin = style == "{9D7B26C5-4107-4FEC-AEDC-1716B250A1EF}"
+        bands = bands and not thin
         grid = "".join(f'<a:gridCol w="{emu(w)}"/>' for w in widths)
         body = ""
         for r in rows:
             cells = ""
             for i, t in enumerate(r):
+                rule = f'<a:lnB w="9525"><a:solidFill>{clr("tx1@22")}</a:solidFill></a:lnB>' if thin and r is not rows[0] and r is not rows[-1] else ""
                 a = al[i] if i < len(al) else "l"
                 ps = "".join(Para(line, sz=sz, al=a).xml(self.deck.lang) for line in t.split("\n"))
                 cells += (
                     f"<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>{ps}</a:txBody>"
-                    f'<a:tcPr marL="{emu(pad * (3 if i and a == "l" and i <= len(al) and al[i - 1] == "r" else 1))}" marR="{emu(pad)}" marT="{emu(5)}" marB="{emu(5)}" anchor="ctr"/></a:tc>'
+                    f'<a:tcPr marL="{emu(pad * (3 if i and a == "l" and i <= len(al) and al[i - 1] == "r" else 1))}" marR="{emu(pad)}" marT="{emu(5)}" marB="{emu(5)}" anchor="ctr">{rule}</a:tcPr></a:tc>'
                 )
             body += f'<a:tr h="{emu(height)}">{cells}</a:tr>'
         flags = 'firstRow="1"' + (' firstCol="1"' if first else "") + (' lastRow="1"' if last else "") + (' bandRow="1"' if bands else "")
@@ -374,7 +377,7 @@ class Draw:
     def chart(self, x, y, w, h, kind, names, series, **more):
         """See `chart_xml`."""
         n = self.id()
-        rid = self.deck.chart_part(chart_xml(kind, names, series, **more), names, series)
+        rid = self.deck.chart_part(chart_xml(kind, names, series, more_sets=[s for _, s in self.deck.sets], **more), names, series)
         self.add(
             f'<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{n}" name="Chart {n}" descr="Chart"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>'
             f'<p:xfrm><a:off x="{emu(x)}" y="{emu(y)}"/><a:ext cx="{emu(w)}" cy="{emu(h)}"/></p:xfrm><a:graphic>'
@@ -611,7 +614,7 @@ def icon(name):
 
 
 def chart_xml(kind, names, series, colors=None, sz=12, legend=None, labels=False, fmt="General", gap=60, grid=True, axis=True,
-              smooth=False, hole=62, many=False, text="tx1", top=None):
+              smooth=False, hole=62, many=False, text="tx1", top=None, more_sets=()):
     """kind: col, colstack, bar, line, area, pie, doughnut. `series` are
     (name, numbers); `many` gives every bar of the only series its color."""
     colors = colors or [f"accent{i}" for i in (1, 2, 3, 4, 5, 6)]
@@ -656,7 +659,17 @@ def chart_xml(kind, names, series, colors=None, sz=12, legend=None, labels=False
             for k in range(n):
                 extra = '<c:invertIfNegative val="0"/>' if not round_ else ""
                 ser += f'<c:dPt><c:idx val="{k}"/>{extra}<c:bubble3D val="0"/>{paint(colors[k % len(colors)])}</c:dPt>'
-        if labels:
+        if labels and round_:
+            sets = more_sets
+            each = ""
+            for k in range(n):
+                fill = colors[k % len(colors)]
+                ink = max(("bg1", "tx1"), key=lambda v: min(contrast(rgb_of(v, s), rgb_of(fill, s)) for s in sets)) if sets else "bg1"
+                spot = '<c:dLblPos val="inEnd"/>' if kind == "pie" else ""
+                each += (f'<c:dLbl><c:idx val="{k}"/><c:numFmt formatCode="0%" sourceLinked="0"/><c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>{words(sz, ink, 1)}{spot}<c:showLegendKey val="0"/><c:showVal val="0"/>'
+                         '<c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="1"/><c:showBubbleSize val="0"/></c:dLbl>')
+            ser += labels_xml(True, {"pie": "inEnd"}.get(kind), True).replace("<c:dLbls>", "<c:dLbls>" + each)
+        elif labels:
             place = {"col": "outEnd", "bar": "outEnd", "line": "t", "colstack": "ctr", "pie": "inEnd"}.get(kind)
             ser += labels_xml(True, place, round_)
         ser += f'<c:cat><c:strRef><c:f>Sheet1!$A$2:$A${n + 1}</c:f><c:strCache><c:ptCount val="{n}"/>{cats}</c:strCache></c:strRef></c:cat>'

@@ -226,11 +226,11 @@ def timeline(deck, d, s, x, y, w, h):
     cw = w / n
     both = n > 4
     tw = cw * (1.7 if both else 1) - 24
-    room = h / 2 - 34 if both else h - 80
-    ds, dh = texts(deck, items, "date", tw, 18, 11, 40, True)
-    hs, hh = whole(deck, items, "head", tw, 22, 12, 72)
-    ts, th = texts(deck, items, "text", tw, 18, 12, room - dh - hh - 10)
-    mid = y + h / 2 if both else y + 40
+    room = h / 2 - 34 if both else h * 0.72 - 40
+    ds, dh = texts(deck, items, "date", tw, 18 if both else 22, 11, 44, True)
+    hs, hh = whole(deck, items, "head", tw, 22 if both else 26, 12, 84)
+    ts, th = texts(deck, items, "text", tw, 18 if both else 21, 12, room - dh - hh - 10)
+    mid = y + h / 2 if both else y + h * 0.28
     d.rect(x, mid - 3, w, 6, deck.look["accent"], name="Time line")
     inks = same_ink(deck, d, n, x, y, w, h, ds, True)
     for i, item in enumerate(items):
@@ -340,6 +340,62 @@ def cycle(deck, d, s, x, y, w, h):
         d.text(cx - mw / 2, cy - 50, mw, 100, s["middle"], 22, "tx1", al="ctr", anchor="ctr", font="head", name="Middle")
 
 
+def board(deck, d, s, x, y, w, h):
+    """"items" as boxes of different sizes in a grid of four: "wide" 1 to 4,
+    "high" 1 or 2; each a "value" with "text", a "chart", or "head" and "text"."""
+    items = s["items"][:10]
+    gap = 18
+    taken, places = set(), []
+    for item in items:
+        a, b = max(1, min(4, item.get("wide", 1))), max(1, min(2, item.get("high", 1)))
+        r = c = 0
+        while c + a > 4 or any((r + i, c + k) in taken for i in range(b) for k in range(a)):
+            c += 1
+            if c + a > 4:
+                r, c = r + 1, 0
+        taken |= {(r + i, c + k) for i in range(b) for k in range(a)}
+        places.append((r, c, a, b))
+    rows = max(r + b for r, c, a, b in places)
+    cw, rh = (w - 3 * gap) / 4, min(260, (h - gap * (rows - 1)) / rows)
+    pad = 20
+    inner = lambda p: (p[2] * (cw + gap) - gap - 2 * pad, p[3] * (rh + gap) - gap - 2 * pad)
+    hs = min([whole(deck, [i], "head", inner(p)[0], 18, 12, 52)[0] for i, p in zip(items, places) if i.get("head")] + [18])
+    vs = min([whole(deck, [i], "value", inner(p)[0], 44, 18, inner(p)[1] * 0.5)[0] for i, p in zip(items, places) if i.get("value")] + [44])
+    from recipe import tall
+    def body(i, p, z):
+        used = (tall(i["value"], inner(p)[0], vs, deck.head, True) + 4 if i.get("value") else 0) + (tall(i["head"], inner(p)[0], hs, deck.head, True) + 6 if i.get("head") else 0)
+        return used + tall(i.get("text", ""), inner(p)[0], z, deck.body, False, 1, 3) <= inner(p)[1] + 4
+    ts = 18
+    while ts > 12 and not all(body(i, p, ts) for i, p in zip(items, places) if not i.get("chart")):
+        ts -= 1
+    for n, (item, p) in enumerate(zip(items, places)):
+        r, c, a, b = p
+        px, py, (iw, ih) = x + c * (cw + gap), y + r * (rh + gap), inner(p)
+        full = item.get("strong")
+        ink = "tx1"
+        if full:
+            col = deck.look["accent"]
+            d.round(px, py, iw + 2 * pad, ih + 2 * pad, deck.look["corner"], col, name="Box") if deck.look["corner"] else d.rect(px, py, iw + 2 * pad, ih + 2 * pad, col, name="Box")
+            ink = on(deck, col)
+        else:
+            ink = panel(deck, d, px, py, iw + 2 * pad, ih + 2 * pad, 0)
+        ty = py + pad
+        if item.get("head"):
+            hh = tall(item["head"], iw, hs, deck.head, True)
+            d.text(px + pad, ty, iw, hh, item["head"], hs, ink, font="head", b=deck.look["bold"] or None, name="Heading")
+            ty += hh + 6
+        if item.get("chart"):
+            chart(deck, d, item["chart"] | dict(size=13), px + pad - 6, ty, iw + 12, py + pad + ih - ty + 6)
+            continue
+        if item.get("value"):
+            vh = tall(item["value"], iw, vs, deck.head, True)
+            c_ = ink if full else deck.ink(d, deck.look["accent"], px + pad, ty, iw, vh, vs)
+            d.text(px + pad, ty, iw, vh, item["value"], vs, c_, font="head", anchor="ctr", name="Value")
+            ty += vh + 4
+        if item.get("text"):
+            d.text(px + pad, ty, iw, py + pad + ih - ty, [Para(t, sz=ts, color=ink, after=3) for t in item["text"].split("\n")], ts, ink)
+
+
 STYLES = dict(lines=["{9D7B26C5-4107-4FEC-AEDC-1716B250A1EF}", "{3B4B98B0-60AC-42C2-AFA5-B58CD77FA1E5}", "{0E3FDE45-AF77-4B5C-9715-49D594BDF05E}"],
               header=["{7E9639D4-E3E2-4D34-9284-5A2195B3D0D7}", "{69012ECD-51FC-41F1-AA8D-1B2483CD663E}", "{72833802-FEF1-4C79-8D5D-14CF1EAF98D9}"],
               grid=["{616DA210-FB5B-4158-B5E0-FEB733F419BA}", "{BC89EF96-8CEA-46FF-86C4-4CE0E7609802}", "{5DA37D80-6434-44D0-A028-1B22A696006F}"])
@@ -374,7 +430,10 @@ def chart(deck, d, s, x, y, w, h):
     """"type" (col, colstack, bar, line, area, pie, doughnut), "names" and
     "series": a name and its numbers."""
     series = [(v["name"], v["values"]) for v in s["series"]]
-    kind = s.get("type", "col")
+    kind = {"stacked": "colstack"}.get(s.get("type", "col"), s.get("type", "col"))
+    if s.get("source"):
+        d.text(x, y + h - 24, w, 24, s["source"], 12, "tx2", anchor="b", name="Source")
+        h -= 26
     many = len(series) > 1 or kind in ("pie", "doughnut")
     a = int(deck.look["accent"][-1])
     order = [f"accent{(a - 1 + k) % 6 + 1}" for k in range(6)]
@@ -382,4 +441,12 @@ def chart(deck, d, s, x, y, w, h):
             labels=s.get("labels", not many or kind in ("pie", "doughnut")), fmt=s.get("format", "General"), axis=s.get("axis", many or kind in ("line", "area")), many=s.get("many", False), grid=s.get("axis", many or kind in ("line", "area")))
 
 
-BLOCKS = dict(cards=cards, steps=steps, numbers=numbers, timeline=timeline, plan=plan, list=list_, circle=cycle, table=table, chart=chart)
+def picture(deck, d, s, x, y, w, h):
+    below = 44 if s.get("text") else 0
+    d.round(x, y, w, h - below, deck.look["corner"] or 0.01, "bg2", ("tx1@40", 1.5, "dash"), name="Picture goes here")
+    d.icon("image", x + w / 2, y + (h - below) / 2, min(72, (h - below) / 2), "tx1@60", 1.5)
+    if below:
+        d.text(x, y + h - 38, w, 38, s["text"], 18, "tx2", al="ctr")
+
+
+BLOCKS = dict(picture=picture, board=board, cards=cards, steps=steps, numbers=numbers, timeline=timeline, plan=plan, list=list_, circle=cycle, table=table, chart=chart)
