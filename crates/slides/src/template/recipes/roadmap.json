@@ -1,23 +1,95 @@
 {
   "name": "Roadmap",
-  "note": "Plans and dates, drawn like a metro map",
-  "words": "timeline plan schedule project milestones gantt",
+  "about": "For project leads who show when what is ready: a time line of the year, who works on what, how far the work is and what could delay it.",
+  "good_for": ["roadmap", "project plan", "schedule", "milestones", "yearly overview", "status meeting"],
+  "style": "metro map, colored lines, white",
   "colors": [
-    {"name": "Metro", "text": "1B2430", "back": "FFFFFF", "text2": "4A5868", "back2": "F0F3F6", "accents": ["D7263D", "1B75BC", "1B9E5A", "F39C12", "7D4FB0", "138D9E"]},
-    {"name": "Harbor line", "text": "12263A", "back": "F7FAFC", "text2": "3E5C76", "back2": "E6EEF4", "accents": ["0B6E99", "F2994A", "27A08B", "D9534F", "5B6EC7", "7A8FA3"]},
-    {"name": "Pastel", "text": "2D2A32", "back": "FFFCF7", "text2": "6B6470", "back2": "F5EFE6", "accents": ["E07A5F", "6B8FB3", "81B29A", "F2B653", "9C84C2", "5FA8A8"]},
-    {"name": "Night line", "text": "F5F7FA", "back": "17202B", "text2": "B8C4D1", "back2": "243140", "accents": ["C9303F", "2A78B8", "23885A", "B9720F", "8560B8", "1A7F8E"]}
+    {
+      "name": "Metro",
+      "text": "1B2430",
+      "back": "FFFFFF",
+      "text2": "4A5868",
+      "back2": "F0F3F6",
+      "accents": ["D7263D", "1B75BC", "1B9E5A", "F39C12", "7D4FB0", "138D9E"]
+    },
+    {
+      "name": "Harbor line",
+      "text": "12263A",
+      "back": "F7FAFC",
+      "text2": "3E5C76",
+      "back2": "E6EEF4",
+      "accents": ["0B6E99", "F2994A", "27A08B", "D9534F", "5B6EC7", "7A8FA3"]
+    },
+    {
+      "name": "Pastel",
+      "text": "2D2A32",
+      "back": "FFFCF7",
+      "text2": "6B6470",
+      "back2": "F5EFE6",
+      "accents": ["E07A5F", "6B8FB3", "81B29A", "F2B653", "9C84C2", "5FA8A8"]
+    },
+    {
+      "name": "Night line",
+      "text": "F5F7FA",
+      "back": "17202B",
+      "text2": "B8C4D1",
+      "back2": "243140",
+      "accents": ["F2707C", "5FB0F0", "4CC38A", "A8680C", "B795E8", "4FC0CF"]
+    }
   ],
   "fonts": {"head": "Franklin Gothic Medium", "body": "Segoe UI"},
   "look": {"title": 34, "text": 20, "mark": "none", "accent": "accent1", "fill": "none", "corner": 16, "icon": "ring", "steps": "path", "table": "lines"},
   "decor": [
-    {"kind": "track", "on": ["title", "closing"], "color": "accent4", "width": 16, "stops": [[1290, 560], [1000, 560], [900, 460], [900, 250], [1010, 140], [1290, 140]], "stations": [0.2, 0.52, 0.85]},
-    {"kind": "track", "on": ["title", "closing"], "color": "accent3", "width": 16, "stops": [[760, -10], [760, 330], [850, 420], [1290, 420]], "stations": [0.2, 0.75]},
-    {"kind": "track", "on": ["title", "closing"], "color": "accent2", "width": 16, "stops": [[1100, 730], [1100, 330], [1010, 240], [640, 240], [540, 140], [540, -10]], "stations": [0.16, 0.5, 0.74]},
-    {"kind": "track", "on": ["title", "closing"], "color": "accent1", "width": 16, "stops": [[-10, 600], [660, 600], [810, 450], [810, 90], [900, 40], [1290, 40]], "stations": [0.05, 0.2, 0.35, 0.62, 0.84]},
-    {"kind": "track", "on": ["section"], "color": "accent1", "width": 16, "stops": [[-10, 560], [840, 560], [960, 440], [960, -10]], "stations": [0.08, 0.3, 0.72]},
+    {
+      "kind": "track",
+      "on": ["title", "closing"],
+      "color": "accent4",
+      "width": 16,
+      "stops": [[1290, 560], [1000, 560], [900, 460], [900, 250], [1010, 140], [1290, 140]],
+      "stations": [0.2, 0.52, 0.85]
+    },
+    {
+      "kind": "track",
+      "on": ["title", "closing"],
+      "color": "accent3",
+      "width": 16,
+      "stops": [[760, -10], [760, 330], [850, 420], [1290, 420]],
+      "stations": [0.2, 0.75]
+    },
+    {
+      "kind": "track",
+      "on": ["title", "closing"],
+      "color": "accent2",
+      "width": 16,
+      "stops": [[1100, 730], [1100, 330], [1010, 240], [640, 240], [540, 140], [540, -10]],
+      "stations": [0.16, 0.5, 0.74]
+    },
+    {
+      "kind": "track",
+      "on": ["title", "closing"],
+      "color": "accent1",
+      "width": 16,
+      "stops": [[-10, 600], [660, 600], [810, 450], [810, 90], [900, 40], [1290, 40]],
+      "stations": [0.05, 0.2, 0.35, 0.62, 0.84]
+    },
+    {
+      "kind": "track",
+      "on": ["section"],
+      "color": "accent1",
+      "width": 16,
+      "stops": [[-10, 560], [840, 560], [960, 440], [960, -10]],
+      "stations": [0.08, 0.3, 0.72]
+    },
     {"kind": "track", "on": ["section"], "color": "accent2", "width": 16, "stops": [[1290, 300], [1080, 300], [1080, 730]], "stations": [0.45]},
-    {"kind": "track", "on": ["inside"], "not": ["picture"], "color": "accent1", "width": 9, "stops": [[-10, 640], [30, 640], [30, 95], [70, 95]], "stations": [1]},
+    {
+      "kind": "track",
+      "on": ["inside"],
+      "not": ["picture"],
+      "color": "accent1",
+      "width": 9,
+      "stops": [[-10, 640], [30, 640], [30, 95], [70, 95]],
+      "stations": [1]
+    },
     {"kind": "track", "on": ["quote"], "color": "accent2", "width": 16, "stops": [[-10, 90], [1190, 90], [1190, 730]], "stations": [0.1, 0.5, 0.9]}
   ],
   "pages": {
@@ -28,15 +100,75 @@
   },
   "slides": [
     {"page": "title", "title": "Roadmap", "text": "Name of the project or product\nPeriod, such as January to December"},
-    {"page": "content", "title": "Where we go this year", "show": {"kind": "timeline", "items": [
-      {"date": "January", "head": "Start", "text": "Team and aims are fixed"}, {"date": "March", "head": "First design", "text": "Shown to ten users"}, {"date": "May", "head": "Test version", "text": "In use at two places"}, {"date": "August", "head": "Everything works", "text": "Nothing new is added after this"}, {"date": "October", "head": "Training", "text": "All teams learn to use it"}, {"date": "December", "head": "Opening", "text": "Ready for everybody"}]}},
-    {"page": "content", "title": "Who works on what, and when", "show": {"kind": "plan", "periods": ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"], "rows": [
-      {"name": "Design", "bars": [["Interviews", 0, 1], ["Drafts and tests", 2, 5]]}, {"name": "Technology", "bars": [["Base", 1, 4], ["Features", 5, 8]]}, {"name": "Content", "bars": [["Texts", 3, 6], ["Translation", 7, 9]]}, {"name": "People", "bars": [["Training", 8, 10], ["Opening", 11, 11]]}]}},
+    {
+      "page": "content",
+      "title": "Where we go this year",
+      "show": {
+        "kind": "timeline",
+        "items": [
+          {"date": "January", "head": "Start", "text": "Team and aims are fixed"},
+          {"date": "March", "head": "First design", "text": "Shown to ten users"},
+          {"date": "May", "head": "Test version", "text": "In use at two places"},
+          {"date": "August", "head": "Everything works", "text": "Nothing new is added after this"},
+          {"date": "October", "head": "Training", "text": "All teams learn to use it"},
+          {"date": "December", "head": "Opening", "text": "Ready for everybody"}
+        ]
+      }
+    },
+    {
+      "page": "content",
+      "title": "Who works on what, and when",
+      "show": {
+        "kind": "plan",
+        "periods": ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
+        "rows": [
+          {"name": "Design", "bars": [{"text": "Ask users", "from": 1, "to": 2}, {"text": "Drafts and tests", "from": 3, "to": 6}]},
+          {"name": "Technology", "bars": [{"text": "Base", "from": 2, "to": 5}, {"text": "Features", "from": 6, "to": 9}]},
+          {"name": "Content", "bars": [{"text": "Texts", "from": 4, "to": 7}, {"text": "Translation", "from": 8, "to": 10}]},
+          {"name": "People", "bars": [{"text": "Training", "from": 8, "to": 10}, {"text": "Opening", "from": 11, "to": 12}]}
+        ]
+      }
+    },
     {"page": "section", "title": "First quarter", "text": "What has to be ready before the next stop"},
-    {"page": "content", "title": "Three stops until spring", "show": {"kind": "steps", "items": [
-      {"icon": "users", "head": "Team complete", "text": "All six people start by the middle of January"}, {"icon": "clipboard-check", "head": "Plan agreed", "text": "Scope, money and dates are signed"}, {"icon": "flag", "head": "First version", "text": "Small, but real users can try it"}]}},
-    {"page": "content", "title": "How far we are", "text": "Say what is late, and why, before somebody asks\nName the one thing that needs a decision\nShow the next date", "show": {"kind": "chart", "type": "bar", "names": ["Design", "Technology", "Content", "People"], "series": [["Done in %", [90, 60, 45, 20]]], "many": true, "axis": false, "size": 15}},
-    {"page": "content", "title": "What could delay us", "show": {"kind": "table", "rows": [["Risk", "How likely", "What we do", "Who"], ["A supplier is late", "Medium", "Order two weeks earlier", "Purchasing"], ["Key person leaves", "Low", "Two people know every part", "Team lead"], ["Requirements change", "High", "One review every month", "Project lead"]]}},
+    {
+      "page": "content",
+      "title": "Three stops until spring",
+      "show": {
+        "kind": "steps",
+        "items": [
+          {"icon": "users", "head": "Team complete", "text": "All six people start by the middle of January"},
+          {"icon": "clipboard-check", "head": "Plan agreed", "text": "Scope, money and dates are signed"},
+          {"icon": "flag", "head": "First version", "text": "Small, but real users can try it"}
+        ]
+      }
+    },
+    {
+      "page": "content",
+      "title": "How far we are",
+      "text": "Say what is late, and why, before somebody asks\nName the one thing that needs a decision\nShow the next date",
+      "show": {
+        "kind": "chart",
+        "type": "bar",
+        "names": ["Design", "Technology", "Content", "People"],
+        "series": [{"name": "Done in %", "values": [90, 60, 45, 20]}],
+        "many": true,
+        "axis": false,
+        "size": 15
+      }
+    },
+    {
+      "page": "content",
+      "title": "What could delay us",
+      "show": {
+        "kind": "table",
+        "rows": [
+          ["Risk", "How likely", "What we do", "Who"],
+          ["A supplier is late", "Medium", "Order two weeks earlier", "Purchasing"],
+          ["Key person leaves", "Low", "Two people know every part", "Team lead"],
+          ["Requirements change", "High", "One review every month", "Project lead"]
+        ]
+      }
+    },
     {"page": "closing", "title": "Next stop", "text": "The next date, the place and what you will show there\nWhom to ask: name and e-mail"}
   ]
 }

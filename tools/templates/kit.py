@@ -26,6 +26,8 @@ DECL = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
 REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
 CT = "application/vnd.openxmlformats-officedocument."
 SLOTS = ["dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink"]
+# How recipes call them.
+CALLED = dict(back="bg1", back2="bg2", text="tx1", text2="tx2")
 MAPPED = dict(tx1="dk1", bg1="lt1", tx2="dk2", bg2="lt2")
 
 
@@ -42,6 +44,8 @@ def taken_apart(spec):
     m = SPEC.fullmatch(spec)
     assert m, f"not a color: {spec}"
     name, light, dark, alpha = m.groups()
+    name = CALLED.get(name, name)
+    assert name in SLOTS or name in MAPPED, f"not a color: {spec}"
     return name, int(light or 0), int(dark or 0), int(alpha or 100)
 
 
@@ -356,7 +360,7 @@ class Draw:
                 ps = "".join(Para(line, sz=sz, al=a).xml(self.deck.lang) for line in t.split("\n"))
                 cells += (
                     f"<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>{ps}</a:txBody>"
-                    f'<a:tcPr marL="{emu(pad)}" marR="{emu(pad)}" marT="{emu(5)}" marB="{emu(5)}" anchor="ctr"/></a:tc>'
+                    f'<a:tcPr marL="{emu(pad * (3 if i and a == "l" and i <= len(al) and al[i - 1] == "r" else 1))}" marR="{emu(pad)}" marT="{emu(5)}" marB="{emu(5)}" anchor="ctr"/></a:tc>'
                 )
             body += f'<a:tr h="{emu(height)}">{cells}</a:tr>'
         flags = 'firstRow="1"' + (' firstCol="1"' if first else "") + (' lastRow="1"' if last else "") + (' bandRow="1"' if bands else "")
@@ -528,6 +532,11 @@ def wave(w, h, top, depth, count, phase=0.0):
 _ICONS = {}
 
 
+def has_icon(name):
+    icon("circle")
+    return name in _ICONS
+
+
 def icon(name):
     """Of the set Nexis has: strokes and fills in a square of 24."""
     if not _ICONS:
@@ -558,7 +567,8 @@ def icon(name):
             block()
             block()
             _ICONS[key] = block()
-    data, at = _ICONS[name], 0
+    # One nobody knows is left out.
+    data, at = _ICONS.get(name, b"\0\0"), 0
 
     def number():
         nonlocal at

@@ -1,0 +1,160 @@
+{
+  "name": "Photo album",
+  "about": "For families and friends: pictures of a journey, a birthday or a year on pages that look like a glued album, with room for a few words.",
+  "good_for": ["photo album", "holiday", "birthday", "family", "journey", "class trip", "memories"],
+  "style": "warm paper, taped photos, handwriting",
+  "colors": [
+    {
+      "name": "Kraft",
+      "text": "4A3428",
+      "back": "EFE2CD",
+      "text2": "75563F",
+      "back2": "FFF9EE",
+      "accents": ["C96B4B", "6F9A8D", "E0B04F", "7E93B8", "B8848F", "94A86B"]
+    },
+    {
+      "name": "Sea",
+      "text": "1F3B4D",
+      "back": "DCEAEF",
+      "text2": "456678",
+      "back2": "FBFEFF",
+      "accents": ["3E8FA8", "E89F71", "F0CB69", "6FA89A", "8A95C4", "C9828F"]
+    },
+    {
+      "name": "Garden",
+      "text": "33402B",
+      "back": "E6EBD8",
+      "text2": "5B6B4C",
+      "back2": "FEFFF8",
+      "accents": ["7A9A4F", "D98A6A", "EBC25C", "6E9FA0", "A98FB8", "B9905A"]
+    },
+    {
+      "name": "Black album",
+      "text": "F7F1E6",
+      "back": "26221F",
+      "text2": "D5C7B4",
+      "back2": "3A3430",
+      "accents": ["B45C3E", "4F7B6E", "946E1E", "5F74A0", "A0616F", "66793F"]
+    }
+  ],
+  "fonts": {"head": "Ink Free", "body": "Candara"},
+  "look": {
+    "title": 40,
+    "text": 20,
+    "bold": true,
+    "align": "l",
+    "mark": "none",
+    "accent": "accent1",
+    "fill": "soft",
+    "shadow": 1,
+    "corner": 0,
+    "icon": "circle",
+    "steps": "path",
+    "dashed": true,
+    "table": "lines",
+    "frame": {"border": 14, "bottom": 44, "color": "white", "shadow": true, "tape": "accent3@75"}
+  },
+  "decor": [
+    {"kind": "outline", "on": ["*"], "at": [22, 22, 1236, 676], "color": "text@35", "width": 2, "dash": "dash", "corner": 14},
+    {
+      "kind": "icons",
+      "on": ["title"],
+      "names": ["heart", "sun"],
+      "places": [[90, 130, 70], [470, 566, 70]],
+      "colors": ["accent1", "accent3"],
+      "weight": 1.7
+    },
+    {
+      "kind": "icons",
+      "on": ["section"],
+      "names": ["map-pin", "plane"],
+      "places": [[600, 110, 80], [980, 520, 90]],
+      "colors": ["accent1", "accent2"],
+      "weight": 1.7
+    },
+    {"kind": "icons", "on": ["closing"], "names": ["heart"], "places": [[90, 130, 80]], "colors": ["accent1"], "weight": 1.7}
+  ],
+  "pages": {
+    "*": {"title": {"at": [80, 40, 1120, 84]}, "area": [80, 160, 1120, 460]},
+    "title": {
+      "title": {"at": [80, 220, 520, 200], "size": 66, "line": 95},
+      "texts": [{"at": [80, 434, 500, 100], "size": 22}],
+      "frames": [
+        {"at": [700, 90, 320, 300], "turn": -5, "scene": 1},
+        {"at": [900, 330, 300, 260], "turn": 6, "scene": 0, "colors": {"sky": "accent4~60", "far": "accent2", "near": "accent6", "sun": "accent3"}}
+      ]
+    },
+    "section": {"title": {"at": [190, 230, 900, 150], "size": 60, "align": "ctr"}, "texts": [{"at": [240, 400, 800, 80], "size": 22, "align": "ctr"}]},
+    "picture": {
+      "title": {"at": [790, 160, 410, 110], "anchor": "b"},
+      "texts": [{"at": [790, 284, 410, 330], "size": 20}],
+      "frames": [{"at": [110, 90, 590, 470], "turn": -2, "scene": 0}]
+    },
+    "wide": {
+      "name": "One Picture",
+      "title": {"at": [140, 600, 1000, 76], "align": "ctr"},
+      "frames": [{"at": [170, 50, 940, 486], "scene": 1, "bottom": 14}],
+      "texts": []
+    },
+    "two pictures": {
+      "name": "Two Pictures",
+      "title": {},
+      "frames": [
+        {
+          "at": [110, 180, 470, 350],
+          "turn": -3,
+          "scene": 2,
+          "colors": {"sky": "accent3~60", "far": "accent1@60", "near": "accent1", "sun": "accent3"}
+        },
+        {"at": [690, 180, 470, 350], "turn": 2, "scene": 1, "colors": {"sky": "accent4~60", "far": "accent2", "near": "accent6", "sun": "accent3"}}
+      ],
+      "texts": [{"at": [110, 620, 480, 50], "size": 18, "align": "ctr"}, {"at": [690, 620, 480, 50], "size": 18, "align": "ctr"}]
+    },
+    "four": {
+      "name": "Four Pictures",
+      "title": {},
+      "frames": [
+        {"at": [90, 200, 230, 280], "turn": -3, "scene": 0},
+        {"at": [380, 210, 230, 280], "turn": 2, "scene": 1, "colors": {"sky": "accent4~60", "far": "accent2", "near": "accent6", "sun": "accent3"}},
+        {
+          "at": [670, 200, 230, 280],
+          "turn": -1,
+          "scene": 2,
+          "colors": {"sky": "accent3~60", "far": "accent1@60", "near": "accent1", "sun": "accent3"}
+        },
+        {"at": [960, 210, 230, 280], "turn": 3, "scene": 1, "colors": {"sky": "accent5~60", "far": "accent4", "near": "accent2", "sun": "accent3"}}
+      ],
+      "texts": [{"at": [90, 580, 1100, 80], "size": 20, "align": "ctr"}]
+    },
+    "closing": {
+      "title": {"at": [80, 230, 560, 170], "size": 60},
+      "texts": [{"at": [80, 420, 540, 160], "size": 22}],
+      "frames": [{"at": [760, 120, 400, 400], "turn": 4, "scene": 0}]
+    }
+  },
+  "slides": [
+    {"page": "title", "title": "Our summer", "text": "Where you were, and when\nWho was with you"},
+    {"page": "section", "title": "The first day", "text": "Begin a new part of the album here"},
+    {
+      "page": "picture",
+      "title": "Up early",
+      "text": "Write what one cannot see in the picture: who took it, what was said, how the air smelled.\nClick the picture’s place to put your own there."
+    },
+    {"page": "two pictures", "title": "On the way", "texts": ["Before the rain", "After the rain"]},
+    {"page": "four", "title": "Four of the best", "text": "Choose four that tell a small story, not the four that are sharpest"},
+    {"page": "wide", "title": "The view we walked six hours for"},
+    {
+      "page": "content",
+      "title": "What we do not want to forget",
+      "show": {
+        "kind": "list",
+        "items": [
+          {"icon": "utensils", "head": "The best meal", "text": "A place, a taste and who paid"},
+          {"icon": "map-pin", "head": "The place to go back to", "text": "And why we left too early"},
+          {"icon": "face-slightly-smiling", "head": "The best laugh", "text": "Only those who were there will understand it"}
+        ]
+      }
+    },
+    {"page": "closing", "title": "Until next time", "text": "Thanks to everybody who sent pictures"}
+  ]
+}

@@ -1,12 +1,41 @@
 {
   "name": "Pitch",
-  "note": "Bold and dark, for ten minutes on stage",
-  "words": "startup investors idea launch product",
+  "about": "For ten minutes on a stage: a new product or idea that has to win over investors or customers with few words and large numbers.",
+  "good_for": ["pitch to investors", "product launch", "start-up", "demo day", "conference talk"],
+  "style": "dark, bold, glowing pink and violet",
   "colors": [
-    {"name": "Neon", "text": "FFFFFF", "back": "0E0B1F", "text2": "CFC8F5", "back2": "1E1938", "accents": ["FF5C9A", "8F75FF", "2DD4BF", "FFB020", "4CC9F0", "F58AC4"]},
-    {"name": "Lagoon", "text": "FFFFFF", "back": "06202B", "text2": "BFE3EA", "back2": "0E3341", "accents": ["2DD4BF", "4C9DF0", "B6E34B", "FFB020", "7FA8FF", "5EEAD4"]},
-    {"name": "Ember", "text": "FFFFFF", "back": "1C0F13", "text2": "F3CFC6", "back2": "331B21", "accents": ["FF6B4A", "FFB020", "FF5C9A", "FFD75E", "FF8F70", "F7A072"]},
-    {"name": "Daylight", "text": "1A1433", "back": "FFFFFF", "text2": "55497F", "back2": "F1EEFC", "accents": ["FF7FB2", "A896FF", "3FDCC8", "FFBE4A", "6CD3F5", "F9A6D3"]}
+    {
+      "name": "Neon",
+      "text": "FFFFFF",
+      "back": "0E0B1F",
+      "text2": "CFC8F5",
+      "back2": "1E1938",
+      "accents": ["FF5C9A", "8F75FF", "2DD4BF", "FFB020", "4CC9F0", "F58AC4"]
+    },
+    {
+      "name": "Lagoon",
+      "text": "FFFFFF",
+      "back": "06202B",
+      "text2": "BFE3EA",
+      "back2": "0E3341",
+      "accents": ["2DD4BF", "4C9DF0", "B6E34B", "FFB020", "7FA8FF", "5EEAD4"]
+    },
+    {
+      "name": "Ember",
+      "text": "FFFFFF",
+      "back": "1C0F13",
+      "text2": "F3CFC6",
+      "back2": "331B21",
+      "accents": ["FF6B4A", "FFB020", "FF5C9A", "FFD75E", "FF8F70", "F7A072"]
+    },
+    {
+      "name": "Daylight",
+      "text": "1A1433",
+      "back": "FFFFFF",
+      "text2": "55497F",
+      "back2": "F1EEFC",
+      "accents": ["FF7FB2", "A896FF", "3FDCC8", "FFBE4A", "6CD3F5", "F9A6D3"]
+    }
   ],
   "fonts": {"head": "Segoe UI Black", "body": "Segoe UI"},
   "look": {"title": 36, "text": 22, "mark": "none", "accent": "accent1", "fill": "soft", "corner": 22, "icon": "circle", "steps": "path", "table": "lines"},
@@ -14,9 +43,9 @@
     {"kind": "glow", "on": ["title", "closing"], "at": [560, -330, 1000, 1000], "color": "accent2", "strength": 90},
     {"kind": "glow", "on": ["title", "closing"], "at": [760, 160, 860, 860], "color": "accent1", "strength": 90},
     {"kind": "glow", "on": ["title", "closing"], "at": [-420, 380, 820, 820], "color": "accent5", "strength": 42},
-    {"kind": "rings", "on": ["title", "closing"], "at": [800, 90, 540, 540], "count": 6, "color": "tx1@22", "width": 1.5},
-    {"kind": "circle", "on": ["title", "closing"], "at": [1010, 300, 120, 120], "color": "tx1"},
-    {"kind": "shape", "form": "triangle", "on": ["title", "closing"], "at": [1050, 332, 52, 56], "color": "bg1", "turn": 90},
+    {"kind": "rings", "on": ["title"], "at": [800, 90, 540, 540], "count": 6, "color": "tx1@22", "width": 1.5},
+    {"kind": "circle", "on": ["title"], "at": [1010, 300, 120, 120], "color": "tx1"},
+    {"kind": "shape", "form": "triangle", "on": ["title"], "at": [1050, 332, 52, 56], "color": "bg1", "turn": 90},
     {"kind": "glow", "on": ["section", "quote"], "at": [-300, -360, 1100, 1100], "color": "accent1", "strength": 62},
     {"kind": "glow", "on": ["section", "quote"], "at": [560, 80, 1100, 1100], "color": "accent2", "strength": 70},
     {"kind": "glow", "on": ["inside"], "not": ["picture"], "at": [900, -420, 800, 800], "color": "accent2", "strength": 48},
@@ -25,20 +54,66 @@
   "pages": {
     "*": {"title": {"at": [80, 50, 1120, 100]}},
     "title": {"title": {"at": [90, 150, 720, 260], "size": 66, "line": 86}, "texts": [{"at": [94, 430, 620, 90], "size": 22, "color": "tx2"}]},
-    "section": {"title": {"at": [140, 220, 1000, 200], "size": 60, "align": "ctr", "anchor": "ctr"}, "texts": [{"at": [240, 430, 800, 80], "align": "ctr", "size": 22, "color": "tx2"}]},
+    "section": {
+      "title": {"at": [140, 220, 1000, 200], "size": 60, "align": "ctr", "anchor": "ctr"},
+      "texts": [{"at": [240, 430, 800, 80], "align": "ctr", "size": 22, "color": "tx2"}]
+    },
     "picture": {"frames": [{"at": [0, 0, 600, 720], "scene": 1}]},
     "closing": {"title": {"at": [90, 170, 700, 200], "size": 60}, "texts": [{"at": [94, 390, 640, 150], "size": 22, "color": "tx2"}]}
   },
   "slides": [
-    {"page": "title", "title": "Say it in\vthree words", "text": "Name of the product\nWho presents, where and when"},
+    {"page": "title", "title": "Say it in\u000bthree words", "text": "Name of the product\nWho presents, where and when"},
     {"page": "section", "title": "Everybody loses an hour a day", "text": "Begin with the problem. Let people nod before you show anything."},
-    {"page": "content", "title": "What we do about it", "show": {"kind": "cards", "items": [
-      {"icon": "zap", "head": "Fast", "text": "What took an hour now takes a minute."}, {"icon": "shield-check", "head": "Safe", "text": "The promise your customers worry about most."}, {"icon": "heart", "head": "Easy", "text": "Nobody needs to read a manual first."}]}},
-    {"page": "content", "title": "It already works", "show": {"kind": "numbers", "at": [80, 220, 1120, 330], "items": [
-      {"value": "12,000", "text": "people use it every week"}, {"value": "4.8", "text": "stars out of five in the store"}, {"value": "+38 %", "text": "more users every month"}]}},
-    {"page": "content", "title": "Growth", "text": "One sentence that says why the line goes up\nThen stop talking and let them look", "show": {"kind": "chart", "type": "line", "names": ["Jan", "Feb", "Mar", "Apr", "May", "Jun"], "series": [["Users in thousands", [1.2, 2.1, 3.4, 5.6, 8.3, 12]]], "labels": true, "axis": false, "size": 15}},
-    {"page": "content", "title": "How we earn money", "show": {"kind": "cards", "items": [
-      {"sign": "0", "head": "Free", "text": "To try it out: one person, one project."}, {"sign": "9", "head": "Pro, 9 a month", "text": "For people who use it every day. Most of our income."}, {"sign": "49", "head": "Team, 49 a month", "text": "For up to ten people, with shared projects and help."}]}},
+    {
+      "page": "content",
+      "title": "What we do about it",
+      "show": {
+        "kind": "cards",
+        "items": [
+          {"icon": "zap", "head": "Fast", "text": "What took an hour now takes a minute."},
+          {"icon": "shield-check", "head": "Safe", "text": "The promise your customers worry about most."},
+          {"icon": "heart", "head": "Easy", "text": "Nobody needs to read a manual first."}
+        ]
+      }
+    },
+    {
+      "page": "content",
+      "title": "It already works",
+      "show": {
+        "kind": "numbers",
+        "items": [
+          {"value": "12,000", "text": "people use it every week"},
+          {"value": "4.8", "text": "stars out of five in the store"},
+          {"value": "+38 %", "text": "more users every month"}
+        ]
+      }
+    },
+    {
+      "page": "content",
+      "title": "Growth",
+      "text": "One sentence that says why the line goes up\nThen stop talking and let them look",
+      "show": {
+        "kind": "chart",
+        "type": "line",
+        "names": ["Jan", "Feb", "Mar", "Apr", "May", "Jun"],
+        "series": [{"name": "Users in thousands", "values": [1.2, 2.1, 3.4, 5.6, 8.3, 12]}],
+        "labels": true,
+        "axis": false,
+        "size": 15
+      }
+    },
+    {
+      "page": "content",
+      "title": "How we earn money",
+      "show": {
+        "kind": "cards",
+        "items": [
+          {"sign": "0", "head": "Free", "text": "To try it out: one person, one project."},
+          {"sign": "9", "head": "Pro, 9 a month", "text": "For people who use it every day. Most of our income."},
+          {"sign": "49", "head": "Team, 49 a month", "text": "For up to ten people, with shared projects and help."}
+        ]
+      }
+    },
     {"page": "quote", "title": "“I got my evenings back.”", "text": "A customer, in their own words"},
     {"page": "closing", "title": "Join us", "text": "What you are looking for: partners, money or first customers\nE-mail or web address"}
   ]

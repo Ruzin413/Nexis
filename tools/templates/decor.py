@@ -272,6 +272,21 @@ def corners(d, i):
         d.path(px, py, s, s, leaf, c, flip=flip, name="Corner")
 
 
+def seal(d, i):
+    """A round seal with a toothed edge and two ribbons: edge, ring, ribbons."""
+    x, y, w, h = box(i)
+    c = colors(i, "accent1", "bg1", "accent2")
+    r = w / 2
+    for lean in (-1, 1):
+        a = [(r + lean * r * k, v) for k, v in ((0.08, r), (0.62, r), (0.8, h * 1.16), (0.5, h * 1.06), (0.28, h * 1.2))]
+        d.path(x, y, w, h, polygon(a), c[-1], name="Ribbon")
+    teeth = [polar(r, r, r * (1 if k % 2 else 0.9), 360 * k / 48) for k in range(48)]
+    d.path(x, y, w, w, polygon(teeth), c[0], name="Seal")
+    d.path(x, y, w, w, ring(r, r, r * 0.76) + ring(r, r, r * 0.72, True), c[1 % len(c)], name="Ring")
+    star = [polar(r, r, r * (0.5 if k % 2 == 0 else 0.21), 36 * k - 90) for k in range(10)]
+    d.path(x, y, w, w, polygon(star), c[1 % len(c)], name="Star")
+
+
 def confetti(d, i):
     """"count" small forms strewn over the box."""
     x, y, w, h = box(i)
@@ -346,5 +361,5 @@ def scenery(d, x, y, w, h, sky="bg2", far="accent1@45", near="accent1", sun="acc
 
 
 DECOR = dict(rect=rect, outline=outline, circle=circle, glow=glow, line=line, shape=shape, area=area, bars=bars, tiles=tiles, waves=waves, dots=dots,
-             rings=rings, rays=rays, track=track, garland=garland, rosette=rosette, braid=braid, corners=corners, confetti=confetti, icons=icons,
+             rings=rings, rays=rays, track=track, garland=garland, rosette=rosette, braid=braid, corners=corners, confetti=confetti, seal=seal, icons=icons,
              letters=letters, picture=picture)

@@ -4,7 +4,7 @@ its text smaller until everything fits."""
 
 import math
 
-from kit import Para, polar
+from kit import Para, has_icon
 
 
 def texts(deck, items, key, w, size, least, h, bold=False, font=None, gap=0):
@@ -17,6 +17,35 @@ def texts(deck, items, key, w, size, least, h, bold=False, font=None, gap=0):
     while size > least and most(size) > h:
         size -= 1
     return size, most(size)
+
+
+def longest(items, key):
+    from recipe import wide
+
+    return max([w for i in items for w in str(i.get(key, "")).split()] + [""], key=lambda w: wide(w, "Segoe UI"))
+
+
+def whole(deck, items, key, w, size, least, h):
+    """Like `texts` for headings and numbers, whose words are not broken."""
+    from recipe import wide
+
+    size, _ = texts(deck, items, key, w, size, least, h, True, "head")
+    while size > 9 and wide(longest(items, key), deck.head, True) * size * 4 / 3 > w - 4:
+        size -= 1
+    return texts(deck, items, key, w, size, 9, h, True, "head")
+
+
+def same_ink(deck, d, n, x, y, w, h, size, bold=False):
+    """The accents as letters, or the color of text when one of them could
+    not be read: all alike."""
+    all_ = [accent(deck, i) for i in range(n)]
+    good = [deck.ink(d, a, x, y, w, h, size, bold) == a for a in dict.fromkeys(all_)]
+    return all_ if all(good) else ["tx1"] * n
+
+
+def figure(deck, n):
+    t = str(n)
+    return "".join(chr(0x0966 + int(c)) for c in t) if deck.lang == "ne-NP" else t
 
 
 def accent(deck, i):
@@ -51,12 +80,12 @@ def badge(deck, d, cx, cy, size, item, i, letters="tx1", solid=False):
     kind = deck.look["icon"]
     a = accent(deck, i)
     r = size / 2
-    name, word = item.get("icon"), item.get("sign") or str(i + 1)
+    name, word = item.get("icon"), item.get("sign") or figure(deck, i + 1)
     ink = on(deck, a)
     if solid:
         a, ink = letters, a
     if kind == "plain":
-        if name:
+        if has_icon(name):
             d.icon(name, cx, cy, size * 0.86, a if solid else a, 2)
         else:
             d.text(cx - r, cy - r, size * 1.6, size, word, size * 0.62, a, font="head", anchor="ctr", name="Number")
@@ -68,7 +97,7 @@ def badge(deck, d, cx, cy, size, item, i, letters="tx1", solid=False):
         ink = a
     else:
         d.dot(cx, cy, r, a, name="Badge")
-    if name:
+    if has_icon(name):
         d.icon(name, cx, cy, size * 0.52, ink, 2)
     else:
         d.text(cx - r, cy - r, size, size, word, size * 0.34, ink, al="ctr", anchor="ctr", font="head", name="Number", wrap=False)
@@ -83,17 +112,18 @@ def cards(deck, d, s, x, y, w, h):
     gap = s.get("gap", 24)
     cw, ch = (w - gap * (cols - 1)) / cols, (h - gap * (rows - 1)) / rows
     boxed = deck.look["fill"] != "none"
-    pad = 24 if boxed else 4
+    pad = 26 if boxed else 4
     has_badge = any(i.get("icon") or i.get("sign") for i in items) or s.get("numbers")
     side = rows > 1 and cw > 300 or s.get("icons") == "left"
-    mark = (56 if side else 60) if has_badge else 0
+    mark = (56 if side or rows > 1 else 72 if cols < 4 else 60) if has_badge else 0
     iw = cw - 2 * pad - (mark + 16 if side and mark else 0)
     top = 0 if side else mark + (18 if mark else 0)
-    big = 20 if cols < 4 else 18
-    hs, hh = texts(deck, items, "head", iw, big, 13, (ch - 2 * pad - top) * 0.4, True, "head")
-    ts, th = texts(deck, items, "text", iw, 16 if cols < 4 else 15, 10, ch - 2 * pad - top - hh - 8, gap=4)
+    big = 26 if cols < 4 and rows == 1 else 20
+    hs, hh = whole(deck, items, "head", iw, big, 13, (ch - 2 * pad - top) * 0.4)
+    ts, th = texts(deck, items, "text", iw, 21 if cols < 4 and rows == 1 else 18, 12, ch - 2 * pad - top - hh - 8, gap=4)
     need = max(2 * pad + top + hh + 8 + th, mark + 2 * pad)
-    ch = min(ch, max(need + 14, 200 if rows == 1 and boxed else 0))
+    ch = min(ch, max(need + 14, h * 0.76 if rows == 1 and boxed else 0))
+    y += (h - ch * rows - gap * (rows - 1)) * (0.25 if boxed else 0.35)
     for i, item in enumerate(items):
         px, py = x + (i % cols) * (cw + gap), y + (i // cols) * (ch + gap)
         ink = panel(deck, d, px, py, cw, ch, i)
@@ -116,41 +146,41 @@ def steps(deck, d, s, x, y, w, h):
     if kind == "stairs":
         gap = 14
         cw = (w - gap * (n - 1)) / n
-        low = h * 0.46
-        hs, hh = texts(deck, items, "head", cw - 32, 19, 12, 70, True, "head")
-        ts, th = texts(deck, items, "text", cw - 32, 15, 10, low - hh - 70)
+        low = h * 0.52
+        hs, hh = whole(deck, items, "head", cw - 32, 22, 12, 70)
+        ts, th = texts(deck, items, "text", cw - 32, 18, 12, low - hh - 70)
         for i, item in enumerate(items):
             a = accent(deck, i)
             ch = low + (h - low) * i / max(n - 1, 1)
             px, py = x + i * (cw + gap), y + h - ch
             d.rect(px, py, cw, ch, a, name="Step")
             c = on(deck, a)
-            d.text(px + 16, py + 12, cw - 32, 40, item.get("sign") or str(i + 1), 24, c, font="head", name="Number")
-            d.text(px + 16, py + 56, cw - 32, hh, item["head"], hs, c, font="head", name="Heading")
+            d.text(px + 16, py + 12, cw - 32, 40, item.get("sign") or figure(deck, i + 1), 24, c, font="head", name="Number")
+            d.text(px + 16, py + 56, cw - 32, hh, item["head"], hs, c, font="head", b=deck.look["bold"] or None, name="Heading")
             d.text(px + 16, py + 60 + hh, cw - 32, max(20, low - hh - 66), item.get("text", ""), ts, c)
         return
     if kind == "arrows":
         cw = w / n
-        high = 84
-        hs, hh = texts(deck, items, "head", cw - 78, 18, 11, high - 14, True, "head")
-        ts, th = texts(deck, items, "text", cw - 32, 16, 10, h - high - 40, gap=4)
-        top = y + max(0, (h - high - 24 - th) * 0.3)
+        high = 96
+        hs, hh = whole(deck, items, "head", cw - 78, 22, 11, high - 14)
+        ts, th = texts(deck, items, "text", cw - 32, 20, 12, h - high - 40, gap=4)
+        top = y + max(0, (h - high - 24 - th) * 0.36)
         for i, item in enumerate(items):
             a = accent(deck, i)
             d.shape("homePlate" if i == 0 else "chevron", x + i * cw, top, cw + (12 if i < n - 1 else 0), high, a, adj=(30000,), text=item["head"], sz=hs, color=on(deck, a), font="head",
                     pad=(18 if i == 0 else 36, 4, 26, 4), al="l", name="Step")
             d.text(x + i * cw + 16, top + high + 24, cw - 32, max(th, 60), [Para(t, sz=ts, after=4) for t in item.get("text", "").split("\n")], ts)
         return
-    cw, r = w / n, 32
-    hs, hh = texts(deck, items, "head", cw - 24, 19, 12, 70, True, "head")
-    ts, th = texts(deck, items, "text", cw - 24, 16, 10, h - 2 * r - 40 - hh, gap=4)
-    top = y + max(0, (h - 2 * r - 32 - hh - th) * 0.35)
+    cw, r = w / n, 46
+    hs, hh = whole(deck, items, "head", cw - 24, 24, 12, 80)
+    ts, th = texts(deck, items, "text", cw - 24, 21 if n < 5 else 18, 12, h - 2 * r - 40 - hh, gap=4)
+    top = y + max(0, (h - 2 * r - 32 - hh - th) * 0.42)
     d.line(x + cw / 2, top + r, x + w - cw / 2, top + r, "tx1@40", 2.5, "dash" if deck.look.get("dashed") else None)
     for i, item in enumerate(items):
         cx = x + cw * (i + 0.5)
         d.dot(cx, top + r, r + 6, "bg1", name="Gap")
         badge(deck, d, cx, top + r, 2 * r, item, i)
-        d.text(cx - cw / 2 + 12, top + 2 * r + 20, cw - 24, hh, item["head"], hs, "tx1", al="ctr", font="head", name="Heading")
+        d.text(cx - cw / 2 + 12, top + 2 * r + 20, cw - 24, hh, item["head"], hs, "tx1", al="ctr", font="head", b=deck.look["bold"] or None, name="Heading")
         d.text(cx - cw / 2 + 12, top + 2 * r + 26 + hh, cw - 24, max(th, 40), item.get("text", ""), ts, "tx1", al="ctr")
 
 
@@ -160,29 +190,31 @@ def numbers(deck, d, s, x, y, w, h):
     n = len(items)
     if s.get("way") == "down":
         rh = h / n
-        size, _ = texts(deck, items, "value", w * 0.42, 44, 18, rh * 0.8, True, "head")
-        ts, _ = texts(deck, items, "text", w * 0.54, 16, 10, rh - 14)
+        size, _ = whole(deck, items, "value", w * 0.34, 48, 18, rh * 0.8)
+        ts, _ = texts(deck, items, "text", w * 0.6, 20, 12, rh - 14)
         for i, item in enumerate(items):
             py = y + i * rh
             if i:
                 d.line(x, py, x + w, py, "tx1@25", 1)
-            c = deck.ink(d, accent(deck, i), x, py, w * 0.42, rh, size)
-            d.text(x, py, w * 0.44, rh, item["value"], size, c, font="head", anchor="ctr", name="Value")
-            d.text(x + w * 0.46, py, w * 0.54, rh, item["text"], ts, "tx1", anchor="ctr")
+            c = deck.ink(d, accent(deck, i), x, py, w * 0.34, rh, size)
+            d.text(x, py, w * 0.36, rh, item["value"], size, c, font="head", anchor="ctr", name="Value")
+            d.text(x + w * 0.38, py, w * 0.6, rh, item["text"], ts, "tx1", anchor="ctr")
         return
     gap = 24
     cw = (w - gap * (n - 1)) / n
     boxed = deck.look["fill"] != "none"
     pad = 22 if boxed else 6
-    size, vh = texts(deck, items, "value", cw - 2 * pad, 48 if n < 5 else 40, 18, h * 0.55, True, "head")
-    ts, th = texts(deck, items, "text", cw - 2 * pad, 16, 10, h - vh - 2 * pad)
-    ch = min(h, vh + th + 2 * pad + 12)
+    size, vh = whole(deck, items, "value", cw - 2 * pad, 60 if n < 4 else 48 if n == 4 else 40, 18, h * 0.55)
+    ts, th = texts(deck, items, "text", cw - 2 * pad, 22 if n < 4 else 18, 12, h - vh - 2 * pad)
+    ch = min(h, max(vh + th + 2 * pad + 12, h * 0.5 if boxed else 0))
+    y += (h - ch) * 0.36
+    inks = same_ink(deck, d, n, x, y, w, ch, size)
     for i, item in enumerate(items):
         px = x + i * (cw + gap)
         ink = panel(deck, d, px, y, cw, ch, i)
         if not boxed and i:
             d.line(px - gap / 2, y + 8, px - gap / 2, y + ch - 8, "tx1@25", 1)
-        c = ink if deck.look["fill"] == "solid" else deck.ink(d, accent(deck, i), px + pad, y + pad, cw - 2 * pad, vh, size)
+        c = ink if deck.look["fill"] == "solid" else inks[i]
         d.text(px + pad, y + pad, cw - 2 * pad, vh, item["value"], size, c, font="head", anchor="ctr", name="Value")
         d.text(px + pad, y + pad + vh + 4, cw - 2 * pad, th + 6, item["text"], ts, ink)
 
@@ -195,11 +227,12 @@ def timeline(deck, d, s, x, y, w, h):
     both = n > 4
     tw = cw * (1.7 if both else 1) - 24
     room = h / 2 - 34 if both else h - 80
-    ds, dh = texts(deck, items, "date", tw, 16, 11, 40, True)
-    hs, hh = texts(deck, items, "head", tw, 19, 12, 62, True, "head")
-    ts, th = texts(deck, items, "text", tw, 15, 10, room - dh - hh - 10)
+    ds, dh = texts(deck, items, "date", tw, 18, 11, 40, True)
+    hs, hh = whole(deck, items, "head", tw, 22, 12, 72)
+    ts, th = texts(deck, items, "text", tw, 18, 12, room - dh - hh - 10)
     mid = y + h / 2 if both else y + 40
     d.rect(x, mid - 3, w, 6, deck.look["accent"], name="Time line")
+    inks = same_ink(deck, d, n, x, y, w, h, ds, True)
     for i, item in enumerate(items):
         a = accent(deck, i)
         cx = x + cw * (i + 0.5) if both else x + cw * i + 14
@@ -210,9 +243,8 @@ def timeline(deck, d, s, x, y, w, h):
         top = mid - 26 - dh - hh - th - 6 if up else mid + 26
         if both:
             d.line(cx, mid - 13 if up else mid + 13, cx, mid - 24 if up else mid + 24, a, 2)
-        c = deck.ink(d, a, left, top, tw, dh, ds, True)
-        d.text(left, top, tw, dh, item["date"], ds, c, al=al, b=True, name="Date")
-        d.text(left, top + dh, tw, hh, item["head"], hs, "tx1", al=al, font="head", name="Heading")
+        d.text(left, top, tw, dh, item["date"], ds, inks[i], al=al, b=True, name="Date")
+        d.text(left, top + dh, tw, hh, item["head"], hs, "tx1", al=al, font="head", b=deck.look["bold"] or None, name="Heading")
         d.text(left, top + dh + hh + 4, tw, max(th, 24), item.get("text", ""), ts, "tx1", al=al)
 
 
@@ -223,25 +255,26 @@ def plan(deck, d, s, x, y, w, h):
     side = min(200, w * 0.2)
     cw = (w - side) / len(periods)
     head = 44
-    rh = min(84, (h - head) / len(rows))
+    rh = min(96, (h - head) / len(rows))
     names, _ = texts(deck, rows, "name", side - 16, 16, 10, rh - 8, True)
-    bars = [dict(text=b[0], w=(b[2] - b[1] + 1) * cw) for r in rows for b in r["bars"]]
-    size = 15
-    from recipe import tall
-    while size > 9 and any(tall(b["text"], b["w"] - 34, size, deck.body) > rh - 22 for b in bars):
+    bars = [dict(text=b["text"], w=(b["to"] - b["from"] + 1) * cw) for r in rows for b in r["bars"]]
+    size = 17
+    from recipe import tall, wide
+    while size > 9 and any(tall(b["text"], b["w"] - 34, size, deck.body) > rh - 22 or max(wide(v, deck.body) for v in b["text"].split() + [""]) * size * 4 / 3 > b["w"] - 30 for b in bars):
         size -= 1
     for i, p in enumerate(periods):
         px = x + side + i * cw
         if i % 2 == 0:
             d.rect(px, y, cw, head + rh * len(rows), "bg2", name="Column")
-        d.text(px, y, cw, head, p, 14 if cw > 60 else 11, "tx1", al="ctr", anchor="ctr", b=True, name="Period")
+        d.text(px, y, cw, head, p, 15 if cw > 70 else 13, "tx1", al="ctr", anchor="ctr", b=True, name="Period")
     for r, row in enumerate(rows):
         py = y + head + r * rh
         a = accent(deck, r)
         d.line(x, py, x + w, py, "tx1@25", 1)
         d.text(x, py, side - 16, rh, row["name"], names, "tx1", anchor="ctr", b=True, name="Work")
-        for text, first, last in row["bars"]:
-            first, last = max(0, min(first, len(periods) - 1)), max(0, min(last, len(periods) - 1))
+        for bar in row["bars"]:
+            text = bar["text"]
+            first, last = max(0, min(bar["from"] - 1, len(periods) - 1)), max(0, min(bar["to"] - 1, len(periods) - 1))
             d.round(x + side + first * cw + 6, py + 9, (last - first + 1) * cw - 12, rh - 18, deck.look["corner"] or 0.01, a, text=text, sz=size, color=on(deck, a), al="l", pad=(12, 2, 8, 2), name="Task")
 
 
@@ -252,28 +285,28 @@ def list_(deck, d, s, x, y, w, h):
     cols = 2 if n > 5 and w > 700 or s.get("columns") == 2 else 1
     rows = math.ceil(n / cols)
     cw = (w - 48 * (cols - 1)) / cols
-    rh = min(s.get("height", 104), h / rows)
+    rh = min(s.get("height", 132), h / rows)
     signed = any(i.get("sign") for i in items)
     from recipe import tall
-    size = 20
+    size = 22
     while size > 11 and signed and max(tall(i.get("sign", ""), 118, size, deck.head, True) for i in items) > size * 2.1:
         size -= 1
     side = 130 if signed else 76
     tw = cw - side
-    hs, hh = texts(deck, items, "head", tw, 20, 12, rh * 0.5, True, "head")
-    ts, th = texts(deck, items, "text", tw, 16, 10, rh - hh - 16)
+    hs, hh = whole(deck, items, "head", tw, 23, 12, rh * 0.5)
+    ts, th = texts(deck, items, "text", tw, 19, 12, rh - hh - 12)
+    inks = same_ink(deck, d, n, x, y, w, h, size, True)
     for i, item in enumerate(items):
         px, py = x + (i // rows) * (cw + 48), y + (i % rows) * rh
         if i % rows and s.get("rules", True):
             d.line(px, py, px + cw, py, "tx1@25", 1)
         if signed:
-            c = deck.ink(d, accent(deck, i), px, py, 118, rh, size, True)
-            d.text(px, py, 122, rh, item.get("sign", ""), size, c, anchor="ctr", font="head", name="Sign")
+            d.text(px, py, 122, rh, item.get("sign", ""), size, inks[i], anchor="ctr", font="head", name="Sign")
         else:
-            badge(deck, d, px + 28, py + rh / 2, min(54, rh - 14), item, i)
+            badge(deck, d, px + 28, py + rh / 2, min(60, rh - 14), item, i)
         used = hh + (th + 2 if th else 0)
         top = py + (rh - used) / 2
-        d.text(px + side, top, tw, hh, item["head"], hs, "tx1", font="head", anchor="b" if th else "ctr", name="Heading")
+        d.text(px + side, top, tw, hh, item["head"], hs, "tx1", font="head", b=deck.look["bold"] or None, anchor="b" if th else "ctr", name="Heading")
         if item.get("text"):
             d.text(px + side, top + hh + 2, tw, th, item["text"], ts, "tx1")
 
@@ -282,11 +315,11 @@ def cycle(deck, d, s, x, y, w, h):
     """"items" around a middle ("middle"), with arrows from one to the next."""
     items = s["items"][:6]
     n = len(items)
-    bw, bh = min(250, w * 0.3), min(112, h * 0.3)
+    bw, bh = min(330, w * 0.31), min(138, h * 0.31)
     cx, cy = x + w / 2, y + h / 2
     rx, ry = (w - bw) / 2, (h - bh) / 2
-    hs, hh = texts(deck, items, "head", bw - 32, 18, 12, bh * 0.45, True, "head")
-    ts, th = texts(deck, items, "text", bw - 32, 14, 10, bh - hh - 18)
+    hs, hh = whole(deck, items, "head", bw - 32, 21, 12, bh * 0.42)
+    ts, th = texts(deck, items, "text", bw - 28, 18, 12, bh - hh - 18)
     at = [(cx + rx * math.cos(math.radians(360 * i / n - 90)), cy + ry * math.sin(math.radians(360 * i / n - 90))) for i in range(n)]
     for i in range(n):
         a = 360 * (i + 0.5) / n - 90
@@ -299,7 +332,7 @@ def cycle(deck, d, s, x, y, w, h):
         c = on(deck, a)
         d.round(px - bw / 2, py - bh / 2, bw, bh, deck.look["corner"] or 0.01, a, name="Box")
         top = py - (hh + th + 2) / 2
-        d.text(px - bw / 2 + 16, top, bw - 32, hh, item["head"], hs, c, al="ctr", font="head", name="Heading")
+        d.text(px - bw / 2 + 16, top, bw - 32, hh, item["head"], hs, c, al="ctr", font="head", b=deck.look["bold"] or None, name="Heading")
         if item.get("text"):
             d.text(px - bw / 2 + 16, top + hh + 2, bw - 32, th, item["text"], ts, c, al="ctr")
     if s.get("middle"):
@@ -324,29 +357,29 @@ def table(deck, d, s, x, y, w, h):
     widths = [w * v / sum(long) for v in long]
     figures = lambda t: t and sum(c.isdigit() or c in ".,%+-–$€" for c in t.replace(" ", "")) >= len(t.replace(" ", "")) * 0.6
     al = ["r" if c and all(figures(r[c]) or not r[c] for r in rows[1:]) else "l" for c in range(cols)]
-    size = 16
+    size = 20
     from recipe import FONTS
     high = max(FONTS.get(deck.body, (1, 1.3))[1], 1.42 if deck.lang == "ne-NP" else 0)
     def needs(z):
         return [max(lines_of(r[c], widths[c] - 20, z, deck.body, True) for c in range(cols)) * z * high * 4 / 3 + 10 for r in rows]
     while size > 9 and sum(max(n, h / len(rows) * 0.5) for n in needs(size)) > h:
         size -= 1
-    height = max(max(needs(size)), min(50, h / len(rows)))
+    height = max(max(needs(size)), min(72, h / len(rows)))
     if height * len(rows) > h:
         height = min(height, h / len(rows))
-    d.table(x, y, widths, rows, height, size, STYLES[deck.look["table"]][int(deck.look["accent"][-1]) if deck.look["accent"][-1] in "12" else 0], al, last=s.get("total", False))
+    d.table(x, y, widths, rows, height, size, STYLES[deck.look["table"]][int(deck.look["accent"][-1]) if deck.look["accent"][-1] in "12" and deck.look["table"] != "lines" else 0], al, last=s.get("total", False))
 
 
 def chart(deck, d, s, x, y, w, h):
     """"type" (col, colstack, bar, line, area, pie, doughnut), "names" and
     "series": a name and its numbers."""
-    series = [(n, v) for n, v in s["series"]]
+    series = [(v["name"], v["values"]) for v in s["series"]]
     kind = s.get("type", "col")
     many = len(series) > 1 or kind in ("pie", "doughnut")
     a = int(deck.look["accent"][-1])
     order = [f"accent{(a - 1 + k) % 6 + 1}" for k in range(6)]
-    d.chart(x, y, w, h, kind, s["names"], series, colors=order, sz=s.get("size", 14), legend=s.get("legend", "r" if kind in ("pie", "doughnut") else "t") if many else None,
+    d.chart(x, y, w, h, kind, s["names"], series, colors=order, sz=s.get("size", 16), legend=s.get("legend", "r" if kind in ("pie", "doughnut") else "t") if many else None,
             labels=s.get("labels", not many or kind in ("pie", "doughnut")), fmt=s.get("format", "General"), axis=s.get("axis", many or kind in ("line", "area")), many=s.get("many", False), grid=s.get("axis", many or kind in ("line", "area")))
 
 
-BLOCKS = dict(cards=cards, steps=steps, numbers=numbers, timeline=timeline, plan=plan, list=list_, cycle=cycle, table=table, chart=chart)
+BLOCKS = dict(cards=cards, steps=steps, numbers=numbers, timeline=timeline, plan=plan, list=list_, circle=cycle, table=table, chart=chart)

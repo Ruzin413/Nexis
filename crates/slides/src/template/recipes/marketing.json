@@ -1,0 +1,189 @@
+{
+  "name": "Marketing",
+  "about": "For shops, agencies and clubs that plan a campaign or present an offer: audience, message, channels, calendar and what it brought.",
+  "good_for": ["marketing plan", "campaign", "product offer", "social media", "sales talk", "advertising"],
+  "style": "loud, coral, yellow and violet, playful shapes",
+  "colors": [
+    {
+      "name": "Pop",
+      "text": "241645",
+      "back": "FFFFFF",
+      "text2": "5B4B85",
+      "back2": "FFF3E9",
+      "accents": ["FF6B57", "FFC93C", "3CCFB4", "B79CFF", "FF9EC4", "7CC6FE"]
+    },
+    {
+      "name": "Citrus",
+      "text": "15332E",
+      "back": "FFFFFF",
+      "text2": "42665E",
+      "back2": "F2F9E6",
+      "accents": ["8FD14F", "FFB627", "FF8A5B", "5CC8D7", "FFD9A0", "B5C8F5"]
+    },
+    {
+      "name": "Candy",
+      "text": "3A1036",
+      "back": "FFFFFF",
+      "text2": "7A3E73",
+      "back2": "FDEFF8",
+      "accents": ["FF7AB8", "FFD166", "8ED1FC", "B4E197", "C8A9FF", "FFB199"]
+    },
+    {
+      "name": "Neon night",
+      "text": "FFFFFF",
+      "back": "1B1038",
+      "text2": "CFC2F2",
+      "back2": "2B1C54",
+      "accents": ["D93A2B", "9A6A00", "15806C", "7A55E0", "C73B78", "2573B5"]
+    }
+  ],
+  "fonts": {"head": "Arial Black", "body": "Arial"},
+  "back": {"title": "accent2", "section": "accent1", "closing": "accent4"},
+  "look": {
+    "title": 30,
+    "text": 20,
+    "mark": "none",
+    "accent": "accent1",
+    "fill": "solid",
+    "corner": 24,
+    "icon": "circle",
+    "steps": "arrows",
+    "table": "header"
+  },
+  "decor": [
+    {"kind": "circle", "on": ["title"], "at": [700, -90, 760, 760], "color": "accent1"},
+    {"kind": "dots", "on": ["title"], "at": [620, 380, 380, 320], "step": 26, "small": 2, "large": 9, "way": "down", "color": "tx1"},
+    {"kind": "shape", "form": "triangle", "on": ["title"], "at": [990, 420, 300, 270], "color": "accent3", "turn": -14},
+    {
+      "kind": "shape",
+      "form": "blockArc",
+      "on": ["title"],
+      "at": [840, 90, 300, 300],
+      "color": "accent4",
+      "adjust": [10800000, 0, 25000],
+      "turn": -30
+    },
+    {
+      "kind": "confetti",
+      "on": ["title"],
+      "at": [40, 30, 560, 130],
+      "count": 8,
+      "size": 30,
+      "seed": 8,
+      "colors": ["accent1", "accent3", "accent4", "tx1"]
+    },
+    {"kind": "dots", "on": ["section"], "at": [860, 0, 420, 720], "step": 30, "small": 0, "large": 12, "way": "right", "color": "accent2"},
+    {
+      "kind": "confetti",
+      "on": ["section"],
+      "at": [60, 50, 720, 170],
+      "count": 10,
+      "size": 32,
+      "seed": 5,
+      "colors": ["accent2", "accent3", "bg1", "tx1"]
+    },
+    {"kind": "circle", "on": ["closing"], "at": [840, 260, 620, 620], "color": "accent2"},
+    {"kind": "dots", "on": ["closing"], "at": [780, 80, 340, 300], "step": 26, "small": 2, "large": 9, "way": "up", "color": "tx1"},
+    {
+      "kind": "confetti",
+      "on": ["closing"],
+      "at": [60, 40, 640, 140],
+      "count": 9,
+      "size": 30,
+      "seed": 11,
+      "colors": ["accent1", "accent2", "accent3", "tx1"]
+    },
+    {
+      "kind": "confetti",
+      "on": ["inside"],
+      "not": ["picture"],
+      "at": [1060, 24, 200, 110],
+      "count": 5,
+      "size": 26,
+      "seed": 4,
+      "colors": ["accent1", "accent2", "accent3", "accent4"]
+    },
+    {
+      "kind": "confetti",
+      "on": ["quote"],
+      "at": [40, 40, 1200, 130],
+      "count": 14,
+      "size": 30,
+      "seed": 6,
+      "colors": ["accent1", "accent2", "accent3", "accent4"]
+    }
+  ],
+  "pages": {
+    "*": {"title": {"at": [80, 50, 960, 90]}, "area": [80, 170, 1120, 460]},
+    "title": {"title": {"at": [80, 190, 640, 240], "size": 62, "line": 90}, "texts": [{"at": [80, 446, 520, 100], "size": 22}]},
+    "section": {"title": {"at": [80, 260, 800, 180], "size": 54}, "texts": [{"at": [80, 456, 740, 90], "size": 22}]},
+    "closing": {"title": {"at": [80, 210, 720, 180], "size": 54}, "texts": [{"at": [80, 404, 640, 160], "size": 22}]}
+  },
+  "slides": [
+    {"page": "title", "title": "Spring campaign", "text": "Brand or shop\nThe idea in one short sentence"},
+    {
+      "page": "content",
+      "title": "Who we talk to",
+      "show": {
+        "kind": "cards",
+        "items": [
+          {"icon": "face-slightly-smiling", "head": "Young families", "text": "Shop on Saturday, compare prices, ask friends first"},
+          {"icon": "graduation-cap", "head": "Students", "text": "Little money, much time, always on the phone"},
+          {"icon": "briefcase", "head": "Offices", "text": "Order every month and want one bill"}
+        ]
+      }
+    },
+    {"page": "section", "title": "One message", "text": "If people remember only one sentence, it should be this one"},
+    {
+      "page": "content",
+      "title": "The way to a customer",
+      "show": {
+        "kind": "steps",
+        "items": [
+          {"head": "See", "text": "Posters at the bus stop, short videos"},
+          {"head": "Like", "text": "Pictures of real customers"},
+          {"head": "Try", "text": "A free sample on Saturday"},
+          {"head": "Buy", "text": "Ten percent off in the first week"}
+        ]
+      }
+    },
+    {
+      "page": "content",
+      "title": "Where the money goes",
+      "text": "Most of it goes where our customers already are\nPrint only for the opening week\nWe look at the numbers every Friday and move money",
+      "show": {
+        "kind": "chart",
+        "type": "doughnut",
+        "names": ["Videos", "Posters", "Samples", "Radio"],
+        "series": [{"name": "Share", "values": [45, 25, 20, 10]}],
+        "size": 15
+      }
+    },
+    {
+      "page": "content",
+      "title": "What happens when",
+      "show": {
+        "kind": "plan",
+        "periods": ["Week 1", "Week 2", "Week 3", "Week 4", "Week 5", "Week 6"],
+        "rows": [
+          {"name": "Videos", "bars": [{"text": "Filming", "from": 1, "to": 2}, {"text": "One every day", "from": 3, "to": 6}]},
+          {"name": "Posters", "bars": [{"text": "Print", "from": 2, "to": 2}, {"text": "In the town", "from": 3, "to": 5}]},
+          {"name": "Shop", "bars": [{"text": "Training", "from": 2, "to": 3}, {"text": "Samples", "from": 4, "to": 6}]}
+        ]
+      }
+    },
+    {
+      "page": "content",
+      "title": "What it has to bring",
+      "show": {
+        "kind": "numbers",
+        "items": [
+          {"value": "50,000", "text": "people see one of our videos"},
+          {"value": "2,000", "text": "try a sample"},
+          {"value": "400", "text": "buy for the first time"}
+        ]
+      }
+    },
+    {"page": "closing", "title": "Let’s start", "text": "What we need from you this week\nName, phone and e-mail"}
+  ]
+}

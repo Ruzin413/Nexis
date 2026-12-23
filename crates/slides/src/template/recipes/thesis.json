@@ -1,0 +1,138 @@
+{
+  "name": "Thesis",
+  "about": "For students and researchers who defend a thesis or present a study: question, method, results, discussion and sources, calm enough for a long talk.",
+  "good_for": ["thesis", "defense", "research talk", "seminar", "conference paper", "study"],
+  "style": "calm, dark red on ivory, serif, fine lines",
+  "colors": [
+    {
+      "name": "Bordeaux",
+      "text": "2A2024",
+      "back": "FFFDF9",
+      "text2": "6B5359",
+      "back2": "F4EDE6",
+      "accents": ["7B2D3B", "B08A4A", "4F6D7A", "8A6F7C", "5E7F63", "A45B4A"]
+    },
+    {
+      "name": "Oxford",
+      "text": "1A2233",
+      "back": "FFFFFF",
+      "text2": "4D5B75",
+      "back2": "EEF1F6",
+      "accents": ["1F3A68", "B08A4A", "7B3F4C", "5F7FA8", "557A6B", "8C7A5C"]
+    },
+    {
+      "name": "Moss",
+      "text": "20281F",
+      "back": "FDFDF8",
+      "text2": "56634F",
+      "back2": "EDF0E4",
+      "accents": ["3D5A3A", "B08A4A", "7A4B3A", "7E9A6D", "4F6D7A", "A0793D"]
+    },
+    {
+      "name": "Lamp light",
+      "text": "F7F1EA",
+      "back": "241C20",
+      "text2": "D8C7C0",
+      "back2": "34292E",
+      "accents": ["DE8A9A", "D8B470", "8FB8CC", "C7A6B8", "9CC7A3", "E09A8A"]
+    }
+  ],
+  "fonts": {"head": "Palatino Linotype", "body": "Calibri"},
+  "back": {"section": "accent1"},
+  "look": {
+    "title": 32,
+    "text": 22,
+    "mark": "rule",
+    "accent": "accent1",
+    "many": false,
+    "fill": "outline",
+    "line": 1.25,
+    "corner": 0,
+    "icon": "plain",
+    "steps": "path",
+    "table": "lines"
+  },
+  "decor": [
+    {"kind": "rect", "on": ["title"], "at": [0, 0, 400, 720], "color": "accent1"},
+    {"kind": "rings", "on": ["title"], "at": [-280, 20, 680, 680], "count": 17, "color": "bg1@30", "width": 1},
+    {"kind": "rect", "on": ["title"], "at": [400, 0, 8, 720], "color": "accent2"},
+    {"kind": "rings", "on": ["section"], "at": [780, 60, 800, 800], "count": 20, "color": "bg1@26", "width": 1},
+    {"kind": "rect", "on": ["inside", "quote", "closing"], "not": ["picture"], "at": [0, 0, 24, 720], "color": "accent1"},
+    {"kind": "rect", "on": ["inside", "quote", "closing"], "not": ["picture"], "at": [24, 0, 4, 720], "color": "accent2"},
+    {"kind": "rings", "on": ["closing"], "at": [880, 320, 640, 640], "count": 16, "color": "accent1@30", "width": 1}
+  ],
+  "pages": {
+    "title": {"title": {"at": [470, 170, 730, 230], "size": 46, "line": 100}, "texts": [{"at": [470, 424, 730, 130], "size": 22, "color": "tx2"}]},
+    "section": {"title": {"color": "bg1"}, "texts": [{"color": "bg1"}]},
+    "quote": {"title": {"italic": true}}
+  },
+  "slides": [
+    {
+      "page": "title",
+      "title": "Title of the thesis, as it stands on its first page",
+      "text": "Your name\nUniversity, department and degree\nSupervisor and date"
+    },
+    {
+      "page": "content",
+      "title": "Question and aim",
+      "text": "What is not known yet, in one sentence\nWhy it matters, and to whom\nThe question of this thesis\n\tIt can be answered with yes, no or a number\nWhat this work leaves out"
+    },
+    {
+      "page": "content",
+      "title": "How it was studied",
+      "show": {
+        "kind": "steps",
+        "items": [
+          {"icon": "search", "head": "Reading", "text": "112 papers of the last ten years"},
+          {"icon": "clipboard-list", "head": "Survey", "text": "340 answers from five schools"},
+          {"icon": "chart-column", "head": "Analysis", "text": "Two groups compared with a t-test"},
+          {"icon": "check", "head": "Check", "text": "Repeated with a second sample"}
+        ]
+      }
+    },
+    {
+      "page": "content",
+      "title": "Main result",
+      "text": "Say in one sentence what the figure shows\nGive size and uncertainty, not only that it is significant\nPoint out what you did not expect",
+      "show": {
+        "kind": "chart",
+        "type": "col",
+        "names": ["Before", "After 3 months", "After 6 months"],
+        "series": [{"name": "With training", "values": [52, 64, 71]}, {"name": "Without", "values": [51, 54, 55]}],
+        "size": 15
+      }
+    },
+    {
+      "page": "content",
+      "title": "Results in detail",
+      "show": {
+        "kind": "table",
+        "rows": [
+          ["Group", "Students", "Mean", "Deviation", "p"],
+          ["With training", "172", "71.3", "8.4", "0.003"],
+          ["Without training", "168", "55.1", "9.0", "–"],
+          ["Girls", "181", "64.0", "8.9", "0.021"],
+          ["Boys", "159", "62.7", "9.3", "0.034"]
+        ]
+      }
+    },
+    {
+      "page": "content",
+      "title": "What it means",
+      "show": {
+        "kind": "cards",
+        "items": [
+          {"head": "Agrees with", "text": "Earlier studies that found the same effect in smaller groups"},
+          {"head": "Is new", "text": "The effect lasts for six months and does not depend on the school"},
+          {"head": "Limits", "text": "One country, one age group, answers given by the students themselves"}
+        ]
+      }
+    },
+    {
+      "page": "content",
+      "title": "Sources",
+      "text": "Author, A. (Year). Title of the article. Name of the journal, volume, pages.\nAuthor, B., & Author, C. (Year). Title of the book. Publisher.\nAuthor, D. (Year). Title of the web page. Name of the site, date visited."
+    },
+    {"page": "closing", "title": "Thank you", "text": "I look forward to your questions\nName and e-mail"}
+  ]
+}

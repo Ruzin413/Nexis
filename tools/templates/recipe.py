@@ -28,7 +28,7 @@ PAGES = {
     "two": dict(kind="twoObj", name="Two Contents", title={}, texts=[dict(at=[80, 170, 540, 460], kind="obj"), dict(at=[660, 170, 540, 460], kind="obj")], inner=True),
     "picture": dict(kind="picTx", name="Picture with Text", title=dict(at=[700, 130, 500, 110], anchor="b"), texts=[dict(at=[700, 256, 500, 370], size=18)],
                     frames=[dict(at=[0, 0, 620, 720])]),
-    "quote": dict(name="Quote", title=dict(at=[190, 180, 900, 260], size=36, anchor="ctr", align="ctr"), texts=[dict(at=[190, 460, 900, 50], size=18, align="ctr")]),
+    "quote": dict(name="Quote", title=dict(at=[170, 170, 940, 250], size=42, anchor="b", align="ctr", line=100), texts=[dict(at=[170, 440, 940, 50], size=20, align="ctr", color="tx2")]),
     "only": dict(kind="titleOnly", name="Title Only", title={}, texts=[], inner=True),
     "closing": dict(name="Closing", title=dict(at=[90, 230, 760, 140], size=50, anchor="b"), texts=[dict(at=[90, 390, 760, 130], size=20)]),
     "blank": dict(kind="blank", name="Blank", texts=[]),
@@ -37,7 +37,7 @@ ORDER = ["title", "content", "section", "two", "picture", "quote", "only", "clos
 INDEX = [1, 2, 13, 14, 15, 16, 17, 18, 19, 20]
 FONTS = {  # width of the letters, height of a line
     "Segoe UI": (1.0, 1.33), "Segoe UI Light": (0.97, 1.33), "Segoe UI Semibold": (1.05, 1.33), "Segoe UI Black": (1.2, 1.33),
-    "Georgia": (1.03, 1.14), "Verdana": (1.17, 1.22), "Arial": (1.0, 1.15), "Arial Black": (1.3, 1.41), "Bahnschrift": (1.0, 1.2),
+    "Georgia": (1.03, 1.14), "Verdana": (1.17, 1.22), "Arial": (1.0, 1.15), "Arial Black": (1.22, 1.41), "Bahnschrift": (1.0, 1.2),
     "Candara": (0.95, 1.22), "Ink Free": (1.02, 1.24), "Palatino Linotype": (1.0, 1.35), "Cambria": (0.98, 1.17), "Calibri": (0.92, 1.22),
     "Constantia": (0.98, 1.22), "Corbel": (0.94, 1.22), "Franklin Gothic Medium": (0.98, 1.13), "Trebuchet MS": (1.02, 1.16),
     "Nirmala UI": (1.0, 1.36), "Nirmala UI Semilight": (1.0, 1.36),
@@ -95,10 +95,10 @@ def clean_sets(sets):
     # On each accent the same letters, dark or light, have to be readable in
     # all sets, for a shape names them once.
     for a in range(4, 10):
-        worst = [min(contrast(rgb(c[a]), rgb(c[t])) for c in out) for t in (0, 1)]
-        t = 0 if worst[0] > worst[1] else 1
+        first = out[0]
+        t = 1 if contrast(rgb(first[a]), rgb(first[1])) >= 3 else 0
         for c in out:
-            c[a] = until(c[a], [c[t]], 4.5) if worst[t] < 4.5 else c[a]
+            c[a] = until(c[a], [c[t]], 4.5)
     return out
 
 
@@ -212,7 +212,7 @@ class Deck:
             t = ((px - x - w / 2) * c + (py - y - h / 2) * s) / (2 * half) + 0.5
         return min(stops, key=lambda s: abs(s[0] / 100 - t))[1]
 
-    def ink(self, d, wanted, x, y, w, h, size, bold=False):
+    def ink(self, d, wanted, x, y, w, h, size, bold=False, panel=False):
         """`wanted` or another color of the theme that can be read here."""
         need = 3.0 if size >= 24 or (size >= 18.5 and bold) else 4.5
         below = self.below(d, x, y, w, h)
@@ -225,7 +225,7 @@ class Deck:
             if got >= need:
                 return c
         got, c = max(rated, key=lambda r: r[0])
-        if got < min(need, 3.0):
+        if panel and got < min(need, 3.0):
             d.round(x - 16, y - 10, w + 32, h + 20, self.look["corner"], "bg1@88", name="Behind the text")
             return "tx1"
         return c
@@ -272,7 +272,7 @@ class Deck:
             look = dict(border=0, color="bg1", bottom=0, shadow=False, turn=0, tape=None) | self.look["frame"] | f
             if look["border"]:
                 b = look["border"]
-                d.rect(x - b, y - b, w + 2 * b, h + 2 * b + look["bottom"], look["color"], None, rot=look["turn"], shadow=(18, 5, 28) if look["shadow"] else None, name="Frame")
+                d.rect(x - b, y - b, w + 2 * b, h + 2 * b + look["bottom"], "bg2" if look["color"] == "white" else look["color"], None, rot=look["turn"], shadow=(18, 5, 28) if look["shadow"] else None, name="Frame")
             # Turned about the middle of the frame, not of the picture.
             a = math.radians(look["turn"])
             off = look["bottom"] / 2
@@ -281,24 +281,24 @@ class Deck:
             scenery(d, x, y, w, h, kind=f.get("scene", i), rot=look["turn"], **f.get("colors", {}))
             if look["tape"]:
                 d.rect(x + w / 2 - 55, y - look["border"] - 16, 110, 32, look["tape"], None, rot=look["turn"] + (-4 if i % 2 else 3), name="Tape")
-            d.place("pic", 21 + i, x, y, w, h, sz=14, rot=look["turn"])
+            d.place("pic", 21 + i, x, y, w, h, sz=16, rot=look["turn"], color=self.ink(d, "tx1", x + w * 0.2, y + 8, w * 0.6, 40, 16))
         t = p.get("title")
         if t is not None and p.get("kind") != "blank":
             x, y, w, h = t["at"]
             if p.get("inner") and self.look["mark"] != "none":
                 self.mark(d, x, y, w, h, t)
-            color = self.ink(d, t.get("color", self.title_color), x, y, w, h, t["size"])
+            color = self.ink(d, t.get("color", self.title_color), x, y, w, h, t["size"], panel=True)
             d.place("ctrTitle" if name == "title" else "title", 0, x, y, w, h, sz=t["size"] if t["size"] != self.title else None, color=color if color != self.title_color else None,
-                    al=t["align"] if t["align"] != self.look["align"] else None, anchor=t["anchor"], b=t.get("bold"), i=t.get("italic"), line=t.get("line"), prompt=t.get("prompt", ""))
+                    al=t["align"] if t["align"] != self.look["align"] else None, anchor=t["anchor"], b=t.get("bold"), i=t.get("italic"), line=t.get("line"), pad=(0, 5, 0, 5), prompt=t.get("prompt", ""))
             t["ink"] = color
         for i, t in enumerate(p["texts"]):
             x, y, w, h = t["at"]
-            color = self.ink(d, t["color"], x, y, w, h, t["size"], t.get("bold"))
+            color = self.ink(d, t["color"], x, y, w, h, t["size"], t.get("bold"), panel=True)
             obj = t["kind"] == "obj"
             k = t["size"] / self.look["text"]
             d.place("subTitle" if name == "title" and i == 0 else t["kind"], INDEX[i], x, y, w, h, al=t["align"] if t["align"] != "l" else None, anchor=t["anchor"],
                     color=color if color != "tx1" or not obj else None, sizes=None if obj and k == 1 else [s * k for s in self.sizes], bullets=None if obj or t.get("bullets") else False,
-                    font=t.get("font"), i=t.get("italic"), b=t.get("bold"), before=t.get("before"), prompt=t.get("prompt", ""))
+                    font=t.get("font"), i=t.get("italic"), b=t.get("bold"), before=t.get("before"), pad=(0, 5, 0, 5), prompt=t.get("prompt", ""))
             t["ink"] = color
         if name not in ("title", "closing", "section") and p.get("number", True):
             self.small(d)
@@ -309,9 +309,9 @@ class Deck:
         if self.size != (1280, 720):
             x, y = self.size[0] - 160, self.size[1] - 56
         c = self.ink(d, "tx1@70", x, y, w, h, 11)
-        d.place("dt", 10, 80, y, 200, h, sz=11, color=c, anchor="ctr")
+        d.place("dt", 10, 80, y, 200, h, sz=11, color=c, anchor="ctr", pad=(0, 2, 0, 2))
         d.place("ftr", 11, 320, y, 640, h, sz=11, color=c, al="ctr", anchor="ctr")
-        d.place("sldNum", 12, x, y, w, h, sz=11, color=c, al="r", anchor="ctr")
+        d.place("sldNum", 12, x, y, w, h, sz=11, color=c, al="r", anchor="ctr", pad=(0, 2, 0, 2))
 
     def mark(self, d, x, y, w, h, t):
         a, k = self.look["accent"], self.look["mark"]
@@ -324,8 +324,8 @@ class Deck:
 
     def fill_master(self):
         p = self.page("content")
-        self.master.place("title", 0, *p["title"]["at"], anchor=p["title"]["anchor"])
-        self.master.place("body", 1, *p["texts"][0]["at"], prompt=self.prompts["obj"])
+        self.master.place("title", 0, *p["title"]["at"], anchor=p["title"]["anchor"], pad=(0, 5, 0, 5))
+        self.master.place("body", 1, *p["texts"][0]["at"], pad=(0, 5, 0, 5), prompt=self.prompts["obj"])
         self.master.items[-1] = self.master.items[-1].replace(' hasCustomPrompt="1"', "")
         x, y, w, h = self.look["number"] if self.size == (1280, 720) else (self.size[0] - 160, self.size[1] - 56, 80, 28)
         self.master.place("dt", 2, 80, y, 200, h, sz=11, anchor="ctr")
@@ -424,7 +424,7 @@ class Deck:
             return f'<a:defRPr sz="{round(sz * 100)}"{b} kern="1200">{fill_xml(color)}<a:latin typeface="+{face}-lt"/><a:ea typeface="+{face}-ea"/><a:cs typeface="+{face}-cs"/></a:defRPr>'
 
         title = (
-            f'<p:titleStyle><a:lvl1pPr algn="l" defTabSz="914400" rtl="0" eaLnBrk="1" latinLnBrk="0" hangingPunct="1"><a:lnSpc><a:spcPct val="{self.title_line * 1000}"/></a:lnSpc><a:spcBef><a:spcPct val="0"/></a:spcBef><a:buNone/>'
+            f'<p:titleStyle><a:lvl1pPr algn="{self.look["align"]}" defTabSz="914400" rtl="0" eaLnBrk="1" latinLnBrk="0" hangingPunct="1"><a:lnSpc><a:spcPct val="{self.title_line * 1000}"/></a:lnSpc><a:spcBef><a:spcPct val="0"/></a:spcBef><a:buNone/>'
             f"{run(self.title, self.title_color, 'mj', self.title_bold)}</a:lvl1pPr></p:titleStyle>"
         )
         levels = ""
@@ -463,7 +463,7 @@ class Deck:
              [(f"rId{i + 1}", "slideLayout", f"../slideLayouts/slideLayout{i + 1}.xml") for i in range(n)] + [(f"rId{n + 1}", "theme", "../theme/theme1.xml")])
         for i, l in enumerate(self.layouts):
             a = f' type="{l.kind}"' if l.kind else ""
-            a += "" if l.show else ' showMasterSp="0"'
+    
             part(f"ppt/slideLayouts/slideLayout{i + 1}.xml",
                  f'{DECL}<p:sldLayout {NS}{a} preserve="1"{"" if l.kind else chr(32) + "userDrawn=" + chr(34) + "1" + chr(34)}><p:cSld name={quoteattr(l.name)}>{back(l.background)}{l.tree()}</p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>',
                  f"{CT}presentationml.slideLayout+xml", [("rId1", "slideMaster", "../slideMasters/slideMaster1.xml")])
