@@ -299,6 +299,7 @@ impl Conversation {
                 text: text.to_owned(),
                 selection,
             },
+            given: Vec::new(),
         })
     }
 

@@ -519,8 +519,9 @@ fn rows_that_come_and_go_are_followed_and_cells_have_names() {
         (gone.card, gone.at, gone.lines.clone()),
         (ids[3], 4, vec![4])
     );
-    // The sums are those of what stays.
-    assert_eq!(text(&waiting.book, 6, 2), Some(CellValue::Number(1300.0)));
+    // The sums are those of what stays; as in Excel a row right after the
+    // summed ones is not counted.
+    assert_eq!(text(&waiting.book, 6, 2), Some(CellValue::Number(900.0)));
     assert_eq!(text(&book, 6, 2), Some(CellValue::Number(3400.0)));
 }
 

@@ -154,6 +154,7 @@ pub fn describe_word_call(name: &str, arguments: &str) -> String {
         },
         "insert_table" => "Preparing a table".to_owned(),
         "design_document" | "design_tools" => "Preparing the design of the document".to_owned(),
+        "take_layout" => "Taking over the layout".to_owned(),
         "insert_object" => match args["kind"].as_str() {
             Some("contents") => "Preparing a table of contents".to_owned(),
             Some("chart") => "Preparing a chart".to_owned(),

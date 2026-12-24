@@ -9,7 +9,8 @@ use ed_model::doc_ops::DocOp;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Call, WordTools};
+use super::{Call, MAX_EDIT_BLOCKS, WordTools};
+use crate::files::{TAKE_LAYOUT, take_layout};
 use crate::rewrite::fresh_ids;
 
 /// Looks at the document in one request; each is paid for in every round.
@@ -176,6 +177,23 @@ pub struct TableTask {
     pub first_column: Option<bool>,
 }
 
+/// Paragraphs here that get a style of the other file.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Match {
+    pub blocks: Vec<u64>,
+    pub style: String,
+}
+
+/// The look of a file the user gave, for this document.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LayoutTask {
+    /// Its number, from 1.
+    pub file: usize,
+    pub matches: Vec<Match>,
+}
+
 /// One thing for the app to do on a copy.
 #[derive(Clone, Debug, PartialEq)]
 pub enum WordTask {
@@ -183,6 +201,7 @@ pub enum WordTask {
     Object(ObjectTask),
     Page(PageTask),
     Table(TableTask),
+    Layout(LayoutTask),
 }
 
 /// What was done: the operations, and what did not fit, in words.
@@ -279,6 +298,20 @@ pub(super) fn definitions(looks: &Looks) -> Vec<ToolDefinition> {
     ]
 }
 
+pub(super) fn layout_definition(files: usize) -> ToolDefinition {
+    take_layout(
+        files,
+        "Theme, styles, paper and margins, header and footer without their words, lists and tables come from it; headings and text here get the styles of the same name, and headings that are only bold or large are found.",
+        json!({
+            "type": "array",
+            "description": "Only when names do not tell which paragraph here is what there: blocks of this document and the style of the other file they get, such as its Title, Date or Signature.",
+            "items": {"type": "object", "properties": {
+                "blocks": {"type": "array", "items": {"type": "integer"}},
+                "style": {"type": "string"}}, "required": ["blocks", "style"]},
+        }),
+    )
+}
+
 fn short(text: &str) -> String {
     text.chars().take(40).collect()
 }
@@ -311,6 +344,7 @@ impl WordTask {
             },
             WordTask::Page(_) => "Set up the pages".into(),
             WordTask::Table(_) => "Give a table a look".into(),
+            WordTask::Layout(_) => "Take over the layout of the other file".into(),
         }
     }
 
@@ -330,6 +364,9 @@ impl WordTask {
                 Err("columns is 1 to 4.".into())
             }
             WordTask::Object(t) => t.check(),
+            WordTask::Layout(t) if t.matches.iter().map(|m| m.blocks.len()).sum::<usize>() > MAX_EDIT_BLOCKS => {
+                Err(format!("Name at most {MAX_EDIT_BLOCKS} blocks in matches. Those that are left keep their style, which gets the new look."))
+            }
             _ => Ok(()),
         }
     }
@@ -379,9 +416,22 @@ impl<'a> WordTools<'a> {
         self
     }
 
+    /// So many files were given for this chat.
+    pub fn with_files(mut self, files: usize) -> Self {
+        self.files = files;
+        self
+    }
+
+    pub(crate) fn has_files(&self) -> bool {
+        self.files > 0 && self.hands.is_some()
+    }
+
     /// The tools of this request.
     pub fn definitions(&self) -> Vec<ToolDefinition> {
         let mut all = super::word_definitions();
+        if self.has_files() {
+            all.push(layout_definition(self.files));
+        }
         if let Some(hands) = &self.hands {
             match self.design {
                 true => all.extend(definitions(&hands.looks())),
@@ -419,6 +469,7 @@ impl<'a> WordTools<'a> {
             "insert_object" => WordTask::Object(call.args()?),
             "set_page" => WordTask::Page(call.args()?),
             "design_table" => WordTask::Table(call.args()?),
+            TAKE_LAYOUT => WordTask::Layout(call.args()?),
             _ => return self.look(call.args()?),
         };
         task.check()?;
@@ -427,6 +478,13 @@ impl<'a> WordTools<'a> {
             WordTask::Page(t) => t.block,
             WordTask::Table(t) => Some(t.table),
             WordTask::Design(_) => None,
+            WordTask::Layout(t) if !(1..=self.files).contains(&t.file) => {
+                return Err(format!(
+                    "There is no file {}. The user gave {}.",
+                    t.file, self.files
+                ));
+            }
+            WordTask::Layout(_) => None,
         };
         if let Some(id) = named.filter(|id| self.scratch.block(BlockId(*id)).is_none()) {
             return Err(format!(

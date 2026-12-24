@@ -8,6 +8,7 @@ mod dashboard;
 pub mod designing;
 pub mod eyes;
 pub mod fake;
+pub mod given;
 pub mod hands;
 pub mod keys;
 pub mod limits;

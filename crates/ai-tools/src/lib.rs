@@ -11,6 +11,7 @@ mod args;
 mod cell_format;
 mod content;
 mod describe;
+mod files;
 mod formula;
 pub mod maker;
 mod names;
@@ -28,6 +29,7 @@ pub use address::{
     Range, area_name, cell_name, find_sheet, parse_cell, parse_range, quote_sheet, range_name,
 };
 pub use describe::{describe_call, describe_slides_call, describe_word_call};
+pub use files::{GivenFile, MAX_FILE_TEXT};
 pub use formula::{check_formula, rewrite_formula};
 pub use maker::{TEMPLATE_PROMPT, TemplateEyes, TemplateMaker};
 pub use names::{cell_title, row_title};
@@ -54,6 +56,6 @@ pub use tools::{
 };
 pub use wishes::{MOST_WISHES, PictureKind, PictureWish, WishPlace, Wishes};
 pub use word::{
-    DesignTask, Line, Looks, Numbers, ObjectKind, ObjectTask, PageTask, PagesSeen, TableTask,
-    WordHands, WordSelection, WordTask, WordTools, Worked, word_definitions,
+    DesignTask, LayoutTask, Line, Looks, Match, Numbers, ObjectKind, ObjectTask, PageTask,
+    PagesSeen, TableTask, WordHands, WordSelection, WordTask, WordTools, Worked, word_definitions,
 };
