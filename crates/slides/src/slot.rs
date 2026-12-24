@@ -64,7 +64,7 @@ fn cut(w: u32, h: u32, to: &Transform) -> Crop {
         // Faces and skies are at the top: less is cut there, and hardly
         // anything of an upright one, which mostly shows a person.
         let all = 2 * side(have / want);
-        let top = if h > w * 1.1 { all / 8 } else { all / 3 };
+        let top = if h > w * 1.1 { all / 8 } else { all / 5 };
         (crop.top, crop.bottom) = (top, all - top);
     }
     crop

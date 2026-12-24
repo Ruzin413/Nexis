@@ -193,6 +193,13 @@ impl Desk {
             )
     }
 
+    fn no_picture(&self, id: u64, cx: &mut Context<Self>) -> Div {
+        div().flex().child(
+            small_button("no-picture", "No picture here", false)
+                .on_click(cx.listener(move |this, _, _, cx| this.leave_out(id, cx))),
+        )
+    }
+
     /// Back to the four sources, or no picture at all.
     fn others(&self, id: u64, cx: &mut Context<Self>) -> Div {
         div()
@@ -203,12 +210,7 @@ impl Desk {
                 small_button("another-source", "Another source", false)
                     .on_click(cx.listener(move |this, _, _, cx| this.ask_again(id, cx))),
             )
-            .when(!self.alone, |d| {
-                d.child(
-                    small_button("no-picture", "No picture here", false)
-                        .on_click(cx.listener(move |this, _, _, cx| this.leave_out(id, cx))),
-                )
-            })
+            .when(!self.alone, |d| d.child(self.no_picture(id, cx)))
     }
 
     fn thumb(&self, key: &str, larger: f32) -> Div {
@@ -389,7 +391,9 @@ impl Desk {
         let id = line.id;
         let body = div().flex().flex_col().gap_2();
         match &line.state {
-            State::Ask => body.child(self.sources(line, cx)),
+            State::Ask => body
+                .child(self.sources(line, cx))
+                .when(!self.alone, |d| d.child(self.no_picture(id, cx))),
             State::Words => body
                 .child(heading("What should it show?"))
                 .child(self.words_field(cx))
