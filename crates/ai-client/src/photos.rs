@@ -545,8 +545,10 @@ fn patiently<T>(
 
 /// Seconds before a busy service is asked again.
 const PAUSES: [u64; 3] = [1, 2, 4];
-/// Nobody waits longer for a list of photos.
-const LONGEST_PAUSE: u64 = 10;
+/// Nobody waits longer for a list of photos. Commons counts the questions of
+/// a minute, ten for a program it does not know, and says when the next one
+/// begins: six pictures at once need two or three of them.
+const LONGEST_PAUSE: u64 = 60;
 
 /// Seconds after which a service that failed is asked once more, if at all.
 fn pause(error: &Error, turn: usize) -> Option<u64> {
@@ -555,7 +557,7 @@ fn pause(error: &Error, turn: usize) -> Option<u64> {
         Error::RateLimited { retry_after: None } => PAUSES.get(turn).copied(),
         Error::RateLimited {
             retry_after: Some(s),
-        } => once(*s),
+        } => (turn < PAUSES.len() && *s <= LONGEST_PAUSE).then_some((*s).max(1)),
         Error::NoConnection
         | Error::ConnectionLost
         | Error::Timeout
@@ -650,34 +652,30 @@ pub fn photo_picture<T>(
     fits: impl Fn(Vec<u8>) -> Option<T>,
     cancel: &AtomicBool,
 ) -> Result<Option<T>, Error> {
-    let mut from = Vec::new();
-    if photo.service == PhotoService::Commons && photo.width > WIDTH {
-        let ask = format!(
-            "{COMMONS}&iiurlwidth={WIDTH}&titles={}",
-            query_escape(&photo.id)
-        );
-        let smaller = json(&ask, cancel).ok().map(|v| read_commons(&v));
-        let smaller = smaller.and_then(|all| all.into_iter().next());
-        from.extend(smaller.map(|p| p.preview));
-    }
-    from.extend(sizes(photo));
     let mut bring = |url: &str| picture(url, LARGEST_PICTURE, cancel);
-    first_that_fits(&from, &mut bring, fits)
+    first_that_fits(&sizes(photo), &mut bring, fits)
 }
 
-/// Where a photo is, the largest first.
+/// Where a photo is, the one that suits a slide best first.
 fn sizes(photo: &Photo) -> Vec<String> {
-    let mut all = vec![photo.picture.clone()];
+    // Commons has its photos in some widths under addresses that differ only
+    // there. Asking it for them would cost one of the few questions.
+    let as_wide = |width: u32| {
+        let small = format!("/{PREVIEW}px-");
+        let there = photo.width > width && photo.preview.contains(&small);
+        there.then(|| photo.preview.replace(&small, &format!("/{width}px-")))
+    };
+    let mut all = Vec::new();
+    if photo.service == PhotoService::Commons {
+        all.extend(as_wide(WIDTH));
+    }
+    all.push(photo.picture.clone());
     all.extend(match photo.service {
         PhotoService::Openverse => photo
             .preview
             .ends_with("/thumb/")
             .then(|| format!("{}?full_size=true", photo.preview)),
-        PhotoService::Commons => {
-            let small = format!("/{PREVIEW}px-");
-            let larger = photo.preview.replace(&small, "/960px-");
-            (photo.width > 960 && larger != photo.preview).then_some(larger)
-        }
+        PhotoService::Commons => as_wide(960),
     });
     all.push(photo.preview.clone());
     all
@@ -862,7 +860,9 @@ mod tests {
         assert_eq!(pause(&limited(None), 0), Some(1));
         assert_eq!(pause(&limited(None), 3), None);
         assert_eq!(pause(&limited(Some(5)), 0), Some(5));
-        assert_eq!(pause(&limited(Some(5)), 1), None);
+        // The minute may be used up again by the other pictures.
+        assert_eq!(pause(&limited(Some(17)), 2), Some(17));
+        assert_eq!(pause(&limited(Some(17)), 3), None);
         // The searches of a day are used up.
         assert_eq!(pause(&limited(Some(40_000)), 0), None);
         assert_eq!(pause(&Error::NoConnection, 0), Some(1));
@@ -888,6 +888,20 @@ mod tests {
         let sizes = sizes(photo);
         assert_eq!(sizes.first(), Some(&photo.picture));
         assert_eq!(sizes.last(), Some(&photo.preview));
+    }
+
+    /// Commons gave 1920px- in place of 330px- on 2026-12-24.
+    #[test]
+    fn a_large_photo_comes_in_the_width_of_a_slide() {
+        let all = read_commons(&serde_json::from_str(BEATLES).unwrap());
+        let large = all.iter().find(|p| p.width > WIDTH).unwrap();
+        let from = sizes(large);
+        assert!(from[0].contains("/1920px-"), "{from:?}");
+        assert_eq!(from[1], large.picture);
+        assert!(from[2].contains("/960px-"), "{from:?}");
+        // One that is smaller has no such address.
+        let small = all.iter().find(|p| p.width <= 960).unwrap();
+        assert_eq!(sizes(small), [small.picture.clone(), small.preview.clone()]);
     }
 
     #[test]

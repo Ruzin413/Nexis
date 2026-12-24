@@ -420,6 +420,18 @@ impl Desk {
                 .child(div().flex().flex_wrap().gap_2().children(tiles))
                 .child(self.others(id, cx))
             }
+            State::Busy(what) if self.is_chosen(id) => {
+                let next = self.next_to_choose(id).map(|next| {
+                    div()
+                        .flex()
+                        .child(small_button("next-picture", "Next picture", true).on_click(
+                            cx.listener(move |this, _, window, cx| this.go_to(next, window, cx)),
+                        ))
+                });
+                body.child(muted(*what))
+                    .children(next)
+                    .child(self.others(id, cx))
+            }
             State::Busy(what) => body.child(muted(*what)).child(
                 div().flex().child(
                     small_button("stop-pictures", "Stop", false)
@@ -603,10 +615,9 @@ impl Desk {
             .copied()
             .filter(|id| !self.unticked.contains(id))
             .collect();
-        let untouched = ticked.len() == n;
         let buttons = counts.into_iter().map(|(words, k)| {
             let first: Vec<u64> = all.iter().copied().take(k).collect();
-            small_button(("how-many", k), words, untouched && k == n).on_click(
+            small_button(("how-many", k), words, false).on_click(
                 cx.listener(move |this, _, window, cx| this.take_only(&first, window, cx)),
             )
         });
@@ -627,10 +638,10 @@ impl Desk {
                 }))
         });
         let rows: Vec<_> = rows.collect();
-        let chosen = (!untouched && !ticked.is_empty()).then(|| {
+        let chosen = (!ticked.is_empty()).then(|| {
             let words = match ticked.len() {
-                1 => "Take the one with a tick".to_owned(),
-                n => format!("Take the {n} with a tick"),
+                1 => "Go on with 1 picture".to_owned(),
+                n => format!("Go on with {n} pictures"),
             };
             div()
                 .flex()
@@ -644,6 +655,7 @@ impl Desk {
             .gap_2()
             .child(div().flex().flex_wrap().gap_2().children(buttons))
             .child(muted("With fewer, the first ones: they add most."))
+            // Above the list: a low panel would hide it below.
             .children(chosen)
             .child(div().flex().flex_col().gap_1().children(rows))
     }
@@ -656,7 +668,10 @@ impl Desk {
                 "{}. {} \u{b7} {}",
                 n + 1,
                 short(&line.wish.shows, 34),
-                stands(&line.state)
+                match self.is_chosen(id) {
+                    true => "Chosen",
+                    false => stands(&line.state),
+                }
             );
             let kept = matches!(line.state, State::Kept(_));
             let row = choice(("wanted", n), words, id == open)
@@ -732,7 +747,8 @@ impl Render for Desk {
             _ if self.lines.is_over() => "The pictures are in".to_owned(),
             1 if asks => QUESTION.to_owned(),
             1 => "A picture is wanted".to_owned(),
-            n => match self.lines.lacking() {
+            n => match self.lines.lacking().saturating_sub(self.chosen()) {
+                0 if self.chosen() > 0 => "All pictures are chosen".to_owned(),
                 0 => "All pictures are there".to_owned(),
                 open => format!("{open} of {n} pictures still wanted"),
             },
