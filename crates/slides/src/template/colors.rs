@@ -196,7 +196,7 @@ fn hex(text: &str, or: u32) -> Rgb {
 }
 
 /// `color`, lighter or darker until it stands out from all `others`.
-fn until(color: Rgb, others: &[Rgb], need: f64) -> Rgb {
+pub(super) fn until(color: Rgb, others: &[Rgb], need: f64) -> Rgb {
     let worst = |c: Rgb| {
         others
             .iter()

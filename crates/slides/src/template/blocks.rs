@@ -357,6 +357,10 @@ fn first<'a, T>(d: &mut Draw, all: &'a [T], most: usize, what: &str) -> &'a [T] 
     &all[..all.len().min(most)]
 }
 
+/// Less than this is no width for a card or a step, in pixels of a slide of
+/// 1280.
+const NARROW: f64 = 140.0;
+
 struct Room {
     w: f64,
     h: f64,
@@ -422,8 +426,9 @@ impl Room {
                 .map(|w| wide(w, face, self.bold) * size * PX)
                 .fold(0.0, f64::max)
         };
-        let fits =
-            |size: f64| highest(size) <= self.h && !(self.whole && longest(size) > self.w - 4.0);
+        // Smaller letters go before a broken word, also in a text.
+        let whole = |size: f64| longest(size) <= self.w - 4.0 || !self.whole && size <= 14.0;
+        let fits = |size: f64| highest(size) <= self.h && whole(size);
         let mut size = self.size;
         while size > LEAST && !fits(size) {
             size -= 1.0;
@@ -572,9 +577,13 @@ fn cards(d: &mut Draw, s: &Items, (x, y, w, h): Box4) {
     }
     let look = d.style.look.clone();
     let usual = if n <= 4 { n } else { n.div_ceil(2) };
-    let cols = s.columns.unwrap_or(usual).clamp(1, n);
-    let rows = n.div_ceil(cols);
     let gap = 24.0;
+    // Beside a text there may be no room for all of them in a row.
+    let fit = (((w + gap) / (NARROW + gap)) as usize).max(1);
+    let cols = s.columns.unwrap_or(usual).clamp(1, n).min(fit);
+    // Four go two by two, not three and one.
+    let cols = if n == 4 && fit == 3 { 2 } else { cols };
+    let rows = n.div_ceil(cols);
     let cw = (w - gap * (cols - 1) as f64) / cols as f64;
     let room = (h - gap * (rows - 1) as f64) / rows as f64;
     let boxed = look.fill != "none";
@@ -644,6 +653,19 @@ fn steps(d: &mut Draw, s: &Items, at: Box4) {
     let items = first(d, &s.items, 7, "steps");
     if items.is_empty() {
         return;
+    }
+    // Too narrow to stand side by side: one below the other, with numbers.
+    if items.len() > 1 && at.2 / (items.len() as f64) < NARROW {
+        let numbered = items.iter().enumerate().map(|(i, item)| Item {
+            sign: figure(d, i + 1),
+            icon: String::new(),
+            ..item.clone()
+        });
+        let down = Items {
+            items: numbered.collect(),
+            ..Items::default()
+        };
+        return list(d, &down, at);
     }
     let style = match s.style.as_str() {
         "path" | "arrows" | "stairs" => s.style.clone(),
@@ -777,7 +799,7 @@ fn numbers(d: &mut Draw, s: &Items, (x, y, w, h): Box4) {
         name: "Value",
         ..Words::new(text, size, color)
     };
-    if s.style == "down" || w < 480.0 && n > 1 {
+    if s.style == "down" || n > 1 && (w < 480.0 || w / (n as f64) < NARROW) {
         let rh = h / n as f64;
         let (size, _) = Room::head(w * 0.34, rh * 0.8, 48.0).fit(d, values.clone());
         let (ts, _) = Room::text(w * 0.6, rh - 14.0, 20.0).fit(d, body(items));

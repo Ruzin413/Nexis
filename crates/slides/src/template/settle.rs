@@ -1,0 +1,301 @@
+//! A recipe somebody wrote without seeing it, such as a chat model, made
+//! sound: from a background and a color or two come all the others, each
+//! with enough contrast; colors that belong to no theme become the nearest
+//! one that does; pages with contents have a calm background.
+
+use super::colors::{Rgb, Set, clean, contrast, from_hls, number, rgb, to_hls, until};
+use super::recipe::{Back, ColorSet, Place, Recipe};
+
+/// Above this a background is not dark (the L of HSL).
+const DARK: f64 = 0.2;
+/// Of each accent with the backgrounds: enough for letters.
+const ENOUGH: f64 = 4.5;
+const THEME: [&str; 10] = [
+    "back", "back2", "text", "text2", "accent1", "accent2", "accent3", "accent4", "accent5",
+    "accent6",
+];
+
+fn read(text: &str) -> Option<Rgb> {
+    let digits = text.trim().trim_start_matches('#');
+    let fits = digits.len() == 6 && digits.chars().all(|c| c.is_ascii_hexdigit());
+    fits.then(|| u32::from_str_radix(digits, 16).ok())?.map(rgb)
+}
+
+fn write(c: Rgb) -> String {
+    format!("{:06X}", number(c))
+}
+
+/// Six accents from those that were given: their neighbours, lighter and
+/// darker.
+fn six(given: Vec<Rgb>) -> [Rgb; 6] {
+    let first = given.first().copied().unwrap_or(rgb(0x1F6FB2));
+    let second = given.get(1).copied().unwrap_or_else(|| {
+        let (h, l, s) = to_hls(first);
+        from_hls(h + 0.42, l, s * 0.9)
+    });
+    std::array::from_fn(|i| {
+        given.get(i).copied().unwrap_or_else(|| {
+            let (h, l, s) = to_hls([first, second][i % 2]);
+            let turn = [0.0, 0.0, 0.08, 0.08, -0.08, -0.06][i];
+            from_hls(h + turn, l, s * 0.8)
+        })
+    })
+}
+
+/// All colors of a set, from its background and whatever else is there.
+/// `dark` when the background has to be.
+pub fn readable(s: &ColorSet, dark: bool) -> ColorSet {
+    let text = read(&s.text);
+    let light_text = text.is_some_and(|t| to_hls(t).1 > 0.6);
+    let given: Vec<Rgb> = s.accents.iter().filter_map(|a| read(a)).collect();
+    let mut back = read(&s.back).unwrap_or_else(|| match (dark || light_text, given.first()) {
+        (false, _) => [1.0; 3],
+        (true, hue) => {
+            let (h, _, s) = to_hls(hue.copied().unwrap_or([0.5; 3]));
+            from_hls(h, 0.09, s.min(0.45))
+        }
+    });
+    let (h, l, sat) = to_hls(back);
+    if dark && l > DARK {
+        back = from_hls(h, 0.1, sat.min(0.6));
+    }
+    // On a middle color neither dark nor light letters are easy to read.
+    let (h, l, sat) = to_hls(back);
+    if contrast(back, [0.0; 3]).max(contrast(back, [1.0; 3])) < 9.0 {
+        back = from_hls(h, if l < 0.5 { 0.16 } else { 0.9 }, sat);
+    }
+    let with = |v: Option<Rgb>| v.map(write).unwrap_or_default();
+    let away = |v: Option<Rgb>, need: f64| v.filter(|c| contrast(*c, back) >= need);
+    // Boxes stand off the page a little, not like another page.
+    let box_ = read(&s.back2).filter(|c| contrast(*c, back) < 2.0);
+    let sound = ColorSet {
+        name: s.name.clone(),
+        text: with(away(text, 3.0)),
+        back: write(back),
+        text2: with(away(read(&s.text2), 2.0)),
+        back2: with(box_),
+        accents: Vec::new(),
+    };
+    let set: Set = clean(&[sound.clone()])[0].1;
+    let behind = [set[1], set[3]];
+    let accents = six(given).map(|a| write(until(a, &behind, ENOUGH)));
+    ColorSet {
+        text: write(set[0]),
+        back: write(set[1]),
+        text2: write(set[2]),
+        back2: write(set[3]),
+        accents: accents.to_vec(),
+        ..sound
+    }
+}
+
+/// Whether the background of a set is dark.
+pub fn is_dark(s: &ColorSet) -> bool {
+    read(&s.back).is_some_and(|c| to_hls(c).1 <= DARK)
+}
+
+/// The name in the theme that shows most like `color`.
+fn nearest(color: Rgb, set: &Set, names: &[&str]) -> String {
+    let far = |c: Rgb| (0..3).map(|i| (c[i] - color[i]).powi(2)).sum::<f64>();
+    let changes = std::iter::once(String::new())
+        .chain((1..10).map(|n| format!("~{}", n * 10)))
+        .chain((1..7).map(|n| format!("!{}", n * 10)));
+    let changes: Vec<String> = changes.collect();
+    let mut best = (f64::MAX, String::new());
+    for name in names {
+        for (i, change) in changes.iter().enumerate() {
+            let all = format!("{name}{change}");
+            let Some(spec) = super::colors::Spec::parse(&all) else {
+                continue;
+            };
+            // Of two that are nearly alike the plain one.
+            let away = far(spec.rgb(set)) + if i == 0 { 0.0 } else { 0.002 };
+            if away < best.0 {
+                best = (away, all);
+            }
+        }
+    }
+    best.1
+}
+
+/// The name of a color of the theme, whatever was written.
+fn named(text: &str, set: &Set, usual: &str) -> String {
+    let text = text.trim();
+    if super::colors::Spec::parse(text).is_some() {
+        return text.to_owned();
+    }
+    // What stands behind a color, such as @30, stays.
+    let end = text.find(['~', '!', '@']).unwrap_or(text.len());
+    match read(&text[..end]) {
+        Some(c) => {
+            let see = text.find('@').map_or("", |i| &text[i..]);
+            nearest(c, set, &THEME) + see
+        }
+        None => usual.to_owned(),
+    }
+}
+
+/// A calm background for pages with contents: the first or second one of
+/// the theme, a little lighter or darker.
+fn calm(text: &str, set: &Set) -> String {
+    let name = named(text, set, "back");
+    let quiet = name.starts_with("back");
+    let light = name.split('~').nth(1).and_then(|n| n.parse::<u32>().ok());
+    match quiet && light.unwrap_or(0) <= 20 {
+        true => name,
+        false => "back".into(),
+    }
+}
+
+/// Makes a recipe sound. `dark`: its background has to be.
+pub fn settle(recipe: &mut Recipe, dark: bool) {
+    if dark && let Some(i) = recipe.colors.iter().position(is_dark) {
+        recipe.colors.swap(0, i);
+    }
+    if recipe.colors.is_empty() {
+        recipe.colors.push(ColorSet::default());
+    }
+    // As they were meant, before they are moved apart.
+    let meant: Set = clean(&recipe.colors[..1])[0].1;
+    for (i, s) in recipe.colors.iter_mut().enumerate() {
+        *s = readable(s, dark && i == 0);
+    }
+    for (page, back) in &mut recipe.back {
+        let strong = matches!(page.as_str(), "title" | "section" | "closing" | "quote");
+        let one = |c: &str| match strong {
+            true => named(c, &meant, "back"),
+            false => calm(c, &meant),
+        };
+        match back {
+            Back::One(c) => *c = one(c),
+            Back::Two { from, to, .. } => (*from, *to) = (one(from), one(to)),
+        }
+    }
+    let fix = |c: &mut String, usual: &str| {
+        if !c.is_empty() {
+            *c = named(c, &meant, usual);
+        }
+    };
+    for d in &mut recipe.decor {
+        fix(&mut d.color, "accent1");
+        d.colors.iter_mut().for_each(|c| fix(c, "accent1"));
+        match &mut d.gradient {
+            Some(Back::One(c)) => fix(c, "accent1"),
+            Some(Back::Two { from, to, .. }) => {
+                fix(from, "accent1");
+                fix(to, "accent2");
+            }
+            None => {}
+        }
+    }
+    let ink = |p: &mut Place| {
+        if let Some(c) = &mut p.color {
+            *c = named(c, &meant, "text");
+        }
+    };
+    for page in recipe.pages.values_mut() {
+        page.title.iter_mut().for_each(ink);
+        page.texts.iter_mut().flatten().for_each(ink);
+    }
+    fix(&mut recipe.look.accent, "accent1");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn apart(a: &str, b: &str) -> f64 {
+        contrast(read(a).unwrap(), read(b).unwrap())
+    }
+
+    fn sound(s: &ColorSet) {
+        for back in [&s.back, &s.back2] {
+            assert!(apart(&s.text, back) >= 6.0, "{s:?}");
+            assert!(apart(&s.text2, back) >= 4.4, "{s:?}");
+            for a in &s.accents {
+                assert!(apart(a, back) >= 4.3, "{a} on {back}: {s:?}");
+            }
+        }
+        assert_eq!(s.accents.len(), 6);
+    }
+
+    #[test]
+    fn a_background_and_a_color_are_enough() {
+        let colors = [
+            "FFFFFF", "0B1A22", "FFF9F0", "8A5A20", "808080", "2B0A15", "4FD8CC", "FFEE00",
+        ];
+        for back in colors {
+            for accent in colors {
+                let s = ColorSet {
+                    back: back.into(),
+                    accents: vec![accent.into()],
+                    ..ColorSet::default()
+                };
+                sound(&readable(&s, false));
+                let dark = readable(&s, true);
+                sound(&dark);
+                assert!(is_dark(&dark), "{dark:?}");
+            }
+        }
+        // Nothing at all, and nonsense.
+        sound(&readable(&ColorSet::default(), false));
+        let odd = ColorSet {
+            text: "red".into(),
+            back: "#12345".into(),
+            accents: vec!["".into(), "blue".into()],
+            ..ColorSet::default()
+        };
+        sound(&readable(&odd, false));
+    }
+
+    /// The talk about the monsoon: a dark set, and real colors behind the
+    /// pages, which came out turquoise.
+    #[test]
+    fn real_colors_become_those_of_the_theme() {
+        let mut r = Recipe {
+            colors: vec![ColorSet {
+                text: "E8F1F2".into(),
+                back: "0B1A22".into(),
+                text2: "9FB6BE".into(),
+                back2: "14303A".into(),
+                accents: ["4FD8CC", "F0B455", "8FCB7A", "3E7B8C", "C97B5E", "A9C2C9"]
+                    .map(String::from)
+                    .to_vec(),
+                ..ColorSet::default()
+            }],
+            ..Recipe::default()
+        };
+        let one = |c: &str| Back::One(c.into());
+        r.back.insert("*".into(), one("0B1A22"));
+        r.back.insert("title".into(), one("F0B455"));
+        r.back.insert("content".into(), one("accent1"));
+        r.back.insert(
+            "closing".into(),
+            Back::Two {
+                from: "08161D".into(),
+                to: "sky".into(),
+                angle: 90.0,
+            },
+        );
+        r.decor.push(super::super::Decor {
+            kind: "rect".into(),
+            color: "4FD8CC@30".into(),
+            colors: vec!["text".into(), "FFFFFF".into()],
+            ..Default::default()
+        });
+        settle(&mut r, true);
+        assert_eq!(r.back["*"], one("back"));
+        assert_eq!(r.back["title"], one("accent2"));
+        assert_eq!(r.back["content"], one("back"));
+        let Back::Two { from, to, .. } = &r.back["closing"] else {
+            panic!()
+        };
+        assert!(from.starts_with("back") && to == "back", "{from} {to}");
+        assert_eq!(r.decor[0].color, "accent1@30");
+        assert_eq!(r.decor[0].colors[0], "text");
+        sound(&r.colors[0]);
+        assert_eq!(r.colors[0].back, "0B1A22");
+        // What was readable stays as it was chosen.
+        assert_eq!(r.colors[0].accents[0], "4FD8CC");
+    }
+}

@@ -27,6 +27,7 @@ mod measure;
 pub mod ours;
 mod package;
 mod recipe;
+mod settle;
 #[cfg(test)]
 mod tests;
 
@@ -39,6 +40,7 @@ pub use change::{Redesign, design_ops};
 pub use decor::{KINDS as DECORATIONS, is_known as is_decoration};
 pub use insert::new_slide;
 pub use recipe::{Back, ColorSet, Decor, Fonts, Frame, Look, Page, Place, Recipe, Slide};
+pub use settle::{is_dark, readable, settle};
 
 /// A presentation with the package to save it from.
 pub struct Made {
