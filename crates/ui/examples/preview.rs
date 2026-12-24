@@ -420,6 +420,8 @@ fn main() {
                     );
                     s.set_about(
                         About {
+                            build: "build 1234, 24 December 2026".into(),
+                            can_update: true,
                             version: "0.0.0".into(),
                             licences: (0..350)
                                 .map(|i| format!("part {i}  -  MIT OR Apache-2.0").into())
