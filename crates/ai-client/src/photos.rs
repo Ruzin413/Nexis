@@ -6,10 +6,12 @@
 //!
 //! Checked on 2026-12-23. Openverse allows ten searches a day without an
 //! account (its header `x-ratelimit-limit-anon_search`), so Commons is asked
-//! first.
+//! first. Commons answers ten questions a minute to a program that names no
+//! address of its makers (measured on 2026-12-24), so they are used sparingly.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::{Mutex, TryLockError};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -22,8 +24,9 @@ use crate::provider::is_loopback;
 pub const LARGEST_PICTURE: usize = 25 * 1024 * 1024;
 const LARGEST_PREVIEW: usize = 2 * 1024 * 1024;
 const LARGEST_ANSWER: usize = 4 * 1024 * 1024;
-/// Photos asked for in one search.
-const PAGE: usize = 24;
+/// Photos asked for in one search: as many as Commons gives. A question more
+/// is dearer than a longer answer.
+const PAGE: usize = 50;
 /// Width of the picture taken from Commons, whose originals are huge.
 const WIDTH: u32 = 1920;
 /// Width of the small pictures of Commons.
@@ -155,6 +158,8 @@ pub struct PhotoWish {
 
 /// As many different ones are looked for.
 const ENOUGH: usize = 12;
+/// With as many nobody waits for more.
+const SOME: usize = 6;
 /// With fewer the second service is asked too.
 const FEW: usize = 8;
 /// Words of pictures that are no photo of the person or event.
@@ -302,21 +307,25 @@ pub struct FoundPhotos {
 /// Different photos for a wish: its searches one after the other until there
 /// are enough that fit.
 pub fn photos_for(wish: &PhotoWish, cancel: &AtomicBool) -> Result<FoundPhotos, Error> {
-    gather(wish, &mut |service, words| {
-        find_photos(service, words, cancel)
+    gather(wish, &mut |service, words, patient| match service {
+        PhotoService::Commons => ask_commons(words, patient, cancel),
+        PhotoService::Openverse => find_photos(service, words, cancel),
     })
 }
 
-type Find<'f> = dyn FnMut(PhotoService, &str) -> Result<Vec<Photo>, Error> + 'f;
+/// Asks a service, and waits while it is busy or not.
+type Find<'f> = dyn FnMut(PhotoService, &str, bool) -> Result<Vec<Photo>, Error> + 'f;
 
 fn gather(wish: &PhotoWish, find: &mut Find<'_>) -> Result<FoundPhotos, Error> {
     let mut all: Vec<Photo> = Vec::new();
     let mut silent = Vec::new();
     let searches = searches(wish);
+    let mut fitting = 0;
     for words in &searches {
-        match find(PhotoService::Commons, words) {
+        match find(PhotoService::Commons, words, fitting < SOME) {
             Ok(found) => all.extend(found),
             Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(Error::RateLimited { .. }) if fitting >= SOME => break,
             // One that does not answer now has no answer to other words.
             Err(e) => {
                 silent.push((PhotoService::Commons, e));
@@ -324,7 +333,8 @@ fn gather(wish: &PhotoWish, find: &mut Find<'_>) -> Result<FoundPhotos, Error> {
             }
         }
         all = ranked(all, wish);
-        if all.iter().filter(|p| is_fitting(p, wish)).count() >= ENOUGH {
+        fitting = all.iter().filter(|p| is_fitting(p, wish)).count();
+        if fitting >= ENOUGH {
             break;
         }
     }
@@ -333,7 +343,7 @@ fn gather(wish: &PhotoWish, find: &mut Find<'_>) -> Result<FoundPhotos, Error> {
     if all.len() < FEW
         && let Some(words) = searches.last()
     {
-        match find(PhotoService::Openverse, words) {
+        match find(PhotoService::Openverse, words, true) {
             Ok(found) => all.extend(found),
             Err(Error::Cancelled) => return Err(Error::Cancelled),
             Err(e) => silent.push((PhotoService::Openverse, e)),
@@ -504,8 +514,8 @@ fn read_openverse(answer: &Value) -> Vec<Photo> {
     all.into_iter().flatten().filter_map(one).collect()
 }
 
-fn json(url: &str, cancel: &AtomicBool) -> Result<Value, Error> {
-    patiently(cancel, &mut || {
+fn json(url: &str, patient: bool, cancel: &AtomicBool) -> Result<Value, Error> {
+    patiently(patient, cancel, &mut || {
         let bytes = get_bytes(url, "application/json", LARGEST_ANSWER, cancel)?;
         let answer: Value = serde_json::from_slice(&bytes).map_err(|_| Error::InvalidResponse {
             message: "The photo service sent an answer that could not be read.".to_owned(),
@@ -519,8 +529,10 @@ fn json(url: &str, cancel: &AtomicBool) -> Result<Value, Error> {
     })
 }
 
-/// Asks again after a pause while the service says it is busy.
+/// Asks again after a pause while the service says it is busy, if there is
+/// patience for that.
 fn patiently<T>(
+    patient: bool,
     cancel: &AtomicBool,
     ask: &mut dyn FnMut() -> Result<T, Error>,
 ) -> Result<T, Error> {
@@ -530,6 +542,9 @@ fn patiently<T>(
             Ok(it) => return Ok(it),
             Err(e) => e,
         };
+        if !patient && matches!(error, Error::RateLimited { .. }) {
+            return Err(error);
+        }
         let Some(pause) = pause(&error, turn) else {
             return Err(error);
         };
@@ -589,22 +604,57 @@ pub fn find_photos(
         return Ok(Vec::new());
     }
     match service {
-        PhotoService::Commons => {
-            let words = query_escape(&format!("{words} filetype:bitmap"));
-            let url = format!(
-                "{COMMONS}&iiurlwidth={PREVIEW}&generator=search&gsrnamespace=6&gsrlimit={PAGE}&gsrsearch={words}"
-            );
-            json(&url, cancel).map(|v| read_commons(&v))
-        }
+        PhotoService::Commons => ask_commons(&words, true, cancel),
         PhotoService::Openverse => {
             let url = format!(
                 "{OPENVERSE}&page_size={}&q={}",
                 PAGE.min(20),
                 query_escape(&words)
             );
-            json(&url, cancel).map(|v| read_openverse(&v))
+            json(&url, true, cancel).map(|v| read_openverse(&v))
         }
     }
+}
+
+/// What Commons said, by the words. Whoever asks it holds this, so that the
+/// pictures of one file, whose widest words are often the same, ask once.
+static SAID: Mutex<Vec<(String, Vec<Photo>)>> = Mutex::new(Vec::new());
+/// As many answers are kept.
+const KEPT: usize = 40;
+/// Without patience nobody waits longer for others that ask.
+const SOON: Duration = Duration::from_secs(4);
+
+fn ask_commons(words: &str, patient: bool, cancel: &AtomicBool) -> Result<Vec<Photo>, Error> {
+    let words: String = words.trim().chars().take(LONGEST_WORDS).collect();
+    let since = Instant::now();
+    let mut said = loop {
+        match SAID.try_lock() {
+            Ok(said) => break said,
+            // Only whole answers are put in.
+            Err(TryLockError::Poisoned(said)) => break said.into_inner(),
+            Err(TryLockError::WouldBlock) => {}
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        if !patient && since.elapsed() > SOON {
+            return Err(Error::RateLimited { retry_after: None });
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    if let Some((_, photos)) = said.iter().find(|(w, _)| *w == words) {
+        return Ok(photos.clone());
+    }
+    let search = query_escape(&format!("{words} filetype:bitmap"));
+    let url = format!(
+        "{COMMONS}&iiurlwidth={PREVIEW}&generator=search&gsrnamespace=6&gsrlimit={PAGE}&gsrsearch={search}"
+    );
+    let photos = json(&url, patient, cancel).map(|v| read_commons(&v))?;
+    if said.len() >= KEPT {
+        said.remove(0);
+    }
+    said.push((words, photos.clone()));
+    Ok(photos)
 }
 
 /// Whether these are the first bytes of a kind of picture that is taken.
@@ -616,7 +666,7 @@ pub fn is_picture(bytes: &[u8]) -> bool {
 
 /// Openverse refuses to be asked for `image/*`; what comes is checked here.
 fn picture(url: &str, limit: usize, cancel: &AtomicBool) -> Result<Vec<u8>, Error> {
-    let bytes = patiently(cancel, &mut || get_bytes(url, "*/*", limit, cancel))?;
+    let bytes = patiently(true, cancel, &mut || get_bytes(url, "*/*", limit, cancel))?;
     match is_picture(&bytes) {
         true => Ok(bytes),
         false => Err(Error::InvalidResponse {
@@ -747,7 +797,7 @@ mod tests {
     #[test]
     fn six_slides_about_the_same_band_get_six_photos() {
         let saved: Value = serde_json::from_str(BEATLES).unwrap();
-        let mut find = |service: PhotoService, words: &str| {
+        let mut find = |service: PhotoService, words: &str, _: bool| {
             let there = &saved[words];
             Ok(match (service, there.is_null()) {
                 (PhotoService::Commons, false) => read_commons(there),
@@ -816,7 +866,7 @@ mod tests {
         let openverse = read_openverse(&serde_json::from_str(REAL[1]).unwrap());
         let busy = Error::RateLimited { retry_after: None };
         let mut asked = Vec::new();
-        let found = gather(&wish, &mut |service, words| {
+        let found = gather(&wish, &mut |service, words, _| {
             asked.push((service, words.to_owned()));
             match service {
                 PhotoService::Commons => Err(busy.clone()),
@@ -828,8 +878,38 @@ mod tests {
         assert_eq!(found.silent, [(PhotoService::Commons, busy.clone())]);
         assert_eq!(asked.len(), 2, "{asked:?}");
         // Without any photo it is an error, not an empty list.
-        let none = gather(&wish, &mut |_, _| Err(busy.clone()));
+        let none = gather(&wish, &mut |_, _, _| Err(busy.clone()));
         assert_eq!(none.unwrap_err(), busy);
+    }
+
+    /// Six pictures at once use up the questions of a minute.
+    #[test]
+    fn nobody_waits_for_more_when_there_are_some() {
+        let wish = PhotoWish {
+            searches: vec!["The Beatles 1964".to_owned(), "The Beatles".to_owned()],
+            ..PhotoWish::default()
+        };
+        let all = ranked(read_commons(&serde_json::from_str(BEATLES).unwrap()), &wish);
+        let busy = Error::RateLimited {
+            retry_after: Some(50),
+        };
+        for (there, waits) in [(SOME, false), (SOME - 1, true)] {
+            let mut patience = Vec::new();
+            let found = gather(&wish, &mut |service, _, patient| {
+                if service == PhotoService::Openverse {
+                    return Ok(Vec::new());
+                }
+                patience.push(patient);
+                match patience.len() {
+                    1 => Ok(all[..there].to_vec()),
+                    _ => Err(busy.clone()),
+                }
+            });
+            let found = found.unwrap();
+            assert_eq!(patience, [true, waits]);
+            assert_eq!(found.photos.len(), there);
+            assert_eq!(found.silent.is_empty(), !waits);
+        }
     }
 
     #[test]
@@ -841,7 +921,7 @@ mod tests {
         let commons = read_commons(&serde_json::from_str(REAL[0]).unwrap());
         let openverse = read_openverse(&serde_json::from_str(REAL[1]).unwrap());
         assert!(!commons.is_empty() && commons.len() < FEW);
-        let found = gather(&wish, &mut |service, _| {
+        let found = gather(&wish, &mut |service, _, _| {
             Ok(match service {
                 PhotoService::Commons => commons.clone(),
                 PhotoService::Openverse => openverse.clone(),
