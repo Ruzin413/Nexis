@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 
+use super::designing::Shown;
 use super::eyes::Eyes;
 use super::hands::Hands;
 use super::pdf::PdfPages;
@@ -14,14 +15,15 @@ use super::shelf::{Brought, Place, Shelf};
 use ed_ai_client::{ApiKey, Config, Error, ModelInfo, Retrying, Usage, list_models};
 use ed_ai_tools::{
     PdfRequest, Proposal, Request, Seen, Session, SessionEvent, SessionSummary, SlideEyes,
-    SlideHelp, SlidesRequest, Wishes, WordRequest, by_slide, describe_call, describe_pdf_call,
-    describe_slides_call, describe_word_call, slides_of,
+    SlideHelp, SlidesRequest, TemplateMaker, Wishes, WordRequest, by_slide, describe_call,
+    describe_pdf_call, describe_slides_call, describe_word_call, slides_of,
 };
 use ed_model::doc::Doc;
 use ed_model::history::Document;
 use ed_model::sheet::Workbook;
 use ed_model::slides::{Presentation, SlideId};
 use ed_model::suggest::{SuggestionId, Suggestions};
+use ed_slides::template::Recipe;
 use ed_ui::chat::Drawing;
 
 /// What a request needs, moved to its thread.
@@ -47,6 +49,12 @@ pub enum Job {
         pages: PdfPages,
         request: PdfRequest,
     },
+    Template {
+        session: Session,
+        /// The one to change.
+        present: Option<Box<Recipe>>,
+        request: String,
+    },
 }
 
 impl Job {
@@ -56,7 +64,8 @@ impl Job {
             Job::Sheet { session, .. }
             | Job::Word { session, .. }
             | Job::Slides { session, .. }
-            | Job::Pdf { session, .. } => session,
+            | Job::Pdf { session, .. }
+            | Job::Template { session, .. } => session,
         }
     }
 }
@@ -105,6 +114,8 @@ pub enum RunEvent {
     LowCredit,
     /// The slides as the model has them now.
     Drawn(Drawing),
+    /// The template as the model has it now.
+    Recipe(Box<Recipe>),
     Done(Box<Done>),
 }
 
@@ -282,6 +293,28 @@ fn run(job: Job, config: &Config, key: &ApiKey, tx: &Sender<RunEvent>, cancel: &
         } => {
             let mut on_event = forward(describe_pdf_call);
             let result = session.run_pdf(config, key, &pages, &request, &mut on_event, cancel);
+            Done {
+                session,
+                suggestions: Suggested::Nothing,
+                pictures: Vec::new(),
+                brought: None,
+                result,
+            }
+        }
+        Job::Template {
+            mut session,
+            present,
+            request,
+        } => {
+            let mut eyes = Shown {
+                eyes: Eyes::default(),
+                tx: tx.clone(),
+            };
+            let present = present.map(|p| *p);
+            let mut maker = TemplateMaker::new(&mut eyes, present, config.pictures);
+            let mut on_event = forward(describe_slides_call);
+            let result =
+                session.run_template(config, key, &mut maker, &request, &mut on_event, cancel);
             Done {
                 session,
                 suggestions: Suggested::Nothing,

@@ -354,7 +354,9 @@ enum Step {
 /// The next step of the script for a request body that offers tools.
 fn step(body: &str, results: &[Value]) -> Step {
     let offers = |name: &str| body.contains(&format!("\"name\":\"{name}\""));
-    let mut steps = if offers("design_document") && question(body).contains("design this") {
+    let mut steps = if offers("make_template") {
+        template_from_a_sentence()
+    } else if offers("design_document") && question(body).contains("design this") {
         document_steps(results)
     } else if offers("insert_paragraphs") {
         word_steps(results)
@@ -409,6 +411,44 @@ fn step(body: &str, results: &[Value]) -> Step {
 
 /// The paragraph the fake adds to a document.
 pub const NEW_PARAGRAPH: &str = "यो परीक्षणका लागि थपिएको अनुच्छेद हो। This paragraph is a test.";
+
+/// What the practice model makes of a sentence about a bakery.
+pub const BAKERY: &str = r#"{"base": "about-me", "name": "Bakery in Patan",
+"about": "For a small bakery that shows its bread to cafes and guests.",
+"good_for": ["bakery", "food", "small business"], "style": "warm, like crust and cream", "language": "en",
+"colors": [
+ {"name": "Crust", "text": "3A2618", "back": "FFFBF3", "text2": "7A5C45", "back2": "F8EBD6",
+  "accents": ["B45F1D", "6B3A1E", "E3A857", "F1D9B0", "8A9A5B", "A67F63"]},
+ {"name": "Oven", "text": "FFF6E8", "back": "2C1B12", "text2": "D9BFA3", "back2": "432B1D",
+  "accents": ["F0A04B", "F6D7A7", "B45F1D", "6B4630", "A9B87A", "C79F80"]}],
+"fonts": {"head": "Georgia", "body": "Calibri"},
+"back": {"title": "back2", "closing": "back2"},
+"look": {"title": 36, "text": 22, "fill": "soft", "corner": 14, "mark": "none"},
+"decor": [
+ {"kind": "circle", "on": ["title", "closing"], "at": [860, 90, 560, 560], "color": "accent3~40"},
+ {"kind": "circle", "on": ["title", "closing"], "at": [960, 190, 360, 360], "color": "accent1", "hole": 0.8},
+ {"kind": "rect", "on": ["inside"], "at": [0, 704, 1280, 16], "color": "accent1"}],
+"slides": [
+ {"page": "title", "title": "Bread from Patan", "text": "[Name of the bakery], since [year]"},
+ {"page": "content", "title": "Three loaves people come back for", "show": {"kind": "cards", "items": [
+  {"head": "Sourdough", "text": "Baked twice a day"}, {"head": "Barley", "text": "From hill farms"}, {"head": "Milk bread", "text": "For children"}]}},
+ {"page": "content", "title": "From flour to table in four steps", "show": {"kind": "steps", "items": [
+  {"head": "Mix"}, {"head": "Rest"}, {"head": "Bake"}, {"head": "Deliver"}]}},
+ {"page": "content", "title": "What a cafe gets", "text": "Fresh bread before seven\nOne price for the whole year"},
+ {"page": "quote", "title": "", "show": {"kind": "quote", "text": "The best crust in the valley", "by": "[Name of a guest]"}},
+ {"page": "closing", "title": "Taste it on Saturday", "text": "[Address and hours]"}]}"#;
+
+fn template_from_a_sentence() -> Vec<Step> {
+    let first = from_str::<Value>(BAKERY).unwrap_or_default();
+    vec![
+        Step::Tool("make_template", first),
+        Step::Tool("make_template", json!({"look": {"corner": 20}})),
+        Step::Say([
+            "A warm template for your bakery, ",
+            "in the colors of crust and cream.",
+        ]),
+    ]
+}
 
 /// Dresses a document: theme, cover, a chart after the first text, contents.
 fn document_steps(results: &[Value]) -> Vec<Step> {

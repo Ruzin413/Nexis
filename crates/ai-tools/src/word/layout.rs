@@ -255,6 +255,82 @@ fn all_numbers<'a>(cells: impl Iterator<Item = &'a String> + Clone) -> bool {
     cells.clone().all(|t| is_number(t)) || first.is_some() && units.all(|u| u == first)
 }
 
+/// How the text of a document sets thousands apart, if it does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Thousands {
+    /// 1,250,000
+    Threes,
+    /// 12,50,000, as in South Asia.
+    Lakhs,
+}
+
+fn thousands(doc: &ed_model::doc::Doc) -> Option<Thousands> {
+    let mut found = None;
+    let texts = doc.body().iter().filter_map(|b| doc.paragraph(*b));
+    for text in texts.take(3_000).map(|p| &p.text.text) {
+        let digits = |c: char| c.is_numeric() || c == ',';
+        for run in text.split(|c| !digits(c)) {
+            let groups: Vec<usize> = run
+                .trim_matches(',')
+                .split(',')
+                .map(|g| g.chars().count())
+                .collect();
+            let [_, middle @ .., last] = &groups[..] else {
+                continue;
+            };
+            if *last != 3 {
+                continue;
+            }
+            if !middle.is_empty() && middle.iter().all(|g| *g == 2) {
+                return Some(Thousands::Lakhs);
+            }
+            if middle.iter().all(|g| *g == 3) {
+                found = Some(Thousands::Threes);
+            }
+        }
+    }
+    found
+}
+
+/// A number, with its unit if it has one, with thousands set apart.
+fn set_apart(text: &str, how: Thousands) -> String {
+    let Some(first) = text.find(char::is_numeric) else {
+        return text.to_owned();
+    };
+    let rest = &text[first..];
+    let end = rest.find(|c: char| !c.is_numeric()).unwrap_or(rest.len());
+    let digits: Vec<char> = rest[..end].chars().collect();
+    // Set apart already, or too short.
+    if digits.len() < 4 || rest[end..].starts_with(',') {
+        return text.to_owned();
+    }
+    let mut out = String::from(&text[..first]);
+    for (i, d) in digits.iter().enumerate() {
+        let left = digits.len() - i;
+        let gap = match how {
+            Thousands::Threes => left % 3 == 0,
+            Thousands::Lakhs => left == 3 || left > 3 && left % 2 == 1,
+        };
+        if i > 0 && gap {
+            out.push(',');
+        }
+        out.push(*d);
+    }
+    out + &rest[end..]
+}
+
+/// Numbers that may be years are not touched.
+fn may_be_year(text: &str) -> bool {
+    let text = text.trim();
+    let n = text.chars().filter_map(|c| match c {
+        '०'..='९' => Some(c as u32 - '०' as u32),
+        _ => c.to_digit(10),
+    });
+    text.chars().count() == 4
+        && text.chars().all(char::is_numeric)
+        && (1900..2200).contains(&n.fold(0, |a, d| a * 10 + d))
+}
+
 /// Least room between a table and the text beside it.
 pub(super) const AIR: i32 = 160;
 
@@ -344,6 +420,20 @@ impl WordTools<'_> {
             })
             .collect();
 
+        // As the text of the document writes them.
+        if let Some(how) = thousands(&self.scratch) {
+            let body = usize::from(header);
+            for c in (0..columns).filter(|c| numbers[*c]) {
+                if !texts[body..]
+                    .iter()
+                    .all(|r| may_be_year(&r[c]) || r[c].is_empty())
+                {
+                    texts[body..]
+                        .iter_mut()
+                        .for_each(|r| r[c] = set_apart(&r[c], how));
+                }
+            }
+        }
         let mut ids = Ids::new(&mut self.scratch);
         let mut blocks = Vec::new();
         let mut rows = Vec::new();
@@ -1455,6 +1545,34 @@ mod tests {
         assert_eq!(line.text, "Page \u{FFFC} of \u{FFFC} {pagers}");
         assert_eq!(shown_fields(&line), "Page {page} of {pages} {pagers}");
         line.check().unwrap();
+    }
+
+    #[test]
+    fn thousands_are_set_apart_as_in_the_text() {
+        use Thousands::*;
+        for (text, threes, lakhs) in [
+            ("3400", "3,400", "3,400"),
+            ("25500 rupees", "25,500 rupees", "25,500 rupees"),
+            ("1250000", "1,250,000", "12,50,000"),
+            ("Rs 1250000.50", "Rs 1,250,000.50", "Rs 12,50,000.50"),
+            ("२५५००", "२५,५००", "२५,५००"),
+            ("3,400", "3,400", "3,400"),
+            ("850", "850", "850"),
+            ("Spring", "Spring", "Spring"),
+        ] {
+            assert_eq!(set_apart(text, Threes), threes);
+            assert_eq!(set_apart(text, Lakhs), lakhs);
+        }
+        assert!(may_be_year("2026") && may_be_year("२०८३") && !may_be_year("3400"));
+        let said = |text: &str| {
+            let mut doc = ed_model::doc::Doc::default();
+            let p = Paragraph::new(text, ParaFormat::default());
+            doc.append(Container::Body, Block::Paragraph(p)).unwrap();
+            thousands(&doc)
+        };
+        assert_eq!(said("It costs 13,600 rupees, in 2026."), Some(Threes));
+        assert_eq!(said("जम्मा १२,५०,००० रुपैयाँ"), Some(Lakhs));
+        assert_eq!(said("On 3, 4 and 5 May 2026 for 1300 people"), None);
     }
 
     #[test]

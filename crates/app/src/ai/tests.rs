@@ -1547,3 +1547,42 @@ fn a_dashboard_is_accepted_card_by_card_or_all_at_once() {
         assert!(book.workbook().sheets == before.sheets);
     }
 }
+
+#[test]
+fn a_template_comes_from_a_sentence_and_is_seen_while_it_is_made() {
+    use super::designing::{Came, Making, job};
+    let server = fake::start(Duration::ZERO).unwrap();
+    let run = runner::start(
+        job("A warm one for a bakery in Patan", None),
+        config(&server.base),
+        ApiKey::new(KEY),
+    );
+    let mut making = Making::new(run, at_base("openrouter", &server.base));
+    let (mut shown, mut end) = (Vec::new(), None);
+    for _ in 0..6_000 {
+        match making.next() {
+            Some(Came::Recipe(r)) => shown.push(*r),
+            Some(Came::Ended(how)) => {
+                end = Some(how);
+                break;
+            }
+            Some(Came::Nothing) => {}
+            None => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    assert_eq!(end, Some(Ok(())));
+    // Seen twice: as it was first, and with rounder boxes.
+    let corners: Vec<f64> = shown.iter().map(|r| r.look.corner).collect();
+    assert_eq!(corners, [14.0, 20.0]);
+    assert_eq!(shown[1].slides.len(), 6);
+    assert!(
+        making.says.starts_with("A warm template"),
+        "{}",
+        making.says
+    );
+    assert!(making.cost > 0.0);
+    // The model got our designs and the sentence, and nothing about a file.
+    let first = server.bodies.lock().unwrap()[0].clone();
+    assert!(first.contains("quarterly-report") && first.contains("bakery in Patan"));
+    assert!(!first.contains("remember_rule") && !first.contains("want_pictures"));
+}
