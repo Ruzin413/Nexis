@@ -15,10 +15,13 @@ use crate::SlideEditor;
 
 /// Pictures that come one after the other are one step to undo.
 const COMING: u64 = 0x_51_07;
-/// Height of the line with the author, in EMU, and its letters in half
-/// points.
-const LINE: i64 = 190_000;
-const LETTERS: u32 = 16;
+/// Height of a line with the author, in EMU, and its letters in half points.
+const LINE: i64 = 150_000;
+const LETTERS: u32 = 18;
+/// Room over it, and how wide a letter is on average.
+const OVER: i64 = 30_000;
+const LETTER: i64 = 62_000;
+const MOST_LINES: i64 = 3;
 /// How the name of a place that is left for a picture begins; a number
 /// follows where it was drawn.
 const EMPTY: &str = "Picture goes here";
@@ -58,9 +61,11 @@ fn cut(w: u32, h: u32, to: &Transform) -> Crop {
     if have > want {
         (crop.left, crop.right) = (side(want / have), side(want / have));
     } else {
-        // Faces and skies are at the top: less is cut there.
+        // Faces and skies are at the top: less is cut there, and hardly
+        // anything of an upright one, which mostly shows a person.
         let all = 2 * side(have / want);
-        (crop.top, crop.bottom) = (all / 3, all - all / 3);
+        let top = if h > w * 1.1 { all / 8 } else { all / 3 };
+        (crop.top, crop.bottom) = (top, all - top);
     }
     crop
 }
@@ -166,8 +171,10 @@ impl<S: Shaper> SlideEditor<S> {
                 let mut place = place;
                 if let Some(credit) = credit {
                     let line = self.deck.pres.new_shape_id();
-                    place.height = (place.height - LINE).max(place.height / 2);
-                    let under = Transform::new(place.x, place.y + place.height, place.width, LINE);
+                    let (credit, high) = credit_in(&credit, place.width);
+                    let whole = place.height;
+                    place.height = (whole - high).max(whole / 2);
+                    let under = Transform::new(place.x, place.y + place.height, place.width, high);
                     made.push(credit_line(line, under, &credit));
                     put.credit = Some(line);
                 }
@@ -263,6 +270,34 @@ impl<S: Shaper> SlideEditor<S> {
     }
 }
 
+/// The credit as it fits under a picture so wide, with the height it needs.
+/// Only a very long title is cut: author, license and place stay whole.
+fn credit_in(credit: &str, width: i64) -> (String, i64) {
+    let in_line = (width / LETTER).max(8);
+    let most = (in_line * MOST_LINES - in_line / 4).max(24) as usize;
+    let count = credit.chars().count();
+    let mut text = credit.to_owned();
+    if count > most
+        && let (Some(a), Some(b)) = (credit.find('\u{201c}'), credit.find('\u{201d}'))
+        && a < b
+    {
+        let from = a + '\u{201c}'.len_utf8();
+        let title: Vec<char> = credit[from..b].chars().collect();
+        let keep = title.len().saturating_sub(count - most + 1).max(8);
+        if keep < title.len() {
+            let short: String = title[..keep].iter().collect();
+            text = format!(
+                "{}{}\u{2026}{}",
+                &credit[..from],
+                short.trim_end(),
+                &credit[b..]
+            );
+        }
+    }
+    let lines = (text.chars().count() as i64 + in_line - 1) / in_line;
+    (text, OVER + LINE * lines.clamp(1, MOST_LINES + 1))
+}
+
 fn credit_line(id: ShapeId, at: Transform, text: &str) -> Shape {
     let mut s = Shape::text_box(id, at, text);
     s.name = format!("Picture credit {}", id.0);
@@ -272,7 +307,7 @@ fn credit_line(id: ShapeId, at: Transform, text: &str) -> Shape {
         body.props = BodyProps {
             anchor: Some(TextAnchor::Top),
             inset_left: Some(0),
-            inset_top: Some(18_000),
+            inset_top: Some(OVER),
             inset_right: Some(0),
             inset_bottom: Some(0),
             wrap: Some(true),
@@ -322,6 +357,10 @@ mod tests {
         assert_eq!((crop.left, crop.right), (0, 0));
         assert_eq!(crop.top + crop.bottom, 50_000);
         assert!(crop.top < crop.bottom);
+        // An upright one keeps its head.
+        let face = cut(100, 200, &to);
+        assert_eq!(face.top + face.bottom, 75_000);
+        assert!(face.top < 10_000, "{face:?}");
         let crop = cut(400, 100, &to);
         assert_eq!((crop.left, crop.right, crop.top), (25_000, 25_000, 0));
         assert_eq!(cut(200, 100, &to), Crop::default());
@@ -413,5 +452,30 @@ mod tests {
         let refused = e.put_in_slot(slide, Some(slot), &Put::default(), wrong);
         assert!(refused.is_err());
         assert_eq!(slides(e.presentation()), slides(&before));
+    }
+
+    #[test]
+    fn a_credit_stays_under_its_picture() {
+        // A picture six centimetres wide, as on a slide with two columns.
+        let wide = 2_200_000;
+        let long = format!(
+            "\u{201c}{}\u{201d} by Ank Kumar, CC BY-SA 4.0, via Wikimedia Commons",
+            "Stained glass window with a portrait of a musician ".repeat(4)
+        );
+        let (text, high) = credit_in(&long, wide);
+        let in_line = wide / LETTER;
+        assert!(
+            text.chars().count() as i64 <= in_line * MOST_LINES,
+            "{text}"
+        );
+        assert!(text.contains('\u{2026}'));
+        assert!(text.ends_with("by Ank Kumar, CC BY-SA 4.0, via Wikimedia Commons"));
+        assert_eq!(high, OVER + 3 * LINE);
+        let short = "\u{201c}Hands\u{201d} by A, CC0";
+        assert_eq!(credit_in(short, wide), (short.to_owned(), OVER + LINE));
+        assert_eq!(credit_in("Painted by AI", wide).1, OVER + LINE);
+        // Nepali titles are cut between letters, not inside one.
+        let nepali = format!("\u{201c}{}\u{201d} by B, CC0", "काठमाडौँ ".repeat(40));
+        assert!(credit_in(&nepali, wide).0.ends_with("by B, CC0"));
     }
 }

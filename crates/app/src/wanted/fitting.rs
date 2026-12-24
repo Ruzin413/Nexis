@@ -48,6 +48,51 @@ pub fn ratio(bytes: &[u8]) -> Option<f32> {
     (w > 0 && h > 0).then(|| w as f32 / h as f32)
 }
 
+/// What a picture looks like in 64 bits: which of its parts are lighter than
+/// those beside them. Another size or another file format changes few.
+pub fn print(bytes: &[u8]) -> Option<u64> {
+    // A huge one would take too long for the window's thread.
+    let (w, h) = size(bytes)?;
+    if u64::from(w) * u64::from(h) > 12_000_000 {
+        return None;
+    }
+    let p = crate::pictures::decoded(bytes, format(bytes)?)?;
+    let (w, h) = (p.width as usize, p.height as usize);
+    if w < 9 || h < 8 || p.pixels.len() < w * h {
+        return None;
+    }
+    let mut parts = [[0u64; 9]; 8];
+    for (y, row) in parts.iter_mut().enumerate() {
+        for (x, part) in row.iter_mut().enumerate() {
+            let (rows, cols) = (y * h / 8..(y + 1) * h / 8, x * w / 9..(x + 1) * w / 9);
+            let mut sum = 0u64;
+            let mut count = 0u64;
+            // A few dots of each part are enough.
+            for i in rows.step_by((h / 64).max(1)) {
+                for j in cols.clone().step_by((w / 72).max(1)) {
+                    let d = p.pixels[i * w + j];
+                    sum += u64::from(d[0]) + 2 * u64::from(d[1]) + u64::from(d[2]);
+                    count += 1;
+                }
+            }
+            *part = sum / count.max(1);
+        }
+    }
+    let mut print = 0u64;
+    for row in &parts {
+        for x in 0..8 {
+            print = print << 1 | u64::from(row[x] > row[x + 1] + 4);
+        }
+    }
+    // One color all over looks like any other.
+    (print.count_ones() > 3).then_some(print)
+}
+
+/// Whether two pictures look the same.
+pub fn alike(a: u64, b: u64) -> bool {
+    (a ^ b).count_ones() <= 5
+}
+
 /// Whether it is small enough to be shown in the window.
 pub fn can_show(bytes: &[u8]) -> bool {
     size(bytes).is_some_and(|(w, h)| w.min(h) > 0 && w.max(h) <= 4_000)
@@ -93,6 +138,29 @@ mod tests {
         assert_eq!(size(&wide), Some((1920, 1080)));
         // It says so but there is nothing in it.
         assert_eq!(fitting(wide), None);
+    }
+
+    #[test]
+    fn a_smaller_copy_looks_the_same_and_another_picture_does_not() {
+        let paint = |w: usize, h: usize, turn: f64| {
+            let mut dots = Vec::new();
+            for y in 0..h {
+                for x in 0..w {
+                    let (fx, fy) = (x as f64 / w as f64, y as f64 / h as f64);
+                    let light = ((fx * 9.0 + turn).sin() * (fy * 7.0 + turn).cos() + 1.0) * 120.0;
+                    dots.extend([light as u8; 3]);
+                }
+            }
+            crate::view::write_png(w, h, &dots, 3, 3)
+        };
+        let whole = print(&paint(320, 240, 0.0)).unwrap();
+        assert!(alike(whole, print(&paint(160, 120, 0.0)).unwrap()));
+        assert!(!alike(whole, print(&paint(320, 240, 2.0)).unwrap()));
+        assert_eq!(
+            print(&crate::view::write_png(40, 40, &[9; 4800], 3, 3)),
+            None
+        );
+        assert_eq!(print(b"no picture"), None);
     }
 
     #[test]

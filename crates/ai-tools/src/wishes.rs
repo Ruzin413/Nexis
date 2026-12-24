@@ -10,6 +10,8 @@ use ed_ai_client::{ToolCall, ToolDefinition};
 /// Most pictures wanted at once.
 pub const MOST_WISHES: usize = 12;
 const LONGEST: usize = 400;
+/// Searches for one picture.
+const MOST_SEARCHES: usize = 3;
 
 /// What a picture is of, which says where it best comes from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +52,9 @@ pub struct PictureWish {
     /// Two to five plain words to look for a photo or a sign. Only these
     /// leave the PC in a search.
     pub search: String,
+    /// Wider words, for when these find too little.
+    #[serde(default)]
+    pub wider: Vec<String>,
     pub kind: PictureKind,
     /// It shows certain real people, a building or an event: painted, their
     /// faces would be invented.
@@ -89,7 +94,7 @@ struct One {
     #[serde(default)]
     alt: String,
     #[serde(default)]
-    search: String,
+    search: Value,
     #[serde(default)]
     kind: Value,
     #[serde(default)]
@@ -138,15 +143,23 @@ pub(crate) fn read(
             false => text,
         };
         // A few words are enough for a search, and all that may leave.
-        let search = or_shows(line(&p.search));
-        let search: Vec<&str> = search.split(' ').take(8).collect();
+        let asked: Vec<String> = match &p.search {
+            Value::String(one) => vec![line(one)],
+            Value::Array(all) => all.iter().filter_map(|s| s.as_str().map(line)).collect(),
+            _ => Vec::new(),
+        };
+        let few = |s: String| s.split(' ').take(8).collect::<Vec<_>>().join(" ");
+        let asked = asked.into_iter().filter(|s| !s.is_empty()).map(few);
+        let mut asked = asked.take(MOST_SEARCHES);
+        let search = asked.next().unwrap_or_else(|| few(shows.clone()));
         pictures.push(PictureWish {
             place,
             ratio,
             why: line(&p.why),
             mood: line(&p.mood),
             alt: or_shows(line(&p.alt)),
-            search: search.join(" "),
+            search,
+            wider: asked.collect(),
             real: p.real == Value::Bool(true) || p.real.as_str() == Some("true"),
             kind: serde_json::from_value(p.kind).unwrap_or_default(),
             shows,
@@ -180,7 +193,7 @@ pub(crate) fn definition() -> ToolDefinition {
                         "why": {"type": "string"},
                         "mood": {"type": "string"},
                         "alt": text("For those who cannot see it."),
-                        "search": text("2 to 5 general words to look for it, nothing private."),
+                        "search": {"type": "array", "items": {"type": "string"}, "description": "2 or 3 short searches for a free photo, from narrow to wide: name and year, name of the album or place, the name alone, such as [\"Beatles 1967\", \"Beatles Sgt Pepper\", \"The Beatles\"]. Never a sentence, nothing private, and other ones for each picture, or all get the same photo."},
                         "kind": {"type": "string", "enum": ["real", "idea", "symbol"]},
                         "real": {"type": "boolean", "description": "True for certain real people, a group, building or event, such as the Beatles: these need a true photo."},
                     },
@@ -207,10 +220,12 @@ mod tests {
             {"slide": 4, "shape": 7, "shows": "Two hands\n plant a tree", "why": "step two",
              "search": "hands planting tree seedling garden spring soil water sun", "kind": "real", "real": true},
             {"block": 3, "shows": "A lamp", "kind": "nonsense"},
+            {"block": 4, "shows": "The Beatles in 1967",
+             "search": ["Beatles 1967", "", "Sgt Pepper", "The Beatles", "music"]},
         ]});
         let wishes = read(&call(args), &there).unwrap();
         assert_eq!(wishes.style, "calm watercolor");
-        let [first, second] = &wishes.pictures[..] else {
+        let [first, second, third] = &wishes.pictures[..] else {
             panic!()
         };
         let slot = WishPlace::Slide {
@@ -219,6 +234,9 @@ mod tests {
         };
         assert_eq!((&first.place, first.kind), (&slot, PictureKind::Real));
         assert_eq!((first.real, second.real), (true, false));
+        assert_eq!(third.search, "Beatles 1967");
+        assert_eq!(third.wider, ["Sgt Pepper", "The Beatles"]);
+        assert!(first.wider.is_empty());
         assert_eq!(first.shows, "Two hands plant a tree");
         assert_eq!(first.alt, first.shows);
         assert_eq!(first.search.split(' ').count(), 8);

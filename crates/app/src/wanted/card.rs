@@ -42,6 +42,7 @@ fn stands(state: &State) -> &'static str {
         State::Price => "Paint it?",
         State::Done(_) => "Look at it",
         State::Kept(_) => "In its place",
+        State::Twice(_) => "There already",
         State::Failed(_) => "Did not work",
         State::Away => "None",
     }
@@ -227,6 +228,7 @@ impl Desk {
     }
 
     fn photo(&self, id: u64, n: usize, photo: &Photo, cx: &mut Context<Self>) -> Stateful<Div> {
+        let used = self.photo_in_use(id, photo, cx);
         let by = match photo.author.is_empty() {
             true => "Author not named".to_owned(),
             false => short(&photo.author, 26),
@@ -239,6 +241,14 @@ impl Desk {
             .cursor_pointer()
             .hover(|s| s.opacity(0.8))
             .child(self.thumb(&photo.preview, 1.))
+            .children(used.map(|at| {
+                let words = format!("Already {}", at.trim_start_matches("already "));
+                div()
+                    .text_size(px(10.))
+                    .text_color(rgb(theme::BAD))
+                    .truncate()
+                    .child(words)
+            }))
             .child(muted(by).text_size(px(10.)).truncate())
             .child(
                 muted(photo.license_name.clone())
@@ -248,7 +258,8 @@ impl Desk {
             .on_click(cx.listener(move |this, _, _, cx| this.take_photo(id, taken.clone(), cx)))
     }
 
-    fn photos_view(&self, id: u64, photos: &[Photo], cx: &mut Context<Self>) -> Div {
+    fn photos_view(&self, line: &Line, photos: &[Photo], cx: &mut Context<Self>) -> Div {
+        let id = line.id;
         let tiles = photos.iter().enumerate();
         let tiles: Vec<_> = tiles.map(|(n, p)| self.photo(id, n, p, cx)).collect();
         let alike = photos.iter().any(|p| p.license == License::BySa);
@@ -257,6 +268,7 @@ impl Desk {
             .flex()
             .flex_col()
             .gap_2()
+            .children(line.note.clone())
             .child(div().flex().flex_wrap().gap_2().children(tiles))
             .child(self.words_field(cx))
             .when(alike, |d| {
@@ -409,7 +421,7 @@ impl Desk {
                 ),
             ),
             State::Photos(photos) => body
-                .child(self.photos_view(id, photos, cx))
+                .child(self.photos_view(line, photos, cx))
                 .child(self.others(id, cx)),
             State::Icons(icons) => {
                 let tiles = icons.iter().enumerate().map(|(n, icon)| {
@@ -476,6 +488,23 @@ impl Desk {
                     })
                     .child(self.others(id, cx))
             }
+            State::Twice(at) => body
+                .child(format!("This picture is {at}."))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            small_button("choose-another", "Choose another", true).on_click(
+                                cx.listener(move |this, _, _, cx| this.repeat(id, false, cx)),
+                            ),
+                        )
+                        .child(small_button("use-again", "Use it again", false).on_click(
+                            cx.listener(move |this, _, _, cx| this.repeat(id, true, cx)),
+                        )),
+                )
+                .child(self.others(id, cx)),
             State::Away => body.child(self.others(id, cx)),
         }
     }

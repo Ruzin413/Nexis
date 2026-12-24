@@ -8,14 +8,14 @@ use std::sync::mpsc::{TryRecvError, channel};
 use std::time::Duration;
 
 use ed_ai_client::{
-    ApiKey, Config, Error, License, Photo, PhotoService, find_photos, paint, photo_picture,
-    photo_preview,
+    ApiKey, Config, Error, License, Photo, PhotoWish, is_fitting, paint, photo_picture,
+    photo_preview, photos_for,
 };
 use ed_ai_tools::{PictureKind, PictureWish, WishPlace, Wishes};
 use ed_editor::rich::Figure;
 use ed_grid::SheetView;
-use ed_model::doc::{BlockId, Media};
-use ed_model::slides::{ShapeId, SlideId};
+use ed_model::doc::{BlockId, Inline, Media};
+use ed_model::slides::{ShapeId, ShapeKind, SlideId};
 use ed_slides::slot::{Coming, Put};
 use ed_ui::ai_more::AiPage;
 use ed_ui::prompt::{Pressed, Prompt};
@@ -77,6 +77,15 @@ pub struct Pages {
     pub sheet: Entity<SheetView>,
 }
 
+/// A picture that is in the file.
+struct InUse {
+    /// Such as "on slide 1".
+    at: String,
+    /// The name of its file, and its words for those who cannot see it.
+    media: String,
+    words: String,
+}
+
 /// Something that came for a line.
 enum Arrived {
     Picture {
@@ -136,6 +145,15 @@ pub struct Desk {
     /// What came, to be seen in the card.
     pub(super) came: HashMap<u64, Shown>,
     tried: HashMap<u64, Tried>,
+    /// The photo taken for each line, and how its picture looks.
+    picked: HashMap<u64, Photo>,
+    prints: HashMap<u64, u64>,
+    /// How the pictures of the file look, by their names.
+    known_prints: HashMap<String, Option<u64>>,
+    /// What waits for the user's word, as it is there already.
+    held: HashMap<u64, Arrived>,
+    /// The user said that a picture may come twice for this line.
+    may_repeat: HashSet<u64>,
     /// The painted ones to choose from, by their keys in `previews`.
     drafts: HashMap<String, (Vec<u8>, Option<f64>)>,
     /// Who painted them.
@@ -172,6 +190,16 @@ impl Focusable for Desk {
 impl Drop for Desk {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// What is looked for: the words of a wish and all it says about a year.
+fn photo_wish(w: &PictureWish) -> PhotoWish {
+    let searches = std::iter::once(&w.search).chain(&w.wider);
+    PhotoWish {
+        searches: searches.cloned().collect(),
+        real: w.real,
+        about: format!("{} {} {}", w.shows, w.why, w.alt),
     }
 }
 
@@ -218,6 +246,11 @@ impl Desk {
             came: HashMap::new(),
             tried: HashMap::new(),
             drafts: HashMap::new(),
+            picked: HashMap::new(),
+            prints: HashMap::new(),
+            known_prints: HashMap::new(),
+            held: HashMap::new(),
+            may_repeat: HashSet::new(),
             painter: String::new(),
             for_all: false,
             list_at_end: false,
@@ -257,6 +290,7 @@ impl Desk {
                 source: None,
                 state: State::Ask,
                 change: String::new(),
+                note: None,
             });
         }
         self.how_many = first && self.lines.list.len() > 1;
@@ -370,6 +404,7 @@ impl Desk {
             mood: String::new(),
             alt: String::new(),
             search: String::new(),
+            wider: Vec::new(),
             kind: PictureKind::default(),
             real: false,
         };
@@ -618,6 +653,9 @@ impl Desk {
         self.early.retain(|(other, _)| *other != id);
         self.came.remove(&id);
         self.tried.remove(&id);
+        self.picked.remove(&id);
+        self.prints.remove(&id);
+        self.held.remove(&id);
         self.set(id, State::Away);
         if self.open == Some(id) {
             self.open = self.lines.after(id);
@@ -684,28 +722,17 @@ impl Desk {
     }
 
     fn photos(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some(words) = self.lines.get(id).map(|l| l.wish.search.clone()) else {
+        let Some(wish) = self.lines.get(id).map(|l| photo_wish(&l.wish)) else {
             return;
         };
+        let words = wish.searches.join("\n");
         if let Some(found) = self.found.get(&words).cloned() {
             return self.show_photos(id, found, cx);
         }
         self.set(id, State::Busy("Looking for free photos\u{2026}"));
-        let asked = words.clone();
         self.away(
             cx,
-            move |stop| {
-                // Openverse takes only a few questions a day, so it comes
-                // second.
-                match find_photos(PhotoService::Commons, &asked, stop) {
-                    Ok(found) if !found.is_empty() => Ok(found),
-                    Err(Error::Cancelled) => Err(Error::Cancelled),
-                    first => {
-                        let second = find_photos(PhotoService::Openverse, &asked, stop);
-                        second.or(first)
-                    }
-                }
-            },
+            move |stop| photos_for(&wish, stop),
             move |this, found, cx| match found {
                 Ok(found) => {
                     this.found.insert(words, found.clone());
@@ -716,21 +743,162 @@ impl Desk {
         );
     }
 
-    fn show_photos(&mut self, id: u64, mut found: Vec<Photo>, cx: &mut Context<Self>) {
+    /// Where a photo stands already, or for which line it was taken.
+    pub(super) fn photo_in_use(&self, id: u64, photo: &Photo, cx: &App) -> Option<String> {
+        let own = self.own_media(id, cx);
+        let mut there = self.in_use(cx).into_iter();
+        let there = there.find(|u| Some(&u.media) != own.as_ref() && photo.is_told_in(&u.words));
+        there.map(|u| u.at).or_else(|| {
+            let mut other = self.picked.iter();
+            let other = other.find(|(line, p)| **line != id && p.is_same(photo))?.0;
+            let n = self.lines.list.iter().position(|l| l.id == *other)? + 1;
+            Some(format!("taken for picture {n}"))
+        })
+    }
+
+    fn show_photos(&mut self, id: u64, found: Vec<Photo>, cx: &mut Context<Self>) {
         if found.is_empty() {
-            let none = "No free photo was found for these words. Try others.";
+            let none =
+                "No free photo was found for these words. Try others, such as a name and a year.";
             return self.set(id, State::Failed(none.into()));
         }
-        found.truncate(SHOWN);
-        for photo in &found {
+        let Some(wish) = self.lines.get(id).map(|l| photo_wish(&l.wish)) else {
+            return;
+        };
+        // Never the same one twice, as long as there are others.
+        let (mut used, fresh): (Vec<Photo>, Vec<Photo>) = found
+            .into_iter()
+            .partition(|p| self.photo_in_use(id, p, cx).is_some());
+        let fitting = fresh.iter().filter(|p| is_fitting(p, &wish)).count();
+        let note = match (fresh.len(), fitting) {
+            (0, _) => Some(format!(
+                "Only {} fitting free photos were found, and all are used already. Try other words, or take another source.",
+                used.len()
+            )),
+            (_, 0) if wish.real => {
+                Some("No photo of just this was found. These are about it.".to_owned())
+            }
+            _ => None,
+        };
+        let mut shown = fresh;
+        if shown.is_empty() {
+            shown.append(&mut used);
+        }
+        shown.truncate(SHOWN);
+        for photo in &shown {
             if self.previews.contains_key(&photo.preview) {
                 continue;
             }
             self.previews.insert(photo.preview.clone(), None);
             self.waiting.insert(0, photo.clone());
         }
-        self.set(id, State::Photos(found));
+        if let Some(line) = self.lines.get(id) {
+            line.note = note;
+        }
+        self.set(id, State::Photos(shown));
         self.bring_previews(cx);
+    }
+
+    /// The pictures that stand in the file.
+    fn in_use(&self, cx: &App) -> Vec<InUse> {
+        let mut out = Vec::new();
+        match self.kind {
+            Kind::Presentation => {
+                let pres = self.pages.slides.read(cx).editor().presentation();
+                for (n, id) in (1..).zip(pres.slide_ids()) {
+                    let shapes = pres.slide(*id).map_or(&[][..], |s| &s.shapes);
+                    for s in shapes {
+                        if let ShapeKind::Picture(p) = &s.kind {
+                            out.push(InUse {
+                                at: format!("on slide {n}"),
+                                media: p.media.clone(),
+                                words: s.description.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+            Kind::Word => {
+                let Some(e) = self.pages.document.read(cx).word() else {
+                    return out;
+                };
+                let doc = e.doc();
+                let paragraphs = doc.blocks_in_order().into_iter();
+                let paragraphs = paragraphs.filter_map(|b| doc.paragraph(b));
+                for o in paragraphs.flat_map(|p| &p.text.objects) {
+                    if let Inline::Image(i) = o {
+                        out.push(InUse {
+                            at: "in this document".into(),
+                            media: i.media.clone(),
+                            words: i.description.clone(),
+                        });
+                    }
+                }
+            }
+            Kind::Excel | Kind::Pdf => {}
+        }
+        out
+    }
+
+    /// The file of the picture that came for a line, which another one may
+    /// take the place of.
+    fn own_media(&self, id: u64, cx: &App) -> Option<String> {
+        match self.stands.get(&id)? {
+            Stands::Slide(slide, put) => {
+                let pres = self.pages.slides.read(cx).editor().presentation();
+                match &pres.shape(*slide, put.shape?)?.kind {
+                    ShapeKind::Picture(p) => Some(p.media.clone()),
+                    _ => None,
+                }
+            }
+            Stands::Figure(_) => None,
+        }
+    }
+
+    /// Where a picture that looks like this one stands already.
+    fn seen_before(&mut self, id: u64, print: u64, cx: &App) -> Option<String> {
+        let own = self.own_media(id, cx);
+        for used in self.in_use(cx) {
+            if Some(&used.media) == own.as_ref() {
+                continue;
+            }
+            let known = match self.known_prints.get(&used.media) {
+                Some(known) => *known,
+                None => {
+                    let bytes = self.media(cx).and_then(|m| m.get(&used.media));
+                    let known = bytes.and_then(|m| fitting::print(&m.bytes));
+                    self.known_prints.insert(used.media.clone(), known);
+                    known
+                }
+            };
+            if known.is_some_and(|k| fitting::alike(k, print)) {
+                return Some(format!("already {}", used.at));
+            }
+        }
+        // One that waits for its slide.
+        let mut others = self.early.iter().filter_map(|(line, _)| {
+            let other = self.prints.get(line).filter(|_| *line != id)?;
+            fitting::alike(*other, print).then_some(*line)
+        });
+        let other = others.next()?;
+        let n = self.lines.list.iter().position(|l| l.id == other)? + 1;
+        Some(format!("already taken for picture {n}"))
+    }
+
+    /// The user wants a picture that is there already once more, or not.
+    pub(super) fn repeat(&mut self, id: u64, again: bool, cx: &mut Context<Self>) {
+        let held = self.held.remove(&id);
+        match held.filter(|_| again) {
+            Some(new) => {
+                self.may_repeat.insert(id);
+                self.arrive(id, new, cx);
+            }
+            None => {
+                self.picked.remove(&id);
+                self.begin(id, cx);
+            }
+        }
+        cx.notify();
     }
 
     /// A few at a time: the services are free and shared by all.
@@ -773,7 +941,10 @@ impl Desk {
                     l.wish.search = words;
                 }
                 Some(Source::Painted) => l.change = words,
-                _ => l.wish.search = words,
+                _ => {
+                    l.wish.search = words;
+                    l.wish.wider.clear();
+                }
             }
             l.source
         });
@@ -785,6 +956,7 @@ impl Desk {
     }
 
     pub fn take_photo(&mut self, id: u64, photo: Photo, cx: &mut Context<Self>) {
+        self.picked.insert(id, photo.clone());
         self.set(id, State::Busy("Bringing the photo\u{2026}"));
         self.away(
             cx,
@@ -793,7 +965,10 @@ impl Desk {
                 (bytes.map(fitting::fitting), photo)
             },
             move |this, (bytes, photo), cx| match bytes {
-                Ok(None) => this.set(id, State::Failed(NO_PICTURE.into())),
+                Ok(None) => {
+                    this.picked.remove(&id);
+                    this.set(id, State::Failed(NO_PICTURE.into()));
+                }
                 Ok(Some(bytes)) => {
                     let credit = photo.credit();
                     let new = Arrived::Picture {
@@ -805,7 +980,10 @@ impl Desk {
                     };
                     this.arrive(id, new, cx);
                 }
-                Err(e) => this.set(id, State::Failed(why(&e, photo.service.name()))),
+                Err(e) => {
+                    this.picked.remove(&id);
+                    this.set(id, State::Failed(why(&e, photo.service.name())));
+                }
             },
         );
         cx.notify();
@@ -959,6 +1137,21 @@ impl Desk {
             return;
         }
         let place = line.wish.place.clone();
+        let print = match &new {
+            Arrived::Picture { bytes, .. } => fitting::print(bytes),
+            Arrived::Icon(_) => None,
+        };
+        // Whatever brought it: the same picture twice is seldom meant.
+        if let Some(print) = print.filter(|_| !self.may_repeat.contains(&id))
+            && let Some(at) = self.seen_before(id, print, cx)
+        {
+            self.held.insert(id, new);
+            return self.set(id, State::Twice(at));
+        }
+        match print {
+            Some(print) => self.prints.insert(id, print),
+            None => self.prints.remove(&id),
+        };
         let there = match &place {
             WishPlace::Slide { slide, shape } => {
                 let e = self.pages.slides.read(cx).editor();
@@ -975,7 +1168,8 @@ impl Desk {
             let text = "Ready. It comes in when you accept what it belongs to.";
             return self.set(id, State::Busy(text));
         }
-        let alt = line.wish.alt.clone();
+        let alt = self.lines.get(id).map(|l| l.wish.alt.clone());
+        let alt = alt.unwrap_or_default();
         let picture = match &new {
             Arrived::Picture { bytes, .. } => seen(bytes),
             Arrived::Icon(_) => None,

@@ -96,6 +96,9 @@ pub enum State {
     /// The user is content with it.
     Kept(String),
     Failed(String),
+    /// This very picture stands in the file already, there. The user says
+    /// whether it is to come twice.
+    Twice(String),
     /// The user does not want one here.
     Away,
 }
@@ -121,6 +124,8 @@ pub struct Line {
     pub state: State,
     /// What the user wants different when it is painted again.
     pub change: String,
+    /// Said above what there is to choose from.
+    pub note: Option<String>,
 }
 
 /// All pictures asked for together.
@@ -237,6 +242,7 @@ mod tests {
                 mood: "hopeful".into(),
                 alt: String::new(),
                 search: "tree".into(),
+                wider: Vec::new(),
                 kind,
                 real: false,
             },
@@ -244,6 +250,7 @@ mod tests {
             source: None,
             state: State::Ask,
             change: String::new(),
+            note: None,
         }
     }
 

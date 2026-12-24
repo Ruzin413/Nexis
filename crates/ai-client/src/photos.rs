@@ -8,7 +8,8 @@
 //! account (its header `x-ratelimit-limit-anon_search`), so Commons is asked
 //! first.
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -73,9 +74,27 @@ pub struct Photo {
     picture: String,
     pub width: u32,
     pub height: u32,
+    /// When it was taken, as the service writes it, or empty.
+    #[serde(default)]
+    pub date: String,
 }
 
 impl Photo {
+    /// Whether this is the same photo, also as a smaller or cropped upload.
+    pub fn is_same(&self, other: &Photo) -> bool {
+        let name = |p: &Photo| (bare_title(&p.title), bare_title(&p.id));
+        let (a, b) = (name(self), name(other));
+        let same = |a: &str, b: &str| a.len() > 5 && a == b;
+        self.page == other.page || same(&a.0, &b.0) || same(&a.1, &b.1)
+    }
+
+    /// The same, for what a picture in a file says about itself: Nexis keeps
+    /// the page and the title of a photo in its alternative text.
+    pub fn is_told_in(&self, text: &str) -> bool {
+        let title = format!("\u{201c}{}\u{201d}", self.title);
+        text.contains(&self.page) || (self.title.len() > 5 && text.contains(&title))
+    }
+
     /// The line that names the author and the licence.
     pub fn credit(&self) -> String {
         let by = match self.author.is_empty() {
@@ -88,6 +107,223 @@ impl Photo {
             self.license_name,
             self.service.name()
         )
+    }
+}
+
+/// A title without what tells one upload of a photo from another.
+fn bare_title(title: &str) -> String {
+    let title = title.to_lowercase();
+    let title = title.strip_prefix("file:").unwrap_or(&title);
+    let title = title.rsplit_once('.').map_or(title, |(name, ending)| {
+        match ending.len() <= 4 && !ending.contains(' ') {
+            true => name,
+            false => title,
+        }
+    });
+    const SAID: [&str; 9] = [
+        "crop",
+        "cropped",
+        "retouched",
+        "restored",
+        "edited",
+        "edit",
+        "small",
+        "large",
+        "b",
+    ];
+    let words = title.split(|c: char| !c.is_alphanumeric());
+    let long = |w: &&str| {
+        // "4-3 crop", "(2)": numbers that are no year.
+        let number = w.chars().all(|c| c.is_ascii_digit());
+        !w.is_empty() && !SAID.contains(w) && !(number && w.len() < 3)
+    };
+    words.filter(long).collect::<Vec<_>>().join(" ")
+}
+
+/// What photos are looked for.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PhotoWish {
+    /// A few words each, from narrow to wide.
+    pub searches: Vec<String>,
+    /// Certain real people, a place or an event are wanted.
+    pub real: bool,
+    /// What it is to show and where it goes: a year in it counts.
+    pub about: String,
+}
+
+/// As many different ones are looked for.
+const ENOUGH: usize = 12;
+/// Words of pictures that are no photo of the person or event.
+const NO_PHOTO: [&str; 46] = [
+    "drawing",
+    "painting",
+    "painted",
+    "poster",
+    "cosplay",
+    "sign",
+    "cover",
+    "logo",
+    "statue",
+    "sculpture",
+    "mural",
+    "glass",
+    "graffiti",
+    "wax",
+    "tribute",
+    "cartoon",
+    "illustration",
+    "stamp",
+    "mosaic",
+    "plaque",
+    "museum",
+    "experience",
+    "exhibit",
+    "exhibition",
+    "memorabilia",
+    "merchandise",
+    "figurine",
+    "figurines",
+    "caricature",
+    "vector",
+    "ticket",
+    "advertisement",
+    "ad",
+    "label",
+    "fanart",
+    "story",
+    "billboard",
+    "truck",
+    "clothing",
+    "booth",
+    "survey",
+    "single",
+    "album",
+    "guitar",
+    "identification",
+    "fans",
+];
+
+fn years(text: &str) -> Vec<u32> {
+    let parts = text.split(|c: char| !c.is_ascii_digit());
+    let all = parts
+        .filter(|p| p.len() == 4)
+        .filter_map(|p| p.parse().ok());
+    all.filter(|y| (1800..2100).contains(y)).collect()
+}
+
+/// How well a photo fits: the least comes first. The second part is what
+/// its title has of the words.
+fn misfit(photo: &Photo, wish: &PhotoWish) -> (u8, u8, usize) {
+    let title = format!("{} {}", photo.title, photo.id).to_lowercase();
+    let words: Vec<&str> = title.split(|c: char| !c.is_alphanumeric()).collect();
+    let taken: Vec<u32> = [years(&title), years(&photo.date)].concat();
+    let wanted = [years(&wish.about), years(&wish.searches.join(" "))].concat();
+    let near = |far: u32| {
+        let close = |y: &u32| wanted.iter().any(|w| w.abs_diff(*y) <= far);
+        taken.iter().any(close)
+    };
+    let mut wrong = 0;
+    if wish.real {
+        wrong += 2 * u8::from(words.iter().any(|w| NO_PHOTO.contains(w)));
+        // Of a museum about the event, or of those who play it again.
+        wrong += 2 * u8::from(!wanted.is_empty() && !taken.is_empty() && !near(12));
+    }
+    let year = match wanted.is_empty() {
+        true => 0,
+        false => 2 - u8::from(near(0)) - u8::from(near(1)),
+    };
+    let asked = wish.searches.join(" ").to_lowercase();
+    let asked = asked.split_whitespace();
+    let missing = asked.filter(|w| !words.contains(w)).count();
+    (wrong, year, missing)
+}
+
+/// Whether a photo is of what is wanted, not only about it.
+pub fn is_fitting(photo: &Photo, wish: &PhotoWish) -> bool {
+    misfit(photo, wish).0 == 0
+}
+
+/// Every photo once, those that fit best first.
+fn ranked(all: Vec<Photo>, wish: &PhotoWish) -> Vec<Photo> {
+    let mut out: Vec<Photo> = Vec::new();
+    for photo in all {
+        match out.iter_mut().find(|p| p.is_same(&photo)) {
+            // The larger upload is the whole one.
+            Some(p) if p.width * p.height < photo.width * photo.height => *p = photo,
+            Some(_) => {}
+            None => out.push(photo),
+        }
+    }
+    // The order of the service stands where nothing else tells.
+    out.sort_by_key(|p| misfit(p, wish));
+    out
+}
+
+/// The searches of a wish, and a wider one when even the last says much.
+fn searches(wish: &PhotoWish) -> Vec<String> {
+    let mut all: Vec<String> = Vec::new();
+    for s in &wish.searches {
+        let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !s.is_empty() && !all.contains(&s) {
+            all.push(s);
+        }
+    }
+    if let Some(last) = all.last() {
+        let words: Vec<&str> = last.split(' ').collect();
+        // Names come first in English.
+        let named = words
+            .iter()
+            .take_while(|w| {
+                w.starts_with(char::is_uppercase) || matches!(**w, "the" | "of" | "and" | "de")
+            })
+            .count();
+        let few = if named >= 1 { named.min(3) } else { 2 };
+        if words.len() > few {
+            all.push(words[..few].join(" "));
+        }
+    }
+    all
+}
+
+/// Different photos for a wish: its searches one after the other until there
+/// are enough that fit.
+pub fn photos_for(wish: &PhotoWish, cancel: &AtomicBool) -> Result<Vec<Photo>, Error> {
+    gather(wish, &mut |service, words| {
+        find_photos(service, words, cancel)
+    })
+}
+
+type Find<'f> = dyn FnMut(PhotoService, &str) -> Result<Vec<Photo>, Error> + 'f;
+
+fn gather(wish: &PhotoWish, find: &mut Find<'_>) -> Result<Vec<Photo>, Error> {
+    let mut all: Vec<Photo> = Vec::new();
+    let mut failed = None;
+    let searches = searches(wish);
+    for words in &searches {
+        match find(PhotoService::Commons, words) {
+            Ok(found) => all.extend(found),
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(e) => failed = Some(e),
+        }
+        all = ranked(all, wish);
+        if all.iter().filter(|p| is_fitting(p, wish)).count() >= ENOUGH {
+            return Ok(all);
+        }
+    }
+    // Openverse takes only a few questions a day, so it comes last, with the
+    // words that find most.
+    if all.len() < ENOUGH
+        && let Some(words) = searches.last()
+    {
+        match find(PhotoService::Openverse, words) {
+            Ok(found) => all.extend(found),
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(e) => failed = failed.or(Some(e)),
+        }
+    }
+    match (all.is_empty(), failed) {
+        (true, Some(e)) => Err(e),
+        _ => Ok(ranked(all, wish)),
     }
 }
 
@@ -205,6 +441,7 @@ fn read_commons(answer: &Value) -> Vec<Photo> {
             picture: outside(info["url"].as_str()?)?,
             width: size(&info["width"])?,
             height: size(&info["height"])?,
+            date: plain(about("DateTimeOriginal")),
         })
     };
     pages.iter().filter_map(one).collect()
@@ -239,6 +476,7 @@ fn read_openverse(answer: &Value) -> Vec<Photo> {
             picture: outside(text("url"))?,
             width: size(&r["width"])?,
             height: size(&r["height"])?,
+            date: String::new(),
         })
     };
     let all = answer["results"].as_array();
@@ -246,13 +484,41 @@ fn read_openverse(answer: &Value) -> Vec<Photo> {
 }
 
 fn json(url: &str, cancel: &AtomicBool) -> Result<Value, Error> {
-    let bytes = get_bytes(url, "application/json", LARGEST_ANSWER, cancel)?;
-    serde_json::from_slice(&bytes).map_err(|_| Error::InvalidResponse {
-        message: "The photo service sent an answer that could not be read.".to_owned(),
-    })
+    let mut turn = 0;
+    loop {
+        let bytes = get_bytes(url, "application/json", LARGEST_ANSWER, cancel)?;
+        let answer: Value = serde_json::from_slice(&bytes).map_err(|_| Error::InvalidResponse {
+            message: "The photo service sent an answer that could not be read.".to_owned(),
+        })?;
+        // Commons says so in an answer that looks like any other: without a
+        // look at it, it would seem to have no photos.
+        if !is_busy(&answer) {
+            return Ok(answer);
+        }
+        let Some(pause) = PAUSES.get(turn) else {
+            return Err(Error::RateLimited { retry_after: None });
+        };
+        turn += 1;
+        for _ in 0..pause * 10 {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
 }
 
-const COMMONS: &str = "https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&prop=imageinfo&iiprop=url%7Csize%7Cmime%7Cextmetadata&iiextmetadatafilter=ObjectName%7CArtist%7CLicense%7CLicenseUrl%7CRestrictions";
+/// Seconds before a busy service is asked again.
+const PAUSES: [u32; 4] = [1, 2, 3, 5];
+
+fn is_busy(answer: &Value) -> bool {
+    let code = answer["error"]["code"].as_str().unwrap_or("");
+    ["busy", "ratelimited", "maxlag", "unavailable"]
+        .iter()
+        .any(|w| code.contains(w))
+}
+
+const COMMONS: &str = "https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&prop=imageinfo&iiprop=url%7Csize%7Cmime%7Cextmetadata&iiextmetadatafilter=ObjectName%7CArtist%7CLicense%7CLicenseUrl%7CRestrictions%7CDateTimeOriginal";
 const OPENVERSE: &str =
     "https://api.openverse.org/v1/images/?license=cc0,pdm,by,by-sa&mature=false";
 
@@ -340,6 +606,7 @@ mod tests {
         include_str!("../tests/photos/commons.json"),
         include_str!("../tests/photos/openverse.json"),
     ];
+    const BEATLES: &str = include_str!("../tests/photos/beatles.json");
 
     /// Real answers of both services, saved on 2026-12-23.
     #[test]
@@ -363,6 +630,104 @@ mod tests {
         assert_eq!(kinds[..2], [License::By, License::BySa]);
         assert_eq!(openverse[0].license_name, "CC BY 2.0");
         assert_eq!(openverse[0].author, "ustung");
+    }
+
+    /// The six slides of a user, of which four got the same stained glass.
+    /// Answers of Commons, saved on 2026-12-24.
+    #[test]
+    fn six_slides_about_the_same_band_get_six_photos() {
+        let saved: Value = serde_json::from_str(BEATLES).unwrap();
+        let mut find = |service: PhotoService, words: &str| {
+            let there = &saved[words];
+            Ok(match (service, there.is_null()) {
+                (PhotoService::Commons, false) => read_commons(there),
+                _ => Vec::new(),
+            })
+        };
+        let slides: [(&str, &[&str]); 6] = [
+            ("The Beatles in 1964", &["The Beatles 1964", "The Beatles"]),
+            ("The Beatles in 1963", &["Beatles 1963", "The Beatles"]),
+            (
+                "The Beatles in the studio in 1965",
+                &["The Beatles 1965", "The Beatles"],
+            ),
+            (
+                "The Beatles on stage in 1965",
+                &["The Beatles 1965", "The Beatles"],
+            ),
+            ("Sgt. Pepper, 1967", &["The Beatles 1967", "The Beatles"]),
+            (
+                "Four albums close the story, 1968",
+                &["The Beatles 1968", "The Beatles"],
+            ),
+        ];
+        let mut taken: Vec<Photo> = Vec::new();
+        for (about, words) in slides {
+            let wish = PhotoWish {
+                searches: words.iter().map(|w| w.to_string()).collect(),
+                real: true,
+                about: about.to_owned(),
+            };
+            let found = gather(&wish, &mut find).unwrap();
+            for (i, a) in found.iter().enumerate() {
+                assert!(!found[i + 1..].iter().any(|b| a.is_same(b)), "{}", a.title);
+            }
+            let free = |p: &&Photo| !taken.iter().any(|t| t.is_same(p));
+            let new = found.iter().find(free).unwrap().clone();
+            assert!(is_fitting(&new, &wish), "{about}: {}", new.id);
+            taken.push(new);
+        }
+        assert_eq!(taken.len(), 6);
+        // Each of the year its slide is about.
+        for (photo, year) in taken
+            .iter()
+            .zip(["1964", "1963", "1965", "1965", "1967", "1968"])
+        {
+            let told = format!("{} {}", photo.id, photo.date);
+            assert!(told.contains(year), "{year}: {told}");
+        }
+    }
+
+    #[test]
+    fn a_busy_service_is_no_empty_one() {
+        let busy = r#"{"error": {"code": "cirrussearch-too-busy-error", "info": "Search is currently too busy."}}"#;
+        assert!(is_busy(&serde_json::from_str(busy).unwrap()));
+        assert!(!is_busy(&serde_json::from_str(REAL[0]).unwrap()));
+    }
+
+    #[test]
+    fn uploads_of_one_photo_are_the_same() {
+        let all = [
+            "File:Beatles ad 1965 just the beatles crop.jpg",
+            "File:Beatles ad 1965 just the beatles crop 2.jpg",
+            "Beatles ad 1965 just the Beatles (cropped)",
+            "File:Beatles ad 1965 just the beatles restored.jpg",
+        ];
+        for title in all {
+            assert_eq!(bare_title(title), "beatles ad 1965 just the beatles");
+        }
+        assert_ne!(
+            bare_title("The Beatles 1963"),
+            bare_title("The Beatles 1968")
+        );
+        assert_eq!(bare_title("Sgt. Pepper's Band"), "sgt pepper s band");
+    }
+
+    #[test]
+    fn long_words_are_followed_by_the_name_alone() {
+        let wish = |s: &[&str]| PhotoWish {
+            searches: s.iter().map(|s| s.to_string()).collect(),
+            ..PhotoWish::default()
+        };
+        assert_eq!(
+            searches(&wish(&["The Beatles in the studio around 1965"])),
+            ["The Beatles in the studio around 1965", "The Beatles"]
+        );
+        assert_eq!(searches(&wish(&["red apple"])), ["red apple"]);
+        assert_eq!(
+            searches(&wish(&["hands planting a tree", "tree"])),
+            ["hands planting a tree", "tree"]
+        );
     }
 
     #[test]
