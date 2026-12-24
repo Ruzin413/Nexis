@@ -827,6 +827,19 @@ fn slide_changes_are_suggested_accepted_and_undone() {
     let new: Vec<&str> = card.rows.iter().map(|r| r.new.as_ref()).collect();
     assert_eq!(new, ["अर्को कदम", "First step", "Second step"]);
 
+    // What waits is shown on slides of a copy, the new one too.
+    let waiting = convo.slides_review.waiting(e.presentation()).unwrap();
+    let titles: Vec<u64> = waiting.cards.iter().map(|c| c.card).collect();
+    assert_eq!(titles, ids);
+    assert_eq!(waiting.cards[0].slides, [slide]);
+    assert_eq!(waiting.cards[0].shapes, [(slide, shape)]);
+    let new = waiting.cards[1].slides[0];
+    assert_eq!(waiting.pres.slide_ids(), [slide, new]);
+    let shown = waiting.pres.slide(slide).unwrap();
+    let title = shown.find_shape(shape).unwrap().text().unwrap();
+    assert_eq!(title.to_plain(), "नेपाल (revised)");
+    assert_eq!(e.presentation(), &before);
+
     // The user changes the title: that suggestion is stale, the slide not.
     e.edit("Title", None, vec![set("मेरो नेपाल")], |_, v| v.clone())
         .unwrap();

@@ -19,6 +19,8 @@ use ed_model::slides::{Presentation, Shape, ShapeKind, SlideId};
 use ed_model::suggest::{Inspect, Proposed, SuggestionId, Suggestions};
 use ed_ui::chat::{Card, CardRow, CardState, Drawing};
 
+use crate::deck::{DeckCard, DeckWaiting};
+
 /// Changes listed on a card; the rest are counted.
 const ROWS_SHOWN: usize = 8;
 /// Longest text on one side of a row, in characters.
@@ -453,6 +455,43 @@ impl<D: Page> PageReview<D> {
             state: c.state,
             message: c.message.clone().map(Into::into),
         })
+    }
+}
+
+impl PageReview<Presentation> {
+    /// The presentation with everything accepted that waits and fits; none
+    /// when nothing does.
+    pub fn waiting(&self, pres: &Presentation) -> Option<DeckWaiting> {
+        let (new, chosen) = self.fitting(pres);
+        if chosen.is_empty() {
+            return None;
+        }
+        let place = |id: &SlideId| {
+            let at = new.slide_index(*id).map(|i| (0, i));
+            at.unwrap_or_else(|| (1, pres.slide_index(*id).unwrap_or(usize::MAX)))
+        };
+        let card = |i: usize| {
+            let ops = self.ops(i).unwrap_or_default();
+            let mut slides = Presentation::places(ops);
+            slides.sort_by_key(place);
+            slides.dedup();
+            let changes = ops.iter().flat_map(|p| &p.changes);
+            let shapes = changes.filter_map(|c| match c.target {
+                SlideTarget::Shape(slide, shape) if c.old != c.new => Some((slide, shape)),
+                _ => None,
+            });
+            let mut shapes: Vec<_> = shapes.collect();
+            shapes.dedup();
+            DeckCard {
+                card: i as u64,
+                title: self.cards[i].label.clone(),
+                slides,
+                shapes,
+            }
+        };
+        let mut cards: Vec<DeckCard> = chosen.into_iter().map(card).collect();
+        cards.sort_by_key(|c| c.slides.first().map(place));
+        Some(DeckWaiting { pres: new, cards })
     }
 }
 

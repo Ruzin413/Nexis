@@ -45,6 +45,7 @@ pub mod narrate;
 pub mod outline;
 pub mod painter;
 pub mod png;
+mod proposals;
 pub mod reuse;
 pub mod scene;
 pub mod sections;
