@@ -20,6 +20,7 @@ ed-grid.workspace = true
 ed-html.workspace = true
 ed-model.workspace = true
 ed-ui.workspace = true
+ed-update.workspace = true
 ed-xlsx.workspace = true
 ed-docx.workspace = true
 ed-opc.workspace = true

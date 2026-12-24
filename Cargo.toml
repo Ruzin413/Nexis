@@ -22,6 +22,7 @@ ed-pdf = { path = "crates/pdf" }
 ed-ai-client = { path = "crates/ai-client" }
 ed-ai-tools = { path = "crates/ai-tools" }
 ed-ui = { path = "crates/ui" }
+ed-update = { path = "crates/update" }
 ed-grid = { path = "crates/grid" }
 ed-store = { path = "crates/store" }
 ed-pdf-read = { path = "crates/pdf-read" }
@@ -46,6 +47,8 @@ quick-xml = "0.42"
 miniz_oxide = "0.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The checksums of new versions.
+sha2 = "0.11"
 ureq = { version = "3.6", features = ["json"] }
 keyring = "4.2"
 thiserror = "2"

@@ -412,13 +412,6 @@ impl<D: Page> PageReview<D> {
             .collect()
     }
 
-    /// Cards that can be accepted right now.
-    pub fn acceptable(&self) -> usize {
-        (0..self.cards.len())
-            .filter(|&i| self.cards[i].state == CardState::Pending && self.waits_for(i).is_none())
-            .count()
-    }
-
     /// Where a card's change is or was, the best place first.
     pub fn places(&self, card: u64) -> Vec<D::Place> {
         self.ops(card as usize).map(D::places).unwrap_or_default()

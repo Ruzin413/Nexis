@@ -1313,6 +1313,7 @@ dependencies = [
  "ed-store",
  "ed-text",
  "ed-ui",
+ "ed-update",
  "ed-xlsx",
  "embed-resource",
  "gpui",
@@ -1568,6 +1569,19 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "ed-update"
+version = "0.0.1"
+dependencies = [
+ "miniz_oxide 0.9.1",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "ureq",
 ]
 
 [[package]]

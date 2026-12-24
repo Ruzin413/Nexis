@@ -669,12 +669,12 @@ impl Conversation {
         self.items.push(Item::Error(text.into().into()));
     }
 
-    /// Cards that can be accepted now.
-    fn acceptable(&self) -> usize {
+    /// Cards that wait for the user.
+    fn to_review(&self) -> usize {
         match self.kind {
-            Kind::Excel => self.review.acceptable(),
-            Kind::Word => self.word_review.acceptable(),
-            Kind::Presentation => self.slides_review.acceptable(),
+            Kind::Excel => self.review.open_cards().len(),
+            Kind::Word => self.word_review.open_cards().len(),
+            Kind::Presentation => self.slides_review.open_cards().len(),
             Kind::Pdf => 0,
         }
     }
@@ -765,7 +765,7 @@ impl Conversation {
                 }
             }),
             can_retry: self.retry.is_some(),
-            pending: self.acceptable(),
+            pending: self.to_review(),
             looked_at: self.looked_at,
             model: model.to_owned().into(),
             ..ChatState::default()

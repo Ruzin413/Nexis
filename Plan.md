@@ -391,6 +391,15 @@ used first; these come before anything rare:
    small Accept and Reject beside it, and a bar over the page leads through them (2 of
    7, before and after, all, none). A card in the chat jumps to its place. Nothing of
    it is in the file, in print or in undo before it is accepted
+   Pictures of the AI (the user, 2026-12-24, at work with it: "the submit for the
+   picture is not there also put how many pitcure options"): the card shows the picture
+   and ends with "Keep it, next picture"; how many pictures, and how many to choose
+   from; one source for all; for real people and events the free photo first, as an AI
+   invents their faces
+   Full auto (the user, the same day: "also add a full auto mode"): a switch in the
+   chat; changes are accepted and pictures chosen without questions, one answer is one
+   step to undo; the limits hold; it never reads another file, searches the web, saves
+   or deletes large parts without asking
    Layout from another file (the user, 2026-12-24: "if i say copy layout from this and
    gave it a path will it do it?"): not yet, the AI sees only the open file. Wanted: a
    path in the question, a file dropped on the chat or a paper clip; Nexis asks once

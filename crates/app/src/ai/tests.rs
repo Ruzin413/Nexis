@@ -439,6 +439,92 @@ fn the_sheet_shows_what_waits_from_a_second_book() {
     assert!(review.waiting(&book).is_none() && review.open_cards().is_empty());
 }
 
+/// The wedding budget of the first real trial: a row comes in, one goes, a
+/// price lands in the wrong cell.
+#[test]
+fn rows_that_come_and_go_are_followed_and_cells_have_names() {
+    let mut book = Book::new();
+    let rows = [
+        ["Guests", "200", ""],
+        ["", "", ""],
+        ["Part", "Price", "Fixed"],
+        ["Food", "45", "0"],
+        ["Hall", "0", "2500"],
+        ["Music", "0", "900"],
+        ["Total", "=SUM(B4:B6)", "=SUM(C4:C6)"],
+    ];
+    for (r, row) in rows.iter().enumerate() {
+        for (c, text) in row.iter().enumerate().filter(|t| !t.1.is_empty()) {
+            book.enter(0, at(r as u32, c as u32), text).unwrap();
+        }
+    }
+    let number = |row, col, n| {
+        SheetOp::set_cell(
+            0,
+            at(row, col),
+            Cell {
+                value: CellValue::Number(n),
+                ..Cell::default()
+            },
+        )
+    };
+    let band = |op: SheetOp| op.rewriting(ed_grid::rewrite_formula);
+    let mut review = Review::default();
+    let ids = batch(
+        &mut review,
+        &book,
+        vec![
+            ("Set Sheet1!B1", vec![number(0, 1, 55.0)]),
+            (
+                "Insert row 7",
+                vec![band(SheetOp::insert(0, Axis::Rows, 6, 1))],
+            ),
+            (
+                "Set Sheet1!A7:C7",
+                vec![set(6, 0, "Flowers"), number(6, 2, 400.0)],
+            ),
+            (
+                "Delete row 5",
+                vec![band(SheetOp::delete(0, Axis::Rows, 4, 1))],
+            ),
+        ],
+    );
+    let title = |id: u64| review.card(id).unwrap().title.to_string();
+    assert_eq!(title(ids[0]), "Guests: 200 \u{2192} 55");
+    assert_eq!(title(ids[1]), "Insert row 7");
+    assert_eq!(title(ids[2]), "Flowers: change Sheet1!A7:C7");
+    let rows = review.card(ids[2]).unwrap().rows;
+    assert_eq!(rows[1].place, "Flowers, Fixed (C7)");
+
+    // All four are shown, at the places they have once all are done.
+    assert_eq!(review.open_cards(), ids);
+    let waiting = review.waiting(&book).unwrap();
+    assert_eq!(waiting.cards.len(), 4);
+    let place = |id: u64| {
+        let card = waiting.cards.iter().find(|c| c.card == id).unwrap();
+        (card.places[0].1.top, card.places[0].1.bottom)
+    };
+    assert_eq!(place(ids[0]), (0, 0));
+    assert_eq!((place(ids[1]), place(ids[2])), ((5, 5), (5, 5)));
+    assert_eq!(place(ids[3]), (4, 4));
+    assert!(waiting.written.contains(&(0, at(5, 2))));
+    let (sheet, shifts) = &waiting.moved[0];
+    let now: Vec<Option<u32>> = (0..7).map(|r| shifts.now(Axis::Rows, r)).collect();
+    assert_eq!(*sheet, 0);
+    assert_eq!(now[..4], [0, 1, 2, 3].map(Some));
+    assert_eq!(now[4..], [None, Some(4), Some(6)]);
+    assert_eq!(shifts.cell_before(at(5, 0)), None);
+    let gone = &waiting.gone[0];
+    assert_eq!(
+        (gone.card, gone.at, gone.lines.clone()),
+        (ids[3], 4, vec![4])
+    );
+    // The sums are those of what stays; as in Excel a row right after the
+    // summed ones is not counted.
+    assert_eq!(text(&waiting.book, 6, 2), Some(CellValue::Number(900.0)));
+    assert_eq!(text(&book, 6, 2), Some(CellValue::Number(3400.0)));
+}
+
 #[test]
 fn rejecting_a_row_insert_outdates_what_builds_on_it() {
     let mut book = Book::new();
@@ -739,7 +825,7 @@ fn word_suggestions_wait_for_those_they_build_on() {
     };
     let old = suggest(&e);
     let new = suggest(&e);
-    assert_eq!(review.acceptable(), 2);
+    assert_eq!(review.open_cards().len(), 4);
     let mut accept = |review: &mut PageReview<_>, card| {
         let r = review.accept(card, |label, ops| {
             e.accept_proposed(label, ops).map_err(|e| format!("{e:?}"))
@@ -775,7 +861,7 @@ fn word_suggestions_wait_for_those_they_build_on() {
     review.reject(ids[0]);
     review.check(e.doc());
     assert_eq!(state(&review, ids[1]), CardState::Outdated);
-    assert_eq!(review.acceptable(), 0);
+    assert!(review.open_cards().is_empty());
 }
 
 #[test]
