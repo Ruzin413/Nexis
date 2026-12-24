@@ -14,6 +14,7 @@ use ed_text::Shaper;
 use super::core::Core;
 use super::edit::Plan;
 use super::runs::is_devanagari;
+use super::script;
 use super::{DocEditor, Selection};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -409,7 +410,9 @@ impl<S: Shaper> DocEditor<S> {
         for h in hits.iter().rev() {
             let format = p.text.format_at(h.start).cloned().unwrap_or_default();
             let (a, b) = (Pos::new(block, h.start), Pos::new(block, h.end));
-            ops.extend(self.replace_text_ops(a, b, RichText::plain(&with, format.untracked())));
+            let goes_on = script::goes_on(&p.text, h.start);
+            let with = script::plain(&with, &format.untracked(), goes_on.or(Some(false)));
+            ops.extend(self.replace_text_ops(a, b, with));
         }
         ops
     }

@@ -11,6 +11,7 @@ use ed_model::doc_ops::DocOp;
 use ed_text::Shaper;
 
 use super::core::Core;
+use super::script;
 use super::styles::char_props;
 
 /// `r` as it can be pasted into `doc`: without the styles that it lacks,
@@ -59,6 +60,7 @@ impl<S: Shaper> Core<S> {
             s.format = s.format.untracked();
             s.format.inserted = by.clone();
         }
+        script::mark_scripts(&mut text, false);
         text.normalize();
         text
     }

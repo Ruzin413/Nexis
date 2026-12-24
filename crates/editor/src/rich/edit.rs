@@ -11,6 +11,7 @@ use ed_text::Shaper;
 
 use super::core::Core;
 use super::runs::is_devanagari;
+use super::script;
 use super::{Motion, Selection};
 
 /// Operations and the selection after them.
@@ -155,6 +156,12 @@ impl<S: Shaper> Core<S> {
     ) -> (Vec<DocOp>, Pos) {
         let text = clean_text(text);
         let format = &self.fresh(format);
+        // Whether the first piece goes on in Nepali text; the others are
+        // paragraphs of their own.
+        let goes_on = match self.doc.paragraph(p.block) {
+            Some(para) if !para.text.is_empty() => script::goes_on(&para.text, p.offset),
+            _ => Some(format.complex == Some(true)),
+        };
         let mut ops = Vec::new();
         let mut cur = p;
         let pieces: Vec<&str> = text.split(LINE_BREAK).collect();
@@ -177,7 +184,7 @@ impl<S: Shaper> Core<S> {
             let blocks: Vec<(BlockId, Block)> = middle
                 .iter()
                 .map(|piece| {
-                    let text = RichText::plain(piece, format.clone());
+                    let text = script::plain(piece, format, Some(false));
                     let format = para_format.clone();
                     let paragraph = Paragraph { text, format };
                     (self.doc.new_block_id(), Block::Paragraph(paragraph))
@@ -191,9 +198,13 @@ impl<S: Shaper> Core<S> {
                     blocks,
                 },
             });
-            for (at, piece) in [(p, first), (Pos::new(last_id, 0), last)] {
+            let ends = [
+                (p, first, goes_on),
+                (Pos::new(last_id, 0), last, Some(false)),
+            ];
+            for (at, piece, goes_on) in ends {
                 if !piece.is_empty() {
-                    let text = RichText::plain(piece, format.clone());
+                    let text = script::plain(piece, format, goes_on);
                     ops.push(DocOp::InsertText { at, text });
                 }
             }
@@ -208,7 +219,7 @@ impl<S: Shaper> Core<S> {
             if !piece.is_empty() {
                 ops.push(DocOp::InsertText {
                     at: cur,
-                    text: RichText::plain(piece, format.clone()),
+                    text: script::plain(piece, format, if k == 0 { goes_on } else { Some(false) }),
                 });
                 cur.offset += piece.len();
             }
@@ -226,12 +237,7 @@ impl<S: Shaper> Core<S> {
 
     /// Replace `a..b` with `text`.
     pub(crate) fn plan_replace(&mut self, a: Pos, b: Pos, text: &str) -> Plan {
-        let mut format = self.typing_format(a);
-        // Latin letters typed after Nepali ones are not complex script, as
-        // when the keyboard is changed in Word.
-        if format.complex == Some(true) && text.chars().any(|c| c.is_ascii_alphabetic()) {
-            format.complex = None;
-        }
+        let format = self.typing_format(a);
         self.insertion(a, b, |c, at| c.insert_ops(at, text, &format))
     }
 
@@ -240,6 +246,10 @@ impl<S: Shaper> Core<S> {
         let mut text = text;
         for s in &mut text.spans {
             s.format = self.fresh(&s.format);
+        }
+        let para = self.doc.paragraph(a.block);
+        if para.is_some_and(|p| script::goes_on(&p.text, a.offset).is_some()) {
+            script::mark_scripts(&mut text, false);
         }
         self.insertion(a, b, |_, at| {
             let end = Pos::new(at.block, at.offset + text.len());

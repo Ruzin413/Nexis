@@ -126,6 +126,34 @@ impl FontCache {
             .or_insert_with(|| shaper.match_font(name))
     }
 
+    /// Whether a font has the letters of Devanagari itself.
+    pub fn has_devanagari<S: Shaper>(&mut self, shaper: &S, name: &str) -> bool {
+        const KNOWN: [&str; 8] = [
+            "devanagari",
+            "nirmala",
+            "mangal",
+            "kalimati",
+            "kokila",
+            "aparajita",
+            "utsaah",
+            "sanskrit",
+        ];
+        let lower = name.to_lowercase();
+        if KNOWN.iter().any(|known| lower.contains(known)) {
+            return true;
+        }
+        let found = self.get(shaper, name);
+        // Letters that a font lacks come from the one that stands in for all.
+        let drawn_in = |family| {
+            let mut style = RunStyle::new(10.0);
+            style.family = family;
+            let len = "क".len();
+            let shaped = shaper.shape_runs("क", &[StyledRun { len, style }]);
+            shaped.runs.first().map(|run| run.font)
+        };
+        !found.substituted && drawn_in(found.family) != drawn_in(ed_text::FamilyId::DEFAULT)
+    }
+
     /// Names of fonts that were drawn with a stand-in, sorted. Those with
     /// a stand-in of the same widths, symbol fonts, which hold bullets drawn
     /// from Unicode instead, and empty names do not count.

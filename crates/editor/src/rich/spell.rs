@@ -332,7 +332,11 @@ impl<S: Shaper> DocEditor<S> {
         let format = p.text.format_at(range.start).cloned().unwrap_or_default();
         let with = clean_text(with).replace('\n', " ");
         let (a, b) = (Pos::new(block, range.start), Pos::new(block, range.end));
-        self.replace_text_ops(a, b, RichText::plain(&with, format.untracked()))
+        // A word of a file without a mark stays as its neighbours are.
+        let is_bare =
+            format.complex != Some(true) && super::script::goes_on(&p.text, a.offset).is_none();
+        let with = super::script::plain(&with, &format.untracked(), (!is_bare).then_some(false));
+        self.replace_text_ops(a, b, with)
     }
 
     /// Puts `with` in place of a part of a paragraph, in the format of its
