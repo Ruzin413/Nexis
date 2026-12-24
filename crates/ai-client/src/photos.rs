@@ -889,7 +889,8 @@ mod tests {
             searches: vec!["The Beatles 1964".to_owned(), "The Beatles".to_owned()],
             ..PhotoWish::default()
         };
-        let all = ranked(read_commons(&serde_json::from_str(BEATLES).unwrap()), &wish);
+        let saved: Value = serde_json::from_str(BEATLES).unwrap();
+        let all = ranked(read_commons(&saved["The Beatles"]), &wish);
         let busy = Error::RateLimited {
             retry_after: Some(50),
         };
@@ -973,7 +974,8 @@ mod tests {
     /// Commons gave 1920px- in place of 330px- on 2026-12-24.
     #[test]
     fn a_large_photo_comes_in_the_width_of_a_slide() {
-        let all = read_commons(&serde_json::from_str(BEATLES).unwrap());
+        let saved: Value = serde_json::from_str(BEATLES).unwrap();
+        let all = read_commons(&saved["The Beatles"]);
         let large = all.iter().find(|p| p.width > WIDTH).unwrap();
         let from = sizes(large);
         assert!(from[0].contains("/1920px-"), "{from:?}");
