@@ -127,7 +127,7 @@ impl SlidesView {
     ) {
         window.focus(&self.focus, cx);
         self.end_preview(window);
-        if self.press.is_some() || self.inserting.take().is_some() {
+        if self.press.is_some() || self.inserting.take().is_some() || self.is_viewing_proposed() {
             return;
         }
         let Some(g) = self.geometry else { return };

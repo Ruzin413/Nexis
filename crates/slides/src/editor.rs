@@ -43,6 +43,8 @@ pub enum DeckOp {
 pub struct Deck {
     pub pres: Presentation,
     pub view: View,
+    /// What was done, for a second editor that follows this one.
+    pub(crate) ops: Option<Vec<SlideOp>>,
 }
 
 impl Document for Deck {
@@ -51,7 +53,13 @@ impl Document for Deck {
 
     fn apply(&mut self, op: &DeckOp) -> Result<DeckOp, SlideError> {
         match op {
-            DeckOp::Slide(op) => Ok(DeckOp::Slide(Box::new(self.pres.apply(op)?))),
+            DeckOp::Slide(op) => {
+                let inverse = self.pres.apply(op)?;
+                if let Some(ops) = &mut self.ops {
+                    ops.push(SlideOp::clone(op));
+                }
+                Ok(DeckOp::Slide(Box::new(inverse)))
+            }
             DeckOp::View(v) => Ok(DeckOp::View(std::mem::replace(&mut self.view, v.clone()))),
         }
     }
@@ -115,6 +123,7 @@ impl<S: Shaper> SlideEditor<S> {
                 slide: first,
                 ..View::default()
             },
+            ops: None,
         };
         self.history = History::new();
         self.trial = None;

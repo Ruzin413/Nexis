@@ -125,6 +125,17 @@ sheet_actions! {
     CheckSpelling "f7"; OpenThesaurus "shift-f7"; SheetBefore "ctrl-pageup"; SheetAfter "ctrl-pagedown"; InsertSheet "shift-f11"; PasteAsk "ctrl-alt-v"; PasteValues "ctrl-shift-v";
 }
 
+/// What the user wants with proposals. The numbers are those of the cards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProposalAsk {
+    Accept(u64),
+    Reject(u64),
+    AcceptAll,
+    RejectAll,
+    /// The user looks at this one now.
+    Look(u64),
+}
+
 /// What the view tells its parent.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SheetEvent {
@@ -132,6 +143,8 @@ pub enum SheetEvent {
     SelectionChanged,
     /// The workbook changed: an edit, undo or redo.
     Changed,
+    /// The user wants something with what is proposed.
+    Proposal(ProposalAsk),
     /// Someone wants to choose from [`SheetView::chart_tiles`].
     ChartGallery,
     /// Someone wants to move or copy the sheet shown, with
@@ -348,6 +361,13 @@ pub struct SheetView {
     pub(crate) bar_line: Option<(ShapedLine, Point<Pixels>)>,
     pub(crate) notified: (usize, Selection),
     pub(crate) pending: Vec<PendingCell>,
+    /// What waits to be accepted, in a second book.
+    pub(crate) proposed: Option<Box<crate::proposals::Proposals>>,
+    /// The same while a frame is drawn from that book, and the sheet of the
+    /// workbook that shows.
+    pub(crate) lent: Option<(Box<crate::proposals::Proposals>, usize)>,
+    /// Cells of the last frame that are not as in the workbook.
+    pub(crate) tinted: Vec<CellRef>,
     /// Names of the installed fonts, lower case, once a frame needed them.
     pub(crate) fonts: std::cell::OnceCell<std::collections::HashSet<String>>,
     pub(crate) tiles: crate::table_patterns::Tiles,
@@ -426,6 +446,9 @@ impl SheetView {
             bar_line: None,
             notified: (0, Selection::default()),
             pending: Vec::new(),
+            proposed: None,
+            lent: None,
+            tinted: Vec::new(),
             fonts: Default::default(),
             tiles: Default::default(),
             heights: RowHeights::default(),
@@ -497,6 +520,8 @@ impl SheetView {
         self.find = None;
         self.drawings.clear();
         self.pending.clear();
+        self.proposed = None;
+        self.tinted.clear();
         self.traces.clear();
         self.ignored = Default::default();
         self.groups = Default::default();
@@ -953,6 +978,7 @@ impl SheetView {
     }
 
     pub fn set_sheet(&mut self, sheet: usize, cx: &mut Context<Self>) {
+        self.leave_proposed();
         if sheet >= self.book.sheet_count() || sheet == self.sheet {
             return;
         }
@@ -2464,8 +2490,13 @@ impl Render for SheetView {
         let message = self.message.clone();
         let told = message.is_some() && self.groups.told == message;
         let find = self.render_find(cx);
+        // A sheet that is only proposed takes no keys.
+        let keys = match self.is_viewing_proposed() {
+            true => "ProposedSheet",
+            false => CONTEXT,
+        };
         let sheet = div()
-            .key_context(CONTEXT)
+            .key_context(keys)
             .track_focus(&self.focus)
             .size_full()
             .flex()
@@ -2634,6 +2665,7 @@ impl Render for SheetView {
             .children(self.render_list(cx))
             .children(self.render_prompt())
             .children(self.render_note())
+            .children(self.render_before())
     }
 }
 

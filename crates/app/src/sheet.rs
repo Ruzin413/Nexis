@@ -11,6 +11,7 @@ pub use objects::choose_pictures;
 mod page_layout;
 mod paste;
 mod pivots;
+mod proposals;
 mod review;
 mod screen;
 mod spelling;
@@ -33,7 +34,9 @@ use gpui::{App, Context, Entity, FocusHandle, Focusable, Window, WindowId, div, 
 
 use crate::options::GlyphMode;
 use crate::paint::Painter;
+use crate::proposed::Press;
 use crate::view::AppShaper;
+use proposals::{AcceptProposal, LastProposal, NextProposal, RejectProposal};
 
 /// Draws charts the way slides are drawn. Its fonts are loaded for the first
 /// chart.
@@ -100,11 +103,15 @@ pub(crate) fn answer(
         E::PasteSpecial => paste::open(sheet, window, cx),
         E::Diagram { fresh } => diagram::open(sheet, *fresh, window, cx),
         E::Review(what) => review::open(sheet, *what, window, cx),
-        E::SelectionChanged | E::Changed => {}
+        E::SelectionChanged | E::Changed | E::Proposal(_) => {}
     }
 }
 
-pub(crate) use diagram::key_bindings;
+pub(crate) fn key_bindings() -> Vec<gpui::KeyBinding> {
+    let mut all = diagram::key_bindings();
+    all.extend(proposals::key_bindings());
+    all
+}
 
 /// The sheet, answering the commands the ribbon and title strip send.
 pub struct SheetPane {
@@ -563,7 +570,22 @@ impl Render for SheetPane {
             Percent => |s, cx| s.set_number_format("0%", cx),
             AutoSum => |s, cx| s.auto_sum(cx),
         )
-        .child(self.sheet.clone())
+        .flex()
+        .flex_col()
+        .on_action(cx.listener(|v, _: &NextProposal, w, cx| v.press(Press::On, w, cx)))
+        .on_action(cx.listener(|v, _: &LastProposal, w, cx| v.press(Press::Back, w, cx)))
+        .on_action(cx.listener(|v, _: &AcceptProposal, w, cx| v.press(Press::Accept, w, cx)))
+        .on_action(cx.listener(|v, _: &RejectProposal, w, cx| v.press(Press::Reject, w, cx)))
+        .child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(self.sheet.clone())
+                .child(proposals::layer(self.sheet.clone())),
+        )
+        .children(self.render_proposals(cx))
     }
 }
 

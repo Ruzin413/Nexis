@@ -89,7 +89,7 @@ mod spread;
 mod styles;
 mod viewing;
 
-pub use proposals::ProposalAsk;
+pub(crate) use bar::button as small_button;
 pub use refs_merge_finish::{FinishMail, MailTo, people_text};
 
 pub(crate) use design_themes::kept_fonts;
@@ -1454,7 +1454,7 @@ impl Render for DocumentView {
             .w_full()
             .child(page)
             .child(comments::CommentLayer { view: cx.entity() })
-            .child(proposals::ProposalLayer { view: cx.entity() })
+            .child(proposals::layer(cx.entity()))
             .children(menu);
         let page = div()
             .flex()

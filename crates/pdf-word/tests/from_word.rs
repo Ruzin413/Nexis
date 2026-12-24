@@ -272,3 +272,22 @@ fn no_text_vanishes() {
         assert!(letters.is_empty() || repeated, "{name}: {letters:?}");
     }
 }
+
+#[test]
+fn nepali_letters_ask_for_their_font() {
+    let doc = made("nepalinotes");
+    let mut count = 0;
+    for paragraph in doc.body().iter().filter_map(|id| doc.paragraph(*id)) {
+        let mut from = 0;
+        for span in &paragraph.text.spans {
+            let text = &paragraph.text.text[from..from + span.len];
+            from += span.len;
+            if text.chars().any(|c| ('\u{900}'..='\u{97F}').contains(&c)) {
+                // Without it Word shows them in a font of its own choice.
+                assert_eq!(span.format.complex, Some(true), "{text}");
+                count += 1;
+            }
+        }
+    }
+    assert!(count > 0);
+}

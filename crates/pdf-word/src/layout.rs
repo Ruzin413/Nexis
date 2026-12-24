@@ -1,10 +1,10 @@
 //! What lies on a page: lines of text, tables and pictures, in columns.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::grid::{self, Grid, GridCell};
-use crate::page::{Area, Extras, Letter, Look, Piece, Rule, Sheet, Shown, turned};
+use crate::page::{Area, Extras, Letter, Look, Piece, Rule, Sheet, Shown, is_pale, turned};
 
 /// The room at the sides of a cell that Word leaves, in points.
 pub const MARGIN: f32 = 5.4;
@@ -51,6 +51,8 @@ pub struct Line {
     pub over: Option<Rule>,
     /// The colour of a band behind it.
     pub fill: Option<u32>,
+    /// How much wider it counts than it is, for what stands beside it.
+    pub aside: f32,
 }
 
 /// Text in a frame.
@@ -442,10 +444,15 @@ pub fn parts(mut sheet: Sheet) -> Parts {
         turn: 0,
     });
     let turned = turned_text(&sheet, &looks).into_iter();
-    let turned = turned.map(|boxed| Float {
-        thing: Thing::Boxed(boxed),
-        is_behind: false,
-        on_page: true,
+    let turned = turned.map(|boxed| {
+        let mut runs = boxed.lines.iter().flat_map(|line| &line.chunks);
+        let look = runs.next().and_then(|chunk| chunk.runs.first());
+        let is_stamp = look.is_some_and(|run| run.look.size >= 30.0 && is_pale(run.look.color));
+        Float {
+            thing: Thing::Boxed(boxed),
+            is_behind: is_stamp,
+            on_page: true,
+        }
     });
     let mut fixed: Vec<Float> = turned.collect();
     // So have ornaments that reach the edge of the paper.
@@ -478,13 +485,13 @@ pub fn parts(mut sheet: Sheet) -> Parts {
         line.rule = own.min_by(|a, b| a.at.total_cmp(&b.at)).copied();
         let middle = line.y - line.size * 0.3;
         let behind = sheet.fills.iter().rev().find(|(fill, color)| {
-            *color != 0xFF_FFFF
-                && fill.width() > half
+            (fill.width() > half || *color == 0xFF_FFFF)
                 && fill.x0 < area.x0 + 1.0
                 && fill.x1 > area.x1 - 1.0
                 && (fill.y0..=fill.y1).contains(&middle)
         });
-        line.fill = behind.map(|fill| fill.1);
+        let color = behind.map(|fill| fill.1);
+        line.fill = color.filter(|color| *color != 0xFF_FFFF);
     }
     // A line stands below one text only.
     for index in 1..lines.len() {
@@ -678,6 +685,7 @@ pub fn lines(mut chunks: Vec<Chunk>) -> Vec<Line> {
                 rule: None,
                 over: None,
                 fill: None,
+                aside: 0.0,
             }),
         }
     }
@@ -720,6 +728,53 @@ impl Cover {
     }
 }
 
+/// A part of a line, a table or a picture.
+struct Item {
+    area: Area,
+    block: usize,
+}
+
+/// The columns of a page with two texts beside one another whose lines do not
+/// stand at the same heights, as in a curriculum vitae: their lines may be
+/// short, and have gaps.
+fn two_sides(items: &[Item], cover: &Cover, width: f32, rules: &[Rule]) -> Option<[(f32, f32); 2]> {
+    let (first, last) = (cover.0.first()?, cover.0.last()?);
+    let gaps = cover.0.windows(2).map(|pair| (pair[0].1, pair[1].0));
+    let is_wide = |gap: &(f32, f32)| {
+        gap.1 - gap.0 >= 12.0 && gap.0 - first.0 > width * 0.15 && last.1 - gap.1 > width * 0.15
+    };
+    let gap = gaps
+        .filter(is_wide)
+        .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))?;
+    let mut blocks = [BTreeSet::new(), BTreeSet::new()];
+    let mut areas: [Option<Area>; 2] = [None; 2];
+    let mut ends: [Vec<f32>; 2] = [Vec::new(), Vec::new()];
+    for item in items {
+        let side = usize::from(item.area.x0 > gap.0);
+        blocks[side].insert(item.block);
+        ends[side].push(item.area.y1);
+        areas[side] = Some(areas[side].map_or(item.area, |area| area.join(&item.area)));
+    }
+    let [Some(left), Some(right)] = areas else {
+        return None;
+    };
+    let common = left.y1.min(right.y1) - left.y0.max(right.y0);
+    // Rows of a table stand at about the same heights.
+    let is_level = |end: &&f32| ends[1].iter().any(|other| (*end - other).abs() < 2.5);
+    let is_table = ends[0].iter().filter(is_level).count() * 3 > ends[0].len() * 2;
+    let shared = blocks[0].intersection(&blocks[1]).count();
+    let across = rules.iter().filter(|rule| {
+        rule.from < gap.0 && rule.to > gap.1 && (left.y0..left.y1).contains(&rule.at)
+    });
+    let is_table = is_table || across.count() > 1;
+    let least = blocks[0].len().min(blocks[1].len());
+    let is_two = least >= 5
+        && !is_table
+        && shared * 2 < least
+        && common > left.height().min(right.height()) * 0.6;
+    is_two.then_some([(first.0, gap.0), (gap.1, last.1)])
+}
+
 /// Divides the page into parts with columns, and finds tables without lines.
 pub fn bands(parts: Parts) -> Vec<Band> {
     let Parts {
@@ -732,11 +787,6 @@ pub fn bands(parts: Parts) -> Vec<Band> {
         rules,
         ..
     } = parts;
-    // Parts of lines, tables and pictures from top to bottom.
-    struct Item {
-        area: Area,
-        block: usize,
-    }
     let mut blocks: Vec<Block> = Vec::new();
     blocks.extend(lines.into_iter().map(Block::Line));
     blocks.extend(
@@ -791,7 +841,8 @@ pub fn bands(parts: Parts) -> Vec<Band> {
         while end > start && end < items.len() && items[end].block == items[end - 1].block {
             end -= 1;
         }
-        let is_columns = cover.0.len() > 1 && cover.0.len() <= 6 && {
+        let sides = two_sides(&items[start..end], &cover, width, &rules);
+        let is_columns = sides.is_none() && cover.0.len() > 1 && cover.0.len() <= 6 && {
             cover.0.iter().all(|&(x0, x1)| {
                 let own = items[start..end]
                     .iter()
@@ -803,6 +854,9 @@ pub fn bands(parts: Parts) -> Vec<Band> {
         };
         if is_columns {
             found.push((items[start].block..items[end - 1].block + 1, cover.0));
+            start = end;
+        } else if let Some(sides) = sides {
+            found.push((items[start].block..items[end - 1].block + 1, sides.to_vec()));
             start = end;
         } else {
             let block = items[start].block;
@@ -851,6 +905,9 @@ pub fn bands(parts: Parts) -> Vec<Band> {
                         to.extend(self::lines(own).into_iter().map(|mut own| {
                             own.fill = line.fill;
                             own.rule = line.rule.filter(|_| is_one);
+                            if own.rule.is_none() && own.chunks.len() == 1 {
+                                own.rule = rule_below(&own, &rules);
+                            }
                             Block::Line(own)
                         }));
                     }
@@ -871,6 +928,17 @@ pub fn bands(parts: Parts) -> Vec<Band> {
     }
     finish(&mut single, &mut out);
     out
+}
+
+/// The line below a heading in a column, longer than the text itself.
+fn rule_below(line: &Line, rules: &[Rule]) -> Option<Rule> {
+    let near = line.size * 0.28..line.size * 1.2;
+    let mut own = rules.iter().filter(|rule| {
+        (rule.from - line.x0).abs() < 4.0
+            && rule.to - rule.from > ((line.x1 - line.x0) * 1.15).max(80.0)
+            && near.contains(&(rule.at - line.y))
+    });
+    own.next().copied()
 }
 
 /// Makes tables of lines whose parts stand below one another.
@@ -1158,6 +1226,7 @@ fn aligned_table(
         shown: Vec::new(),
     };
     // A text that had one line keeps it where the columns stand close.
-    table.margin = margin_of(&table);
+    // Other letters are a little wider.
+    table.margin = (margin_of(&table) - 0.9).max(0.0);
     table
 }

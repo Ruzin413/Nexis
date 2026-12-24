@@ -162,7 +162,12 @@ fn right_edge(lines: &[Line], (left, right): (f32, f32)) -> f32 {
     // The words that did not fit say how far the edge may be at most.
     let ends = lines.windows(2).map(|pair| pair[0].x1 + needed(&pair[1]));
     let most = ends.fold(f32::MAX, f32::min);
-    if count < 3 || most > right - 2.0 || most < edge || edge < left + (right - left) * 0.45 {
+    // Short lines that end long before the column does are each their own, as
+    // in an address.
+    let aside = lines[0].aside;
+    let share = if count < 6 { 0.6 } else { 0.45 };
+    let is_short = edge - aside < left + (right - aside - left) * share;
+    if count < 3 || most > right - 2.0 || most < edge || is_short {
         return right;
     }
     // Mostly the text is as far from both sides.
@@ -229,6 +234,13 @@ fn goes_on(
     // Lines to write on are each their own.
     let is_open = [above, line].iter().any(|line| ends_open(line));
     if is_open || ends_with_page(above) || above.fill != line.fill {
+        return false;
+    }
+    // Parts far from one another, as two addresses side by side, are lines
+    // with tabs. The label of a list stands apart as well.
+    let is_number = |line: &Line| line.chunks[0].text().chars().count() <= 3;
+    let is_first = index == start + 1 && (label.is_some() || is_number(above));
+    if has_gap(line) || has_gap(above) && !is_first {
         return false;
     }
     let next = lines.get(index + 1);
