@@ -429,6 +429,14 @@ impl SlidesView {
         slide.is_some()
     }
 
+    /// The slide of a card, counted as the list shows them.
+    pub fn proposal_slide(&self, card: u64) -> Option<usize> {
+        let p = self.proposed.as_ref()?;
+        let card = p.cards.iter().find(|c| c.card == card)?;
+        let pres = p.editor.presentation();
+        card.slides.iter().find_map(|id| pres.slide_index(*id))
+    }
+
     /// Goes to the change of a card. False when it has no place here.
     pub fn show_proposal(&mut self, card: u64, cx: &mut Context<Self>) -> bool {
         let cards = self.proposed.as_ref().map(|p| &p.cards);

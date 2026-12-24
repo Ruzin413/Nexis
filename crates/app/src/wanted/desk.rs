@@ -994,7 +994,7 @@ impl Desk {
     }
 
     /// Enter is the blue button.
-    pub(super) fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.words.focus_handle(cx).is_focused(window) || self.has_words(cx) {
             return self.use_words(cx);
         }

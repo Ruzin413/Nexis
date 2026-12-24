@@ -14,10 +14,12 @@ use gpui::{
 };
 
 use crate::ai_web::WebState;
+use crate::chat_large::Large;
 pub use crate::chat_rules::RulesState;
 use crate::controls::{icon_button, muted, small_button};
 use crate::icons::icon;
 use crate::markdown::{self, Block};
+use crate::names::Named;
 use crate::prompt::{Prompt, Submitted};
 use crate::theme::{self, rgb};
 
@@ -105,6 +107,8 @@ pub struct Card {
     pub id: u64,
     /// What it does, such as "Set Sales!A1:B4".
     pub title: SharedString,
+    /// Where it is, such as "slide 4"; empty where nothing tells.
+    pub place: SharedString,
     pub rows: Vec<CardRow>,
     /// Changed places not listed in `rows`.
     pub more: usize,
@@ -212,7 +216,7 @@ pub enum ChatEvent {
     Reject(u64),
     AcceptAll,
     RejectAll,
-    /// The card was clicked: show its cells.
+    /// The title of the card was clicked: show its place.
     ShowCard(u64),
     /// These are the instructions of the document now.
     SaveRules(String),
@@ -262,6 +266,8 @@ pub struct Chat {
     below: Option<(AnyView, FocusHandle)>,
     /// It has just come.
     below_is_new: bool,
+    /// The picture shown over the window.
+    pub(crate) large: Option<Large>,
 }
 
 impl EventEmitter<ChatEvent> for Chat {}
@@ -303,6 +309,7 @@ impl Chat {
             unfolded: HashSet::new(),
             below: None,
             below_is_new: false,
+            large: None,
         }
     }
 
@@ -348,6 +355,9 @@ impl Chat {
         let last = now.saturating_sub(1);
         // A shorter one is another conversation, or a request sent again.
         self.unfolded.retain(|&i| i < now && before <= now);
+        if now < before {
+            self.large = None;
+        }
         self.read.resize(now, None);
         for i in 0..now {
             let same = old.entries.get(i) == Some(&self.state.entries[i]);
@@ -554,8 +564,8 @@ impl Chat {
                 })
             }
             Entry::Searched { words, pages } => self.searched(words, pages),
-            Entry::Card(card) => self.card(card, cx),
-            Entry::Drawing(d) => div().child(drawing(d)),
+            Entry::Card(card) => self.card(index, card, cx),
+            Entry::Drawing(d) => div().child(self.picture(index, d, cx)),
             Entry::Remember { id, rule, kept } => self.remember(*id, rule, *kept, cx),
         }
     }
@@ -620,7 +630,38 @@ impl Chat {
             })
     }
 
-    fn card(&self, card: &Card, cx: &mut Context<Self>) -> Div {
+    /// A picture; a click shows it larger, and goes nowhere.
+    fn picture(&self, at: usize, d: &Drawing, cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
+            .id(("chat-picture", at))
+            .named("Show the picture larger")
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.85))
+            .child(drawing(d))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_large(at, window, cx)))
+    }
+
+    /// What a card does. A click on it goes to its place, as it says.
+    fn card_title(&self, card: &Card, cx: &mut Context<Self>) -> Stateful<Div> {
+        let id = card.id;
+        let to = match card.place.is_empty() {
+            true => SharedString::from("Go to its place"),
+            false => format!("Go to {}", card.place).into(),
+        };
+        div()
+            .id(("card-title", id))
+            .named(to.clone())
+            .flex_1()
+            .min_w_0()
+            .cursor_pointer()
+            .hover(|s| s.underline().text_color(rgb(theme::FOCUS)))
+            .tooltip(crate::shell::ribbon::tip(to, "", ""))
+            // A long one goes on in the next line.
+            .child(card.title.clone())
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::ShowCard(id))))
+    }
+
+    fn card(&self, at: usize, card: &Card, cx: &mut Context<Self>) -> Div {
         let id = card.id;
         let rows = card.rows.iter().map(|row| {
             // A cell with a name has a line of its own for it.
@@ -724,9 +765,6 @@ impl Chat {
                     false => theme::SURFACE,
                 }))
                 .when(looked_at, |d| d.border_l_4())
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(theme::PROPOSED_FILL)))
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::ShowCard(id))))
                 .child(
                     div()
                         .flex()
@@ -734,10 +772,9 @@ impl Chat {
                         .gap_2()
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(div().flex_none().child(icon("table", 14., theme::PROPOSED)))
-                        // A long one goes on in the next line.
-                        .child(div().flex_1().min_w_0().child(card.title.clone())),
+                        .child(self.card_title(card, cx)),
                 )
-                .children(card.picture.as_ref().map(drawing))
+                .children(card.picture.as_ref().map(|d| self.picture(at, d, cx)))
                 .children(rows)
                 .when(card.more > 0, |d| {
                     d.child(
@@ -886,6 +923,12 @@ impl Chat {
         )
     }
 
+    /// Little room: the box for the question is low, and a card has the rest
+    /// for itself.
+    fn is_tight(&self) -> bool {
+        self.high < TIGHT || (self.below.is_some() && self.high < ROOMY)
+    }
+
     /// Questions to the user above the box: they scroll when there is not
     /// room for all of them, and the box below stays in reach.
     /// Where there is little room they take that of the conversation, until
@@ -1000,7 +1043,7 @@ impl Chat {
                     cx.notify();
                 }
             }));
-        if high < TIGHT {
+        if self.is_tight() {
             // The question and its button in one line, the rest below.
             return div()
                 .m_1()
@@ -1193,11 +1236,13 @@ impl Chat {
 const LOW: f32 = 440.;
 /// Below this everything around the question gives way to the conversation.
 const TIGHT: f32 = 360.;
+/// From here on a card above the question leaves room for the conversation.
+const ROOMY: f32 = 640.;
 
 /// How high the box for the question gets before it scrolls, in a chat so
 /// high.
-fn question_height(chat: f32) -> f32 {
-    match chat < TIGHT {
+fn question_height(chat: f32, tight: bool) -> f32 {
+    match tight {
         true => ((chat - 110.) * 0.35).clamp(22., 60.),
         false => ((chat - 130.) * 0.5).clamp(44., 180.),
     }
@@ -1249,7 +1294,7 @@ impl Render for Chat {
         // In a low chat the question box takes less, so that something of
         // the conversation stays in sight.
         let high = self.high;
-        let most = question_height(high);
+        let most = question_height(high, self.is_tight());
         if self.question_most != most {
             self.question_most = most;
             self.prompt.update(cx, |p, cx| p.set_most(Some(most), cx));
@@ -1319,6 +1364,7 @@ impl Render for Chat {
             .bg(rgb(theme::PANEL))
             .text_size(px(13.))
             .child(measure)
+            .children(self.large_view(window, cx))
             .child(
                 div()
                     .flex()
@@ -1337,7 +1383,7 @@ impl Render for Chat {
                     )
                     .child(buttons),
             );
-        let alone = high < TIGHT;
+        let alone = self.is_tight();
         let asked = match self.mode {
             Mode::Chat => self.asked(alone, cx),
             _ => None,
@@ -1370,14 +1416,17 @@ mod tests {
     #[test]
     fn the_question_leaves_room_for_the_conversation() {
         // As always in a window of ordinary size, one line at the least.
-        assert_eq!(question_height(800.), 180.);
-        assert_eq!(question_height(300.), 60.);
-        assert_eq!(question_height(150.), 22.);
+        assert_eq!(question_height(800., false), 180.);
+        assert_eq!(question_height(300., true), 60.);
+        assert_eq!(question_height(150., true), 22.);
         // The title and what is around the question: something is left at
         // every height a window can have.
         for high in [170., 200., 300., 359., 360., 560.] {
             let around = if high < TIGHT { 36. + 44. } else { 36. + 110. };
-            assert!(high - around - question_height(high) >= 60., "{high}");
+            assert!(
+                high - around - question_height(high, high < TIGHT) >= 60.,
+                "{high}"
+            );
         }
     }
 }

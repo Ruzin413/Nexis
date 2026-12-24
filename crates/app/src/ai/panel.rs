@@ -18,10 +18,10 @@ use ed_ui::ai_settings::{
     SettingsState, SignInState, TestState,
 };
 use ed_ui::ai_web::WebChange;
-use ed_ui::chat::{Chat, ChatEvent, ChatOffer, RulesState, SwitchRow};
+use ed_ui::chat::{Chat, ChatEvent, ChatOffer, Entry, RulesState, SwitchRow};
 use ed_ui::settings::Section;
 use ed_ui::{Kind, Shell, ShellEvent};
-use gpui::{Context, Entity, Subscription, Task, WeakEntity, Window};
+use gpui::{App, Context, Entity, Subscription, Task, WeakEntity, Window};
 
 use super::convo::{CONTINUE, Conversation};
 use super::designing::{self, Making};
@@ -956,6 +956,37 @@ impl Assistant {
         Ok(())
     }
 
+    /// Where a card's change is, in words for "Go to ...".
+    fn card_place(&self, card: u64, cx: &App) -> String {
+        match self.kind {
+            Kind::Excel => {
+                let Some((sheet, r)) = self.excel.convo.review.area(card) else {
+                    return String::new();
+                };
+                let cell = ed_grid::nav::cell_name(ed_model::sheet::CellRef {
+                    row: r.top,
+                    col: r.left,
+                });
+                let book = self.sheet.read(cx).book();
+                match book.workbook().sheets.get(sheet) {
+                    Some(s) if book.sheet_count() > 1 => format!("{cell} in {}", s.name),
+                    _ => cell,
+                }
+            }
+            Kind::Presentation => {
+                let deck = self.deck.read(cx);
+                let there = || {
+                    let pres = deck.editor().presentation();
+                    let places = self.slides.convo.slides_review.places(card);
+                    places.into_iter().find_map(|s| pres.slide_index(s))
+                };
+                let number = deck.proposal_slide(card).or_else(there);
+                number.map_or(String::new(), |n| format!("slide {}", n + 1))
+            }
+            Kind::Word | Kind::Pdf => String::new(),
+        }
+    }
+
     /// Goes to what a card changes.
     fn show_card(&mut self, card: u64, window: &mut Window, cx: &mut Context<Self>) {
         match self.kind {
@@ -1688,6 +1719,11 @@ impl Assistant {
             Kind::Word | Kind::Presentation | Kind::Pdf => None,
         };
         let mut state = self.slot().convo.view(&model);
+        for entry in &mut state.entries {
+            if let Entry::Card(card) = entry {
+                card.place = self.card_place(card.id, cx).into();
+            }
+        }
         state.offer = offer;
         state.rules = self.rules_state();
         let here = self.slot().web;
