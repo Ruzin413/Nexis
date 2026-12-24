@@ -585,17 +585,18 @@ pub fn lay_out<S: Shaper>(
 }
 
 /// Whether a letter is in the font for complex scripts, `before` saying it of
-/// the one before: PowerPoint has spaces, digits and signs in the font of the
-/// word before them.
-pub(crate) fn goes_complex(c: char, before: bool) -> bool {
-    is_complex(c, before) || before && !c.is_alphabetic()
+/// the one before. PowerPoint has spaces in the font of the word before them;
+/// digits and signs only in a run whose language is written in Devanagari, as
+/// it marks what is typed into it.
+pub(crate) fn goes_complex(c: char, before: bool, is_marked: bool) -> bool {
+    is_complex(c, before) || before && c == ' ' || is_marked && !c.is_alphabetic()
 }
 
-/// Signs at the start of a paragraph go with its first word.
-pub(crate) fn starts_complex(text: &str) -> bool {
-    let is_letter = |c: &char| c.is_alphabetic() || is_complex(*c, false);
-    let word = text.chars().find(is_letter);
-    word.is_some_and(|c| is_complex(c, false))
+/// Whether the language of a run is one written in Devanagari.
+pub(crate) fn is_marked(format: &CharFormat) -> bool {
+    let tag = format.language.as_deref().unwrap_or_default();
+    let tag = tag.split(['-', '_']).next().unwrap_or_default();
+    ["ne", "hi", "mr", "sa", "mai", "bho", "new", "kok", "doi"].contains(&tag)
 }
 
 struct Built {
@@ -638,11 +639,12 @@ fn build_runs<S: Shaper>(
     };
     let mut at = 0;
     let mut object = 0;
-    let mut complex = starts_complex(text);
+    let mut complex = false;
     let mut first: Option<(RunStyle, Paint)> = None;
     for span in &p.text.spans {
         let end = (at + span.len).min(text.len());
         let eff = char_of(&span.format);
+        let is_marked = is_marked(&span.format);
         let latin = scaled(style_of(shaper, fonts, &eff, false));
         let cs = scaled(style_of(shaper, fonts, &eff, true));
         if first.is_none() {
@@ -680,7 +682,7 @@ fn build_runs<S: Shaper>(
                 piece_start = i + OBJECT.len_utf8();
                 continue;
             }
-            complex = goes_complex(ch, complex);
+            complex = goes_complex(ch, complex, is_marked);
             match piece_complex {
                 Some(pc) if pc == complex => {}
                 Some(pc) => {

@@ -1,12 +1,12 @@
 //! Fonts of Nepali text: PowerPoint shows it in the font for complex scripts
 //! only, whatever the Latin one is.
 
-use ed_model::doc::FontRef;
+use ed_model::doc::{CharFormat, FontRef};
 use ed_model::slides::{ShapeId, TextLoc};
 use ed_text::FakeShaper;
 
 use super::*;
-use crate::text::{goes_complex, starts_complex};
+use crate::text::{goes_complex, is_marked};
 
 const DATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../pptx/tests/data/");
 const TEXT: &str = "Class 8 का १२ students";
@@ -92,13 +92,18 @@ fn the_font_box_shows_the_font_of_the_letters() {
     assert_eq!(at(nepali, nepali), "Arial");
 }
 
-/// `text` with brackets around what is in the font for complex scripts.
-fn marked(text: &str) -> String {
+/// `text` with brackets around what is in the font for complex scripts, in
+/// runs of this language.
+fn marked(text: &str, language: &str) -> String {
+    let format = CharFormat {
+        language: Some(language.into()),
+        ..CharFormat::default()
+    };
+    let is_marked = is_marked(&format);
     let mut out = String::new();
-    let mut last = false;
-    let mut complex = starts_complex(text);
+    let (mut last, mut complex) = (false, false);
     for c in text.chars() {
-        complex = goes_complex(c, complex);
+        complex = goes_complex(c, complex, is_marked);
         if complex != last {
             out.push(if complex { '<' } else { '>' });
             last = complex;
@@ -109,16 +114,15 @@ fn marked(text: &str) -> String {
 }
 
 #[test]
-fn signs_and_digits_go_with_the_word_before() {
-    // As real PowerPoint shows them.
-    for text in [
-        "<नेपाल 12, 5% राम",
-        "<नेपाल (>abc) <राम-सीता: >x",
-        "<(नेपाल) \"राम",
-        "<ठीक! 7 >km",
-        "abc 3 <नेपाल/भारत = १; >a",
-        "Class 8 <का १२ >students, <नेपाल (२०८३)।",
-    ] {
-        assert_eq!(marked(&text.replace(['<', '>'], "")), text);
-    }
+fn signs_and_digits_are_where_powerpoint_has_them() {
+    // As real PowerPoint shows them: in a run that it marked itself, and in
+    // one of a file that says nothing or English.
+    let marked = |text: &str, language| {
+        assert_eq!(marked(&text.replace(['<', '>'], ""), language), text);
+    };
+    marked("<नेपाल 12, 5% राम", "ne-NP");
+    marked("<(नेपाल) \"राम", "ne-NP");
+    marked("<नेपाल (२०८३)।", "hi-IN");
+    marked("<नेपाल >12, 5% (abc) <राम", "en-US");
+    marked("(<नेपाल>) = 7 km, <राम>-<सीता>: x 9", "");
 }
