@@ -144,7 +144,7 @@ pub use paste::{PasteMath, PasteSpecial, PasteWhat};
 pub use pivot::{PivotDone, PivotPlace};
 pub use pivot_view::{PivotPart, PivotState};
 pub use proof::{Corrector, Counts, ReviewAsk, TextPlace};
-pub use proposals::{ProposedCells, ProposedLook, Waiting};
+pub use proposals::{ProposedCells, ProposedLook, Waiting, timed};
 pub use replies::{TalkLine, set_local_time};
 pub use rule_form::RuleStart;
 pub use rules::{Bar, Effect, Icon};

@@ -22,6 +22,20 @@ use crate::paint::{Draw, Layout, RowHeights};
 use crate::view::{Hit, SheetView, theme};
 use crate::windows::Seat;
 
+/// Runs `f` and prints how long it took, when `NEXIS_TIMING` is set: for
+/// measuring in the program itself.
+pub fn timed<R>(what: &str, f: impl FnOnce() -> R) -> R {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !ON.get_or_init(|| std::env::var_os("NEXIS_TIMING").is_some()) {
+        return f();
+    }
+    let start = std::time::Instant::now();
+    let r = f();
+    let ms = start.elapsed().as_secs_f64() * 1000.0;
+    eprintln!("{what}: {ms:.2} ms");
+    r
+}
+
 /// How the sheet shows what is proposed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ProposedLook {
@@ -227,7 +241,11 @@ impl SheetView {
 
     /// The cells of a frame, with what is proposed.
     pub(crate) fn frame(&mut self, bounds: Bounds<Pixels>, window: &Window) -> Vec<Draw> {
-        self.follow_edits();
+        timed("sheet follows", || self.follow_edits());
+        timed("sheet frame", || self.shown_frame(bounds, window))
+    }
+
+    fn shown_frame(&mut self, bounds: Bounds<Pixels>, window: &Window) -> Vec<Draw> {
         self.tinted.clear();
         let Some(to) = self.proposed_sheet() else {
             return self.grid_frame(bounds, window);

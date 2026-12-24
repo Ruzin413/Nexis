@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use ed_ai_client::{ApiKey, Error, KeyNeed, ModelInfo, Provider, Wish, web_offer};
 use ed_ai_tools::{PdfRequest, Selection, WordSelection};
-use ed_grid::{SheetEvent, SheetView};
+use ed_grid::{SheetEvent, SheetView, timed};
 use ed_store::Store;
 use ed_ui::ai_limits::LimitsState;
 use ed_ui::ai_more::AiPage;
@@ -1057,7 +1057,7 @@ impl Assistant {
         }
         self.word_shown = now;
         let waiting = match self.document.read(cx).word() {
-            Some(e) => self.word.convo.word_review.waiting(e.doc()),
+            Some(e) => timed("word copy", || self.word.convo.word_review.waiting(e.doc())),
             None => None,
         };
         self.document
@@ -1080,7 +1080,8 @@ impl Assistant {
             return;
         }
         self.sheet_shown = now;
-        let waiting = self.excel.convo.review.waiting(self.sheet.read(cx).book());
+        let book = self.sheet.read(cx).book();
+        let waiting = timed("second book", || self.excel.convo.review.waiting(book));
         self.sheet.update(cx, |v, cx| v.set_proposals(waiting, cx));
     }
 
@@ -1113,7 +1114,8 @@ impl Assistant {
         }
         self.slides_shown = now;
         let pres = self.deck.read(cx).editor().presentation();
-        let waiting = self.slides.convo.slides_review.waiting(pres);
+        let review = &self.slides.convo.slides_review;
+        let waiting = timed("second slides", || review.waiting(pres));
         self.deck.update(cx, |v, cx| v.set_proposals(waiting, cx));
     }
 
