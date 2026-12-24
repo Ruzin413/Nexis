@@ -584,6 +584,20 @@ pub fn lay_out<S: Shaper>(
     }
 }
 
+/// Whether a letter is in the font for complex scripts, `before` saying it of
+/// the one before: PowerPoint has spaces, digits and signs in the font of the
+/// word before them.
+pub(crate) fn goes_complex(c: char, before: bool) -> bool {
+    is_complex(c, before) || before && !c.is_alphabetic()
+}
+
+/// Signs at the start of a paragraph go with its first word.
+pub(crate) fn starts_complex(text: &str) -> bool {
+    let is_letter = |c: &char| c.is_alphabetic() || is_complex(*c, false);
+    let word = text.chars().find(is_letter);
+    word.is_some_and(|c| is_complex(c, false))
+}
+
 struct Built {
     runs: Vec<StyledRun>,
     paints: Vec<Paint>,
@@ -624,7 +638,7 @@ fn build_runs<S: Shaper>(
     };
     let mut at = 0;
     let mut object = 0;
-    let mut complex = false;
+    let mut complex = starts_complex(text);
     let mut first: Option<(RunStyle, Paint)> = None;
     for span in &p.text.spans {
         let end = (at + span.len).min(text.len());
@@ -666,8 +680,7 @@ fn build_runs<S: Shaper>(
                 piece_start = i + OBJECT.len_utf8();
                 continue;
             }
-            // Unlike Word, PowerPoint has spaces in the font of the word before.
-            complex = is_complex(ch, complex) || complex && ch == ' ';
+            complex = goes_complex(ch, complex);
             match piece_complex {
                 Some(pc) if pc == complex => {}
                 Some(pc) => {

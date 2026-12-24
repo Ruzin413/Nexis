@@ -9,7 +9,7 @@ use ed_editor::rich::DocEditor;
 use ed_grid::Book;
 use ed_model::doc::Pos;
 use ed_model::history::Document;
-use ed_model::sheet::{Cell, CellRef, CellValue, Workbook};
+use ed_model::sheet::{Cell, CellRef, CellValue, Sheet, Workbook};
 use ed_model::sheet_ops::{Axis, SheetOp};
 use ed_model::slide_ops::SlideOp;
 use ed_model::slides::{TextBody, TextLoc};
@@ -375,6 +375,68 @@ fn suggestions_after_a_row_insert_wait_for_it() {
     assert_eq!(text(&book, 1, 0), Some(CellValue::Text("Data".into())));
     assert!(book.undo() && book.undo());
     assert_eq!(text(&book, 0, 0), Some(CellValue::Text("Data".into())));
+}
+
+/// The second book has everything that waits, calculated, and the workbook
+/// nothing of it.
+#[test]
+fn the_sheet_shows_what_waits_from_a_second_book() {
+    let mut book = Book::new();
+    book.enter(0, at(0, 0), "2").unwrap();
+    book.enter(0, at(1, 0), "=A1*10").unwrap();
+    let mut review = Review::default();
+    let new_sheet = SheetOp::AddSheet {
+        index: 1,
+        sheet: Box::new(Sheet {
+            name: "Board".into(),
+            ..Sheet::default()
+        }),
+        formulas: Vec::new(),
+    };
+    let ids = batch(
+        &mut review,
+        &book,
+        vec![
+            ("Change A1", vec![set(0, 0, "x")]),
+            ("Set C3", vec![set(2, 2, "new")]),
+            ("New sheet", vec![new_sheet]),
+        ],
+    );
+    assert_eq!(review.open_cards(), ids);
+    let waiting = review.waiting(&book).unwrap();
+    assert_eq!(
+        text(&waiting.book, 2, 2),
+        Some(CellValue::Text("new".into()))
+    );
+    // What follows from a proposal is there, too.
+    assert!(matches!(
+        text(&waiting.book, 1, 0),
+        Some(CellValue::Error(_))
+    ));
+    assert_eq!(waiting.book.sheet_count(), 2);
+    assert!(waiting.moved.is_empty());
+    let places: Vec<_> = waiting
+        .cards
+        .iter()
+        .map(|c| (c.card, c.places.clone()))
+        .collect();
+    let cell = |s: usize, r: u32, c: u32| vec![(s, ed_grid::nav::Rect::cell(at(r, c)))];
+    assert_eq!(
+        places,
+        [
+            (ids[0], cell(0, 0, 0)),
+            (ids[1], cell(0, 2, 2)),
+            (ids[2], cell(1, 0, 0))
+        ]
+    );
+    assert_eq!(text(&book, 1, 0), Some(CellValue::Number(20.0)));
+    assert_eq!((book.sheet_count(), text(&book, 2, 2)), (1, None));
+    // The accepted one is gone from the list, the others go on.
+    review.accept(ids[1], &mut book).unwrap();
+    let waiting = review.waiting(&book).unwrap();
+    assert_eq!(waiting.cards.len(), 2);
+    review.reject_all();
+    assert!(review.waiting(&book).is_none() && review.open_cards().is_empty());
 }
 
 #[test]
@@ -764,6 +826,19 @@ fn slide_changes_are_suggested_accepted_and_undone() {
     assert_eq!(card.title, "Add slide 2 “अर्को कदम”");
     let new: Vec<&str> = card.rows.iter().map(|r| r.new.as_ref()).collect();
     assert_eq!(new, ["अर्को कदम", "First step", "Second step"]);
+
+    // What waits is shown on slides of a copy, the new one too.
+    let waiting = convo.slides_review.waiting(e.presentation()).unwrap();
+    let titles: Vec<u64> = waiting.cards.iter().map(|c| c.card).collect();
+    assert_eq!(titles, ids);
+    assert_eq!(waiting.cards[0].slides, [slide]);
+    assert_eq!(waiting.cards[0].shapes, [(slide, shape)]);
+    let new = waiting.cards[1].slides[0];
+    assert_eq!(waiting.pres.slide_ids(), [slide, new]);
+    let shown = waiting.pres.slide(slide).unwrap();
+    let title = shown.find_shape(shape).unwrap().text().unwrap();
+    assert_eq!(title.to_plain(), "नेपाल (revised)");
+    assert_eq!(e.presentation(), &before);
 
     // The user changes the title: that suggestion is stale, the slide not.
     e.edit("Title", None, vec![set("मेरो नेपाल")], |_, v| v.clone())

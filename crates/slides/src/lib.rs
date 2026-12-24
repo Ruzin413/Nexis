@@ -46,6 +46,7 @@ pub mod narrate;
 pub mod outline;
 pub mod painter;
 pub mod png;
+mod proposals;
 pub mod reuse;
 pub mod scene;
 pub mod sections;
@@ -76,6 +77,8 @@ mod decks_tests;
 mod editor_tests;
 #[cfg(test)]
 mod looks_tests;
+#[cfg(test)]
+mod nepali_tests;
 #[cfg(test)]
 mod parts_tests;
 #[cfg(test)]

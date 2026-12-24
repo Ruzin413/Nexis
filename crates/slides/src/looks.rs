@@ -360,9 +360,17 @@ impl<S: Shaper> SlideEditor<S> {
         let Some((name, major, minor)) = FONT_THEMES.get(index) else {
             return Ok(());
         };
+        let nepali = [major, minor].map(|name| self.renderer.has_devanagari(name));
         self.change_theme("Theme Fonts", |t| {
             t.major.latin = major.to_string();
             t.minor.latin = minor.to_string();
+            // Else the fonts for Nepali stay.
+            if nepali[0] {
+                t.major.cs = major.to_string();
+            }
+            if nepali[1] {
+                t.minor.cs = minor.to_string();
+            }
             t.font_name = name.to_string();
         })
     }

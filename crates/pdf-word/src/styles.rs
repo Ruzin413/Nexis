@@ -563,7 +563,9 @@ pub fn styles(placed: &[Placed], outline: &[Outline], tagged: &HashMap<i64, u8>)
             if aligns.most() == Some(true) {
                 align = Align::Center;
             }
-            before = points(&befores).unwrap_or(0.0);
+            // What is far below something else is so only there.
+            let most = (look.size * 2.5).max(36.0);
+            before = points(&befores).filter(|gap| *gap <= most).unwrap_or(0.0);
         }
         let family = if role == Role::Body {
             look.size = sizes.plain / 2.0;

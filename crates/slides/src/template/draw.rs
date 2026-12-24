@@ -1054,12 +1054,33 @@ impl<'s> Draw<'s> {
         if got >= 0.67 {
             return ink;
         }
-        let (x, y, w, h) = at;
-        let panel = Paint::fill(c("back@88"), "Behind the text");
-        let corner = self.style.look.corner;
-        self.rect((x - 16.0, y - 10.0, w + 32.0, h + 20.0), corner, panel);
+        let (panel, area, ink) = self.band(at);
+        self.rect(area, 0.0, panel);
         self.behind.push(at);
-        c("tx1")
+        ink
+    }
+
+    /// What quiets the page behind a text: over the whole width in the color
+    /// of the page, fading out above and below, so that it cuts through no
+    /// ornament. With its place and the letters for it.
+    fn band(&self, (_, y, _, h): Box4) -> (Paint<'static>, Box4, Spec) {
+        let page = match &self.page {
+            Fill::One(color) => color.see_through(100),
+            _ => c("back"),
+        };
+        let fade = 56.0;
+        let high = h + 2.0 * fade;
+        let end = (fade / high * 100.0).round() as u32;
+        let see = |percent: u32| page.see_through(percent);
+        let stops = vec![
+            (0, see(0)),
+            (end, see(88)),
+            (100 - end, see(88)),
+            (100, see(0)),
+        ];
+        let paint = Paint::fill(Fill::Along(90.0, stops), "Behind the text");
+        let area = (0.0, y - fade, self.style.size.0, high);
+        (paint, area, self.style.on(page))
     }
 
     /// The accents as letters, or the color of text when one of them could
@@ -1135,6 +1156,24 @@ mod tests {
         let small = |x: f64| (x, 95.0, 10.0, 10.0);
         assert_eq!(d.ink(c("text"), small(95.0), 16.0, false), c("text"));
         assert_eq!(d.ink(c("text"), small(12.0), 16.0, false), c("back"));
+    }
+
+    #[test]
+    fn the_band_behind_a_text_has_no_edge() {
+        let style = style();
+        let d = Draw::new(&style, Fill::One(c("accent2")));
+        let (paint, area, ink) = d.band((200.0, 300.0, 500.0, 80.0));
+        assert_eq!((area.0, area.2), (0.0, style.size.0));
+        assert!(area.1 < 290.0 && area.1 + area.3 > 390.0);
+        let Some(Fill::Along(_, stops)) = &paint.fill else {
+            panic!()
+        };
+        // Clear at both ends and nearly full behind the text itself.
+        assert_eq!((stops[0].1.alpha, stops[3].1.alpha), (0, 0));
+        let at = |percent: u32| area.1 + area.3 * f64::from(percent) / 100.0;
+        assert!(at(stops[1].0) <= 301.0 && at(stops[2].0) >= 379.0);
+        assert!(stops[1].1.alpha > 80);
+        assert_eq!(ink, style.on(c("accent2")));
     }
 
     #[test]

@@ -146,6 +146,8 @@ pub struct Tracked {
     /// The protection is heeded: off while something is undone.
     guard: Arc<AtomicBool>,
     opened: Opened,
+    /// What was done, for a second book that follows this one.
+    ops: Option<Vec<SheetOp>>,
 }
 
 /// A sheet added, removed or moved: what a file needs to follow to know
@@ -186,6 +188,9 @@ impl Document for Tracked {
         self.note(op);
         if let Some(changed) = &mut self.changed {
             changed.note(op);
+        }
+        if let Some(ops) = &mut self.ops {
+            ops.push(op.clone());
         }
         Ok(inverse)
     }
@@ -663,6 +668,7 @@ impl Book {
                 changed: None,
                 guard: Arc::default(),
                 opened: Opened::default(),
+                ops: None,
             },
             history: History::new(),
             graph: DependencyGraph::new(),
@@ -917,6 +923,20 @@ impl Book {
     /// file follows the part of this list it has not seen yet.
     pub fn sheet_moves(&self) -> &[SheetMove] {
         &self.doc.sheet_moves
+    }
+
+    /// Whether to keep what is done from now on, for [`Self::take_ops`].
+    pub(crate) fn keep_ops(&mut self, on: bool) {
+        self.doc.ops = on.then(Vec::new);
+    }
+
+    /// What was done since the last time.
+    pub(crate) fn take_ops(&mut self) -> Vec<SheetOp> {
+        self.doc
+            .ops
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
     }
 
     /// Applies operations as one undo step, all or nothing. Use

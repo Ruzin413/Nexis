@@ -288,6 +288,11 @@ impl<S: Shaper> Renderer<S> {
         &self.shaper
     }
 
+    /// Whether a font has Nepali letters itself.
+    pub(crate) fn has_devanagari(&mut self, name: &str) -> bool {
+        self.fonts.has_devanagari(&self.shaper, name)
+    }
+
     /// How many times a slide was laid out, for tests and measuring.
     pub fn laid_out(&self) -> u64 {
         self.laid_out

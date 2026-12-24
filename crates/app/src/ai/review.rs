@@ -17,8 +17,8 @@ use std::collections::{BTreeMap, HashSet};
 use ed_ai_tools::quote_sheet;
 use ed_grid::format::general_number;
 use ed_grid::nav::{Rect, cell_name, has_content};
-use ed_grid::{AcceptError, Book, PendingCell};
-use ed_model::sheet::{Cell, CellRef, CellValue, Workbook};
+use ed_grid::{AcceptError, Book, PendingCell, ProposedCells, Waiting};
+use ed_model::sheet::{Anchor, Cell, CellRef, CellValue, SheetPart, Workbook};
 use ed_model::sheet_ops::{Axis, MAX_COLS, MAX_ROWS, SheetOp, SheetTarget, SheetValue};
 use ed_model::suggest::{Inspect, Proposed, Suggestion, SuggestionId, Suggestions};
 use ed_ui::chat::{Card, CardRow, CardState, Drawing};
@@ -333,6 +333,53 @@ impl Review {
             .count()
     }
 
+    /// The cards that wait to be accepted.
+    pub fn open_cards(&self) -> Vec<u64> {
+        let open = |i: &usize| self.cards[*i].state == CardState::Pending;
+        let all = (0..self.cards.len()).filter(open);
+        all.filter(|i| self.suggestion(*i).is_some())
+            .map(|i| i as u64)
+            .collect()
+    }
+
+    /// A second book in which everything that waits and fits is accepted,
+    /// with the cells each card changes; none when nothing fits.
+    pub fn waiting(&self, book: &Book) -> Option<Waiting> {
+        let version = book.structure_version();
+        let mut second: Option<Book> = None;
+        let mut done: HashSet<(usize, SuggestionId)> = HashSet::new();
+        let (mut cards, mut moved) = (Vec::new(), Vec::new());
+        for (i, c) in self.cards.iter().enumerate() {
+            let ready = c.needs.iter().all(|n| done.contains(&(c.batch, *n)));
+            let fits = c.state == CardState::Pending && c.expected == version;
+            let Some(s) = self.suggestion(i).filter(|_| ready && fits) else {
+                continue;
+            };
+            let to = second.get_or_insert_with(|| Book::from_workbook(book.workbook().clone()));
+            let ops: Vec<&Proposed<Workbook>> = s.ops().iter().collect();
+            if to.accept_proposed(s.label(), &ops).is_err() {
+                continue;
+            }
+            done.insert((c.batch, c.id));
+            let mut places: Vec<(usize, Rect)> = Vec::new();
+            for p in s.ops() {
+                note_places(p, &mut places, &mut moved);
+            }
+            cards.push(ProposedCells {
+                card: i as u64,
+                title: c.label.clone(),
+                places,
+            });
+        }
+        let first = |c: &ProposedCells| {
+            let at = c.places.first();
+            at.map_or((usize::MAX, 0, 0), |(s, r)| (*s, r.top, r.left))
+        };
+        cards.sort_by_key(first);
+        let book = second.filter(|_| !cards.is_empty())?;
+        Some(Waiting { book, cards, moved })
+    }
+
     /// The cells to highlight in the grid, with their proposed content.
     /// Only suggestions whose positions are valid now are shown.
     pub fn pending_cells(&self, book: &Book) -> Vec<PendingCell> {
@@ -487,6 +534,103 @@ impl Review {
             state: c.state,
             message: c.message.clone().map(Into::into),
         })
+    }
+}
+
+/// Adds the cells an operation changes to those of its card, one area for
+/// each sheet, and notes sheets whose cells it moves.
+fn note_places(p: &Proposed<Workbook>, places: &mut Vec<(usize, Rect)>, moved: &mut Vec<usize>) {
+    let mut grow = |sheet: usize, r: Rect| match places.iter_mut().find(|p| p.0 == sheet) {
+        Some((_, all)) => {
+            all.top = all.top.min(r.top);
+            all.left = all.left.min(r.left);
+            all.bottom = all.bottom.max(r.bottom);
+            all.right = all.right.max(r.right);
+        }
+        None => places.push((sheet, r)),
+    };
+    let corner = Rect::cell(CellRef { row: 0, col: 0 });
+    let mut ops = vec![&p.op];
+    while let Some(op) = ops.pop() {
+        match op {
+            SheetOp::Batch(all) => ops.extend(all),
+            SheetOp::Insert {
+                sheet,
+                axis,
+                at,
+                count,
+                ..
+            }
+            | SheetOp::Delete {
+                sheet,
+                axis,
+                at,
+                count,
+                ..
+            } => {
+                moved.push(*sheet);
+                let last = at.saturating_add((*count).max(1) - 1);
+                grow(
+                    *sheet,
+                    match axis {
+                        Axis::Rows => Rect {
+                            top: *at,
+                            bottom: last.min(MAX_ROWS - 1),
+                            left: 0,
+                            right: MAX_COLS - 1,
+                        },
+                        Axis::Cols => Rect {
+                            top: 0,
+                            bottom: MAX_ROWS - 1,
+                            left: *at,
+                            right: last.min(MAX_COLS - 1),
+                        },
+                    },
+                );
+            }
+            SheetOp::AddSheet { index, sheet, .. } => {
+                let cells = sheet.cells.keys().take(1);
+                cells.for_each(|at| grow(*index, Rect::cell(*at)));
+                grow(*index, corner);
+            }
+            SheetOp::SetPart {
+                sheet,
+                part: SheetPart::Drawings(all),
+            } => {
+                // The last one is the new one.
+                let from = all.last().and_then(|d| match &d.anchor {
+                    Anchor::Cells { from, .. } | Anchor::Cell { from, .. } => Some(from.cell),
+                    Anchor::Sheet { .. } => None,
+                });
+                grow(*sheet, from.map_or(corner, Rect::cell));
+            }
+            // The last one is the new one.
+            SheetOp::ChangeTables { sheet, tables, .. } => {
+                let r = tables.last().map(|t| Rect {
+                    top: t.range.top,
+                    left: t.range.left,
+                    bottom: t.range.bottom,
+                    right: t.range.right,
+                });
+                grow(*sheet, r.unwrap_or(corner));
+            }
+            _ => {}
+        }
+    }
+    for c in &p.changes {
+        match (&c.target, c.old != c.new) {
+            (SheetTarget::Cell { sheet, at }, true) => grow(*sheet, Rect::cell(*at)),
+            (SheetTarget::Range { sheet, range }, true) => {
+                let area = Rect {
+                    top: range.top,
+                    left: range.left,
+                    bottom: range.bottom,
+                    right: range.right,
+                };
+                grow(*sheet, area);
+            }
+            _ => {}
+        }
     }
 }
 

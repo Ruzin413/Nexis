@@ -659,7 +659,9 @@ impl Drawer<'_> {
                 self.marked.push(marked);
             }
             b"EMC" => {
-                self.marked.pop();
+                if let Some(marked) = self.marked.pop() {
+                    self.show_as_drawn(&marked);
+                }
             }
             _ => {}
         }

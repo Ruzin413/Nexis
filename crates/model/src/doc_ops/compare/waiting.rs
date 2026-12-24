@@ -294,6 +294,24 @@ mod tests {
     }
 
     #[test]
+    fn copies_share_what_nobody_touched() {
+        let (old, ids) = doc(&["One", "Two", "Three"]);
+        let mut copy = old.clone();
+        copy.apply(&DocOp::insert_text(
+            Pos::new(ids[1], 0),
+            "x",
+            CharFormat::default(),
+        ))
+        .unwrap();
+        let marked_copy = copy.marked_since(&old, &[ids[1]], &by());
+        for (id, shared) in ids.iter().zip([true, false, true]) {
+            assert_eq!(old.nodes.is_shared(&copy.nodes, id), shared);
+            assert_eq!(old.nodes.is_shared(&marked_copy.nodes, id), shared);
+        }
+        assert_eq!(old.paragraph(ids[1]).unwrap().text.text, "Two");
+    }
+
+    #[test]
     fn a_new_look_is_marked_and_what_was_first_comes_back_first() {
         let (old, ids) = doc(&["First", "Second"]);
         let mut new = old.clone();

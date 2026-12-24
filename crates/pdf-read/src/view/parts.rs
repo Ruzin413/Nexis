@@ -36,7 +36,7 @@ pub struct TextPart {
     /// Drawn bolder or leaning more than the font is.
     pub made_bold: bool,
     pub made_italic: bool,
-    /// Red, green and blue; black for patterns.
+    /// Red, green and blue; black for patterns. Paler if it is transparent.
     pub color: [u8; 3],
     /// The number of the marked content that it is in, which the structure
     /// of the document refers to.
@@ -53,9 +53,18 @@ pub(super) struct Marked {
     number: Option<i64>,
     is_artifact: bool,
     actual: Option<ActualText>,
+    /// The parts and the glyphs in them that `actual` stands for, and what
+    /// each says itself.
+    drawn: Vec<(usize, usize)>,
+    own: Vec<String>,
 }
 
 impl Renderer {
+    /// Everything on a page but its text, `scale` pixels for a point.
+    pub fn drawings(&mut self, index: usize, scale: f64) -> Result<PageView, Error> {
+        self.draw(index, scale, Some((&mut Vec::new(), &mut Vec::new())))
+    }
+
     /// Takes the page at `index`, counted from 0, apart.
     pub fn parts(&mut self, index: usize) -> Result<PageParts, Error> {
         let (mut text, mut figures) = (Vec::new(), Vec::new());
@@ -116,8 +125,10 @@ impl Drawer<'_> {
             1 | 5 => &self.state.stroke,
             _ => &self.state.fill,
         };
+        let alpha = ink.alpha;
         let color = match ink.paint {
-            Paint::Color(rgb) => rgb.map(|v| (v * 255.0 + 0.5) as u8),
+            // What shows through is the paper.
+            Paint::Color(rgb) => rgb.map(|v| ((v * alpha + 1.0 - alpha) * 255.0 + 0.5) as u8),
             _ => [0; 3],
         };
         let part = TextPart {
@@ -146,6 +157,48 @@ impl Drawer<'_> {
         }
     }
 
+    /// Some files say more than they show, such as `mailto:` before an
+    /// address: then what is shown counts.
+    pub(super) fn show_as_drawn(&mut self, marked: &Marked) {
+        let (Some(actual), Some(texts)) = (&marked.actual, self.texts.as_mut()) else {
+            return;
+        };
+        // A word may be divided at the end of a line.
+        let letters = |text: &str| -> String {
+            let shown = text.chars().filter(|c| c.is_alphanumeric());
+            shown.collect()
+        };
+        let (own, whole) = (letters(&marked.own.concat()), letters(actual.text()));
+        let is_part = own.chars().count() >= 3
+            && own != whole
+            && (whole.starts_with(&own) || whole.ends_with(&own));
+        if !is_part {
+            return;
+        }
+        let glyphs: Vec<(usize, usize, &String)> = marked
+            .drawn
+            .iter()
+            .zip(&marked.own)
+            .map(|(place, own)| (place.0, place.1, own))
+            .collect();
+        for group in glyphs.chunk_by(|a, b| a.0 == b.0) {
+            let (index, first, _) = group[0];
+            let Some(run) = texts.get_mut(index).map(|part| &mut part.run) else {
+                return;
+            };
+            // Only where nothing else follows in the part.
+            if run.glyphs.len() != first + group.len() {
+                return;
+            }
+            run.text.truncate(run.glyphs[first].text.start);
+            for (glyph, (_, _, text)) in run.glyphs[first..].iter_mut().zip(group) {
+                let from = run.text.len();
+                run.text.push_str(text);
+                glyph.text = from..run.text.len();
+            }
+        }
+    }
+
     /// Adds a glyph to the text; `matrix` puts it on the page.
     pub(super) fn add_to_part(
         &mut self,
@@ -153,13 +206,26 @@ impl Drawer<'_> {
         shown: &Shown,
         matrix: Matrix,
     ) -> Result<(), Stop> {
-        let Some(part) = self.texts.as_mut().and_then(|texts| texts.last_mut()) else {
+        let Some(texts) = self.texts.as_mut() else {
+            return Ok(());
+        };
+        let index = texts.len();
+        let Some(part) = texts.last_mut() else {
             return Ok(());
         };
         let from = part.run.text.len();
-        let mut actual = self.marked.iter_mut().filter_map(|m| m.actual.as_mut());
+        let mut actual = self.marked.iter_mut().filter(|m| m.actual.is_some());
         match actual.next() {
-            Some(actual) => part.run.text.push_str(actual.take()),
+            Some(marked) => {
+                marked.drawn.push((index - 1, part.run.glyphs.len()));
+                marked.own.push(font.codes.text(shown.code).into_owned());
+                if let Some(actual) = &mut marked.actual {
+                    // The name of an icon is a command of LaTeX, no text.
+                    let text = actual.take();
+                    let is_command = text.starts_with("\\fa");
+                    part.run.text.push_str(if is_command { "" } else { text });
+                }
+            }
             None => {
                 let text = font.codes.text(shown.code);
                 let source = self.renderer.source.as_ref();

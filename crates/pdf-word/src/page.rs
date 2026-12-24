@@ -22,6 +22,15 @@ const MAX_SQUARES: usize = 80;
 /// Pages with more dots than this are drawings.
 const MAX_DOTS: usize = 500;
 
+/// A label of a drawing has at most as many letters.
+const MAX_LABEL: usize = 30;
+
+/// Whether what is written in this colour can lie behind other text.
+pub fn is_pale(color: u32) -> bool {
+    let [_, red, green, blue] = color.to_be_bytes();
+    red.min(green).min(blue) >= 0xB0
+}
+
 /// How letters look.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Look {
@@ -180,6 +189,9 @@ pub struct Shown {
     /// The pictures that stand here side by side, from left to right, if this
     /// is not one alone.
     pub beside: Vec<Shown>,
+    /// A drawing below the text with its thin lines and areas too: its words
+    /// lie on it as text.
+    pub has_all: bool,
 }
 
 #[derive(Default)]
@@ -210,6 +222,9 @@ pub struct Sheet {
     /// Figures that came into the file as a whole.
     pub figures: Vec<Area>,
     pub formulas: Vec<Formula>,
+    /// The file has a few pages only, where things on a page keep their
+    /// places whatever the text does.
+    pub is_short: bool,
 }
 
 impl Piece {
@@ -243,8 +258,10 @@ pub fn read(
     links: &[(Area, u32)],
     boxes: &[(Area, bool)],
     families: &[String],
+    is_short: bool,
 ) -> Sheet {
     let mut sheet = Sheet {
+        is_short,
         width: parts.view.width,
         height: parts.view.height,
         ..Sheet::default()
@@ -259,6 +276,7 @@ pub fn read(
         looks: HashMap::new(),
         names: HashMap::new(),
         seen: HashSet::new(),
+        doubled: HashMap::new(),
         families,
         open: None,
     };
@@ -268,12 +286,24 @@ pub fn read(
         }
     }
     reader.close(&mut sheet);
+    for (look, count) in reader.doubled {
+        let letters = sheet.pieces.iter().flat_map(|piece| &piece.letters);
+        let own = letters.filter(|letter| letter.look == look).count();
+        if let Some(look) = sheet
+            .looks
+            .get_mut(usize::from(look))
+            .filter(|_| count * 2 >= own)
+        {
+            look.bold = true;
+        }
+    }
     sheet.add_figures(&parts.figures);
     sheet.add_bullets();
     sheet.add_check_boxes(boxes);
     crate::formulas::take(&mut sheet);
     sheet.add_extras(links);
     sheet.group_drawings();
+    sheet.lift_stamps();
     sheet
 }
 
@@ -292,6 +322,8 @@ struct PieceReader<'a> {
     names: HashMap<String, Known>,
     /// Letters by place: bold text is sometimes drawn twice.
     seen: HashSet<(i32, i32, u64)>,
+    /// How many letters of a look were.
+    doubled: HashMap<u16, usize>,
     families: &'a [String],
     open: Option<Piece>,
 }
@@ -406,10 +438,14 @@ impl PieceReader<'_> {
                 (turned(x0, y0, turn), turned(x1, y1, turn))
             };
             let (left, right) = (x0.min(x1), x0.max(x1));
-            if !text.trim().is_empty() && !self.is_new(text, left, y0 + f32::from(turn) * 1e4) {
+            if !text.trim().is_empty()
+                && !self.is_new(text, left, y0 + f32::from(turn) * 1e4, size, look)
+            {
                 continue;
             }
-            if is_other && !text.trim().is_empty() && !text.chars().any(is_complex) {
+            // A name that the file gives to an icon says nothing of a width.
+            let is_letter = text.chars().count() < 4 && !text.chars().any(is_complex);
+            if is_other && is_letter && !text.trim().is_empty() {
                 let own = &sheet.looks[usize::from(look)];
                 sheet.samples.add(own, right - left, text);
             }
@@ -477,10 +513,20 @@ impl PieceReader<'_> {
         }
     }
 
-    fn is_new(&mut self, text: &str, x: f32, y: f32) -> bool {
+    /// Whether a letter was not drawn before. Some programs make large text
+    /// bold by drawing it again a little to the right.
+    fn is_new(&mut self, text: &str, x: f32, y: f32, size: f32, look: u16) -> bool {
         use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
         let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one(text);
-        self.seen.insert(((x * 4.0) as i32, (y * 4.0) as i32, hash))
+        let (x, y) = ((x * 4.0) as i32, (y * 4.0) as i32);
+        if size >= 12.0 {
+            let far = (size * 0.12).min(8.0) as i32;
+            if (1..=far).any(|dx| self.seen.contains(&(x - dx, y, hash))) {
+                *self.doubled.entry(look).or_default() += 1;
+                return false;
+            }
+        }
+        self.seen.insert((x, y, hash))
     }
 }
 
@@ -613,6 +659,7 @@ impl Sheet {
                 text: String::new(),
                 is_under: false,
                 beside: Vec::new(),
+                has_all: false,
             });
         }
     }
@@ -641,7 +688,7 @@ impl Sheet {
                 color,
             });
         } else if w > MAX_RULE && h > MAX_RULE {
-            if w * h < self.width * self.height * 0.8 {
+            if w < self.width * 0.97 || h < self.height * 0.97 {
                 self.fills.push((area, color));
             } else {
                 // What lay below it is hidden.
@@ -709,6 +756,12 @@ impl Sheet {
                 }
             }
             (None, true, Some(area)) if corners.len() <= 5 => self.add_area(area, color),
+            // A line with square or slanted ends, or one of short dashes.
+            (None, _, Some(area)) if is_thin(area) => {
+                for part in thin_parts(cmds, area) {
+                    self.add_area(part, color);
+                }
+            }
             (None, true, Some(_)) if rectangles(cmds).is_some() => {
                 for area in rectangles(cmds).unwrap_or_default() {
                     self.add_area(area, color);
@@ -765,6 +818,7 @@ impl Sheet {
                         text: String::new(),
                         is_under: false,
                         beside: Vec::new(),
+                        has_all: false,
                     });
                 }
             }
@@ -793,6 +847,7 @@ impl Sheet {
                     text: String::new(),
                     is_under: false,
                     beside: Vec::new(),
+                    has_all: false,
                 });
                 continue;
             };
@@ -910,15 +965,34 @@ impl Sheet {
     }
 
     /// Drawings that tables or many lines of text go over.
-    fn split_under(&self, groups: &mut Vec<Area>, grids: &[crate::grid::Grid]) -> Vec<Area> {
-        let is_under = |area: &Area| {
-            let (mut beyond, mut in_table, mut inside) = (0, 0, 0);
+    ///
+    /// A few shapes around words are no drawing with labels either, but a box
+    /// or a card. `shapes` are the middles of all that is drawn. The labels of
+    /// a chart keep their places on the page, and small frames around a word
+    /// are left out, for the word does not stay in them.
+    fn split_under(
+        &mut self,
+        groups: &mut Vec<Area>,
+        grids: &[crate::grid::Grid],
+        shapes: &[(f32, f32)],
+        charts: &mut Vec<Area>,
+    ) -> Vec<Area> {
+        let mut frames: Vec<Area> = Vec::new();
+        let is_light = |piece: &Piece| {
+            let look = self.looks.get(usize::from(piece.letters[0].look));
+            look.is_some_and(|look| !is_readable(look.color, 0xFF_FFFF))
+        };
+        let mut is_under = |area: &Area| {
+            let (mut beyond, mut in_table, mut inside, mut long) = (0, 0, 0, 0);
+            let mut has_light = false;
             for piece in &self.pieces {
                 let (x, y) = ((piece.x0 + piece.x1) / 2.0, piece.y - piece.size * 0.3);
                 if !area.contains(x, y) {
                     continue;
                 }
                 inside += piece.letters.len();
+                has_light |= is_light(piece);
+                long += usize::from(piece.letters.len() > 25);
                 let goes_out = piece.x0 < area.x0 - 6.0 || piece.x1 > area.x1 + 6.0;
                 beyond += usize::from(goes_out && piece.letters.len() > 20);
                 // Boxes in a drawing may look like a table, but end with it.
@@ -928,10 +1002,30 @@ impl Sheet {
                         && (own.width() > area.width() + 8.0 || own.height() > area.height() * 1.5)
                 }));
             }
-            beyond >= 3 || in_table >= 3 || inside > 350
+            let fills = self.fills.iter().filter(|fill| fill.1 != 0xFF_FFFF);
+            let fills = fills.map(|(own, _)| ((own.x0 + own.x1) / 2.0, (own.y0 + own.y1) / 2.0));
+            let shapes = shapes.iter().copied().chain(fills);
+            let count = shapes.filter(|own| area.contains(own.0, own.1)).count();
+            let is_card = count <= 6 && inside >= 8
+                || inside >= count * 12 && inside >= 20
+                || long >= 3 && inside >= count * 6;
+            let is_ground = beyond >= 3 || in_table >= 3 || inside > 350;
+            let is_chart = is_card && !is_ground && count > 6 && long < 3;
+            if is_chart && !self.is_short {
+                // Its words are labels, and stay in the picture.
+                return false;
+            }
+            if is_chart {
+                charts.push(*area);
+            } else if is_card && !is_ground && count <= 6 && area.height() < 45.0 && !has_light {
+                frames.push(*area);
+            }
+            is_ground || is_card
         };
-        let (under, rest) = groups.drain(..).partition(is_under);
+        let (mut under, rest): (Vec<Area>, Vec<Area>) =
+            groups.drain(..).partition(|area| is_under(area));
         *groups = rest;
+        under.retain(|area| !frames.contains(area) && !charts.contains(area));
         under
     }
 
@@ -1173,6 +1267,40 @@ impl Sheet {
         }
     }
 
+    /// Large pale words over other text, such as DRAFT, are no part of it.
+    fn lift_stamps(&mut self) {
+        let is_stamp = |piece: &Piece| {
+            let look = self.looks.get(usize::from(piece.letters[0].look));
+            let is_pale = look.is_some_and(|look| look.size >= 36.0 && is_pale(look.color));
+            let own = Area {
+                y0: piece.y - piece.size * 0.7,
+                y1: piece.y,
+                ..piece.area()
+            };
+            let others = self.pieces.iter().filter(|other| {
+                other.size < piece.size * 0.6
+                    && own.contains((other.x0 + other.x1) / 2.0, other.y - other.size * 0.3)
+            });
+            is_pale && others.take(2).count() == 2
+        };
+        let stamps: Vec<bool> = self.pieces.iter().map(is_stamp).collect();
+        let mut stamps = stamps.into_iter();
+        let mut lifted: Vec<Piece> = self
+            .pieces
+            .extract_if(.., |_| stamps.next().unwrap_or(false))
+            .collect();
+        self.turned.append(&mut lifted);
+    }
+
+    /// Whether a drawing has a few short texts in it or at its sides, and no
+    /// long ones.
+    fn has_labels(&self, area: &Area) -> bool {
+        let own = self.pieces.iter();
+        let own = own.filter(|piece| area.touches(&piece.area(), 4.0));
+        let lengths: Vec<usize> = own.map(|piece| piece.letters.len()).collect();
+        (1..=40).contains(&lengths.len()) && lengths.iter().all(|length| *length <= MAX_LABEL)
+    }
+
     /// Joins drawings that lie together, with what is in them.
     fn group_drawings(&mut self) {
         let grids = if self.shown.is_empty() {
@@ -1183,6 +1311,11 @@ impl Sheet {
         let shown = std::mem::take(&mut self.shown);
         let (mut drawings, mut pictures): (Vec<Shown>, Vec<Shown>) =
             shown.into_iter().partition(|s| s.picture.is_none());
+        let middle = |own: &Shown| {
+            let area = own.area;
+            ((area.x0 + area.x1) / 2.0, (area.y0 + area.y1) / 2.0)
+        };
+        let shapes: Vec<(f32, f32)> = drawings.iter().map(middle).collect();
         // Many small parts would take long to compare: join them by squares.
         if drawings.len() > 500 {
             let mut squares: HashMap<(i32, i32), Area> = HashMap::new();
@@ -1200,6 +1333,7 @@ impl Sheet {
                     text: String::new(),
                     is_under: false,
                     beside: Vec::new(),
+                    has_all: false,
                 })
                 .collect();
         }
@@ -1223,7 +1357,8 @@ impl Sheet {
         }
         groups.retain(|area| area.width().min(area.height()) >= 8.0);
         groups.retain(|area| area.width() * area.height() < self.width * self.height * 0.8);
-        let under = self.split_under(&mut groups, &grids);
+        let mut charts = Vec::new();
+        let under = self.split_under(&mut groups, &grids, &shapes, &mut charts);
         for figure in std::mem::take(&mut self.figures) {
             groups.retain(|area| {
                 let (x, y) = ((area.x0 + area.x1) / 2.0, (area.y0 + area.y1) / 2.0);
@@ -1278,14 +1413,30 @@ impl Sheet {
             }
             whole.push(area);
         }
-        let groups = whole;
+        // In a short file the words of a drawing can stay words.
+        let groups: Vec<Area> = if self.is_short {
+            let (own, rest): (Vec<Area>, Vec<Area>) =
+                whole.into_iter().partition(|area| self.has_labels(area));
+            charts.extend(own);
+            rest
+        } else {
+            whole
+        };
+        let is_label = |piece: &mut Piece| {
+            let own = piece.area();
+            piece.letters.len() <= MAX_LABEL && charts.iter().any(|area| area.touches(&own, 4.0))
+        };
+        let mut labels: Vec<Piece> = self.pieces.extract_if(.., is_label).collect();
+        self.turned.append(&mut labels);
+        let all = || groups.iter().chain(&charts);
+        let is_drawn = |x: f32, y: f32| all().any(|area| area.contains(x, y));
         let is_in = |x: f32, y: f32| groups.iter().any(|area| area.contains(x, y));
         self.across
-            .retain(|rule| !is_in((rule.from + rule.to) / 2.0, rule.at));
+            .retain(|rule| !is_drawn((rule.from + rule.to) / 2.0, rule.at));
         self.down
-            .retain(|rule| !is_in(rule.at, (rule.from + rule.to) / 2.0));
+            .retain(|rule| !is_drawn(rule.at, (rule.from + rule.to) / 2.0));
         self.fills
-            .retain(|(area, _)| !is_in((area.x0 + area.x1) / 2.0, (area.y0 + area.y1) / 2.0));
+            .retain(|(area, _)| !is_drawn((area.x0 + area.x1) / 2.0, (area.y0 + area.y1) / 2.0));
         // So is what is written in it.
         let mut words = 0;
         let text = &self.text;
@@ -1321,14 +1472,18 @@ impl Sheet {
             text: String::new(),
             is_under: false,
             beside: Vec::new(),
+            has_all: false,
         });
         pictures.extend(groups);
-        pictures.extend(under.into_iter().map(|area| Shown {
+        let charts = charts.into_iter().map(|area| (area, true));
+        let under = under.into_iter().map(|area| (area, false)).chain(charts);
+        pictures.extend(under.map(|(area, has_all)| Shown {
             area,
             picture: None,
             text: String::new(),
             is_under: true,
             beside: Vec::new(),
+            has_all,
         }));
         self.shown = pictures;
     }
@@ -1338,6 +1493,55 @@ impl Sheet {
 fn is_tick_box(area: Area) -> bool {
     let (w, h) = (area.width(), area.height());
     (5.0..15.0).contains(&w) && (w - h).abs() < w * 0.12
+}
+
+/// Whether something is a line, whatever its ends look like.
+fn is_thin(area: Area) -> bool {
+    let (w, h) = (area.width(), area.height());
+    w.min(h) <= MAX_RULE && w.max(h) >= 8.0 && w.max(h) > w.min(h) * 5.0
+}
+
+/// Whether a path is a line, as [`Sheet::add_path`] takes it, on a page of
+/// `scale` pixels for a point.
+pub fn is_line(cmds: &[PathCmd], scale: f32) -> bool {
+    around(points(cmds)).is_some_and(|area| {
+        is_thin(Area {
+            x0: area.x0 / scale,
+            y0: area.y0 / scale,
+            x1: area.x1 / scale,
+            y1: area.y1 / scale,
+        })
+    })
+}
+
+/// The lines in a thin path: dashes that lie close are one.
+fn thin_parts(cmds: &[PathCmd], area: Area) -> Vec<Area> {
+    let mut parts: Vec<Area> = Vec::new();
+    let starts = |cmd: &PathCmd| matches!(cmd, PathCmd::MoveTo(_));
+    let mut from = 0;
+    while from < cmds.len() {
+        let next = cmds[from + 1..].iter().position(starts);
+        let to = next.map_or(cmds.len(), |next| from + 1 + next);
+        parts.extend(around(points(&cmds[from..to])));
+        from = to;
+    }
+    let is_across = area.width() > area.height();
+    let ends = |own: &Area| {
+        if is_across {
+            (own.x0, own.x1)
+        } else {
+            (own.y0, own.y1)
+        }
+    };
+    parts.sort_by(|a, b| ends(a).0.total_cmp(&ends(b).0));
+    let mut out: Vec<Area> = Vec::new();
+    for part in parts {
+        match out.last_mut() {
+            Some(last) if ends(&part).0 - ends(last).1 < 8.0 => *last = last.join(&part),
+            _ => out.push(part),
+        }
+    }
+    out
 }
 
 /// Whether something is as small as a bullet, and as wide as high.

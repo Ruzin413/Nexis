@@ -209,7 +209,12 @@ impl Text {
             }
         }
         let is_dense = last.is_some_and(is_dense) && first.is_some_and(is_dense);
-        if !is_dense && last.is_some_and(|c| c != ' ') {
+        // A dash between two words without spaces has none here either.
+        let text = above.text();
+        let mut end = text.trim_end().chars().rev();
+        let is_dash = end.next().is_some_and(|c| matches!(c, '–' | '—'))
+            && end.next().is_some_and(char::is_alphanumeric);
+        if !is_dense && !is_dash && last.is_some_and(|c| c != ' ') {
             self.push_char(' ');
         }
     }

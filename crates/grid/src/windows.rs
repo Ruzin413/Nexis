@@ -36,7 +36,7 @@ pub(crate) struct Windows {
 }
 
 /// What one window has for itself.
-struct Seat {
+pub(crate) struct Seat {
     sheet: usize,
     sel: Selection,
     others: crate::ranges::Others,
@@ -85,6 +85,20 @@ struct Seat {
     seen: (u64, u64),
 }
 
+impl Seat {
+    /// The first cell of another sheet.
+    pub(crate) fn go_to(&mut self, sheet: usize) {
+        self.sheet = sheet;
+        (self.sel, self.top, self.left) = (Selection::default(), 0, 0);
+        self.places
+            .resize(self.places.len().max(sheet + 1), Place::default());
+    }
+
+    pub(crate) fn layout(&self) -> Option<&Layout> {
+        self.layout.as_ref()
+    }
+}
+
 impl SheetView {
     /// A window begins to show the workbook. The first one has the view as
     /// it is; each later one begins with what the window here shows.
@@ -109,7 +123,7 @@ impl SheetView {
         }
     }
 
-    fn new_seat(&self) -> Seat {
+    pub(crate) fn new_seat(&self) -> Seat {
         Seat {
             sheet: self.sheet,
             sel: self.sel,
@@ -276,7 +290,7 @@ impl SheetView {
         (self.book.version(), self.book.structure_version())
     }
 
-    fn swap_with(&mut self, seat: &mut Seat) {
+    pub(crate) fn swap_with(&mut self, seat: &mut Seat) {
         swap(&mut self.sheet, &mut seat.sheet);
         swap(&mut self.sel, &mut seat.sel);
         swap(&mut self.others, &mut seat.others);

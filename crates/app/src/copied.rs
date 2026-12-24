@@ -180,8 +180,8 @@ pub(crate) fn leave(
 const MARK: &str = "<meta name=Nexis content=\"";
 const PNG_MARK: &[u8] = b"tEXtNexis\0";
 
-/// What another window left for this copy.
-pub(crate) fn left(there: &Copied, ending: &str) -> Option<Vec<u8>> {
+/// The mark another window put into this copy.
+fn mark_of(there: &Copied) -> Option<String> {
     let digits = |bytes: &[u8]| -> String {
         let known = |b: &&u8| b.is_ascii_digit() || **b == b'-';
         let mark = bytes.iter().take(60).take_while(known);
@@ -191,16 +191,30 @@ pub(crate) fn left(there: &Copied, ending: &str) -> Option<Vec<u8>> {
         // It is in the head of the page or of the picture.
         let all = &all[..all.len().min(8192)];
         let at = all.windows(start.len()).position(|w| w == start)?;
-        Some(digits(&all[at + start.len()..]))
+        Some((at, digits(&all[at + start.len()..])))
+    };
+    // In a picture the check sum comes right after it, which may begin with
+    // a digit; how long the piece is stands before it.
+    let in_picture = |all: &[u8]| {
+        let (at, mark) = after(all, PNG_MARK)?;
+        let long = all.get(at.checked_sub(4)?..at)?.try_into().ok()?;
+        let long = u32::from_be_bytes(long) as usize;
+        let long = long.checked_sub(PNG_MARK.len() - 4)?;
+        Some(mark.get(..long)?.to_owned())
     };
     let html = there.html.as_deref();
-    let mark = html.and_then(|h| after(h, MARK.as_bytes())).or_else(|| {
-        there.item.entries().iter().find_map(|e| match e {
-            ClipboardEntry::Image(i) => after(&i.bytes, PNG_MARK),
-            _ => None,
+    html.and_then(|h| Some(after(h, MARK.as_bytes())?.1))
+        .or_else(|| {
+            there.item.entries().iter().find_map(|e| match e {
+                ClipboardEntry::Image(i) => in_picture(&i.bytes),
+                _ => None,
+            })
         })
-    })?;
-    let file = file_of_mark(&mark, ending)?;
+}
+
+/// What another window left for this copy.
+pub(crate) fn left(there: &Copied, ending: &str) -> Option<Vec<u8>> {
+    let file = file_of_mark(&mark_of(there)?, ending)?;
     let size = std::fs::metadata(&file).ok()?.len();
     if size > MOST_PART {
         return None;
@@ -418,6 +432,7 @@ mod tests {
 
     #[test]
     fn pictures_are_read_from_one_place_only() {
+        let _alone = FOLDER_TESTS.lock();
         let name = format!("nexis-other-{}.png", std::process::id());
         let file = std::env::temp_dir().join(name);
         std::fs::write(&file, b"x").unwrap();
@@ -464,8 +479,12 @@ mod tests {
         assert_eq!(size, Some((2, 1)));
     }
 
+    /// Tests that use the folder of this process, which each copy clears.
+    static FOLDER_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn a_mark_leads_to_the_file_of_the_copy() {
+        let _alone = FOLDER_TESTS.lock();
         let mark = mark();
         let file = file_of_mark(&mark, "docx").unwrap();
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -487,6 +506,17 @@ mod tests {
             ..Copied::default()
         };
         assert_eq!(left(&there, "docx").as_deref(), Some(&b"all"[..]));
+        // Whatever the check sum after the mark begins with.
+        for n in 0..300 {
+            let mark = format!("{mark}{n}");
+            let png = crate::view::with_text(super::png(&p, 1.0), &format!("Nexis\0{mark}"));
+            let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, png);
+            let there = Copied {
+                item: ClipboardItem::new_image(&image),
+                ..Copied::default()
+            };
+            assert_eq!(mark_of(&there).as_deref(), Some(&*mark));
+        }
         std::fs::remove_file(&file).unwrap();
         assert_eq!(left(&there, "docx"), None);
         for wrong in ["../../x", "", "-", "C:/a", "1/2"] {
