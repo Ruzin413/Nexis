@@ -21,7 +21,7 @@ const STEP: Duration = Duration::from_millis(100);
 /// An old program needs a moment to end before it can be taken away.
 const LET_OLD_END: Duration = Duration::from_secs(10);
 /// Of the options Nexis was started with, those that a restart keeps.
-const KEPT: [&str; 2] = ["--data-dir=", "--update-from="];
+const KEPT: [&str; 3] = ["--data-dir=", "--update-from=", "--fake-ai"];
 /// Given to the old program that is in its place again.
 pub const WENT_BACK: &str = "--went-back";
 pub const WENT_BACK_TEXT: &str =
