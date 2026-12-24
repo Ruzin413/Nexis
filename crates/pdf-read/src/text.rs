@@ -232,6 +232,10 @@ impl ActualText {
             &self.text
         }
     }
+
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
 }
 
 /// The text that the properties of marked content give.

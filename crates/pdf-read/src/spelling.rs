@@ -9,8 +9,10 @@
 
 use std::collections::HashMap;
 
+use skrifa::instance::{LocationRef, Size};
+use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::raw::TableProvider;
-use skrifa::{FontRef, MetadataProvider, Tag};
+use skrifa::{FontRef, GlyphId, MetadataProvider, Tag};
 
 use crate::view::TextPart;
 
@@ -157,8 +159,99 @@ fn rules(data: &[u8]) -> Option<Vec<Rule>> {
     Some(out)
 }
 
+/// How a glyph is drawn: the kinds of its lines, and their points.
+#[derive(Default)]
+struct Shape {
+    kinds: Vec<u8>,
+    points: Vec<f32>,
+}
+
+impl Shape {
+    fn add(&mut self, kind: u8, points: &[f32]) {
+        self.kinds.push(kind);
+        self.points.extend(points);
+    }
+
+    /// The largest distance between points of the two.
+    fn distance(&self, other: &Shape) -> f32 {
+        let pairs = self.points.iter().zip(&other.points);
+        pairs.map(|(a, b)| (a - b).abs()).fold(0.0, f32::max)
+    }
+}
+
+impl OutlinePen for Shape {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.add(0, &[x, y]);
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.add(1, &[x, y]);
+    }
+
+    fn quad_to(&mut self, a: f32, b: f32, x: f32, y: f32) {
+        self.add(2, &[a, b, x, y]);
+    }
+
+    fn curve_to(&mut self, a: f32, b: f32, c: f32, d: f32, x: f32, y: f32) {
+        self.add(3, &[a, b, c, d, x, y]);
+    }
+
+    fn close(&mut self) {
+        self.add(4, &[]);
+    }
+}
+
+/// The shape of a glyph in a square of 1000 units. Simple ones, such as a bar,
+/// may be anything.
+fn shape(font: &FontRef, glyph: u32) -> Option<Shape> {
+    let mut out = Shape::default();
+    let outline = font.outline_glyphs().get(GlyphId::new(glyph))?;
+    let settings = DrawSettings::unhinted(Size::new(1000.0), LocationRef::default());
+    outline.draw(settings, &mut out).ok()?;
+    (out.kinds.len() > 6).then_some(out)
+}
+
+/// The texts of the glyphs of `part` that look as those of `whole`, whose
+/// texts are known.
+fn by_shape(part: &FontRef, whole: &FontRef, texts: &HashMap<u32, String>) -> HashMap<u32, String> {
+    /// Versions of a font move a few points by a few units.
+    const NEAR: f32 = 12.0;
+    let mut known: HashMap<Vec<u8>, Vec<(Shape, u32, &str)>> = HashMap::new();
+    for (glyph, text) in texts {
+        if let Some(shape) = shape(whole, *glyph) {
+            let own = known.entry(shape.kinds.clone()).or_default();
+            own.push((shape, *glyph, text));
+        }
+    }
+    let count = part.maxp().map_or(0, |maxp| maxp.num_glyphs());
+    let mut out = HashMap::new();
+    // How much larger the numbers are in the installed font.
+    let mut further = 0;
+    for glyph in 0..u32::from(count) {
+        let Some(own) = shape(part, glyph) else {
+            continue;
+        };
+        let like = known.get(&own.kinds).into_iter().flatten();
+        let like = like.map(|(shape, number, text)| (shape.distance(&own), *number, *text));
+        // Some letters look alike, such as स्ठ and स्थ in Nirmala: of those the
+        // one at the same place in the font.
+        let like = like.filter(|like| like.0 < NEAR);
+        let place = i64::from(glyph) + further;
+        let best = like.min_by(|a, b| {
+            let far = |number: u32| ((i64::from(number) - place).abs(), number);
+            a.0.total_cmp(&b.0).then_with(|| far(a.1).cmp(&far(b.1)))
+        });
+        if let Some((_, number, text)) = best {
+            further = i64::from(number) - i64::from(glyph);
+            out.insert(glyph, text.to_owned());
+        }
+    }
+    out
+}
+
 impl Spelling {
-    /// Reads the rules of `whole`, if the font in the file is a part of it.
+    /// Reads the rules of `whole`, the installed font of the same name as the
+    /// one in the file.
     pub fn load(part: &FontRef, whole: &FontRef) -> Option<Self> {
         let same = |font: &FontRef| {
             let head = font.head().ok()?;
@@ -166,9 +259,7 @@ impl Spelling {
             let times = (head.created(), head.modified());
             Some((head.font_revision(), head.units_per_em(), times, glyphs))
         };
-        if same(part)? != same(whole)? {
-            return None;
-        }
+        let is_same = same(part)? == same(whole)?;
         let rules = rules(whole.table_data(Tag::new(b"GSUB"))?.as_bytes())?;
         let mut texts: HashMap<u32, String> = HashMap::new();
         let mut letters: Vec<(u32, u32)> = whole
@@ -216,7 +307,11 @@ impl Spelling {
         for text in texts.values_mut() {
             *text = text.replace(SIGN_I, &DRAWN_I.to_string());
         }
-        Some(Self(texts))
+        // Another version of the font has other numbers, but the same shapes.
+        if !is_same {
+            texts = by_shape(part, whole, &texts);
+        }
+        (!texts.is_empty()).then_some(Self(texts))
     }
 
     /// The letters of a glyph, in the order in which they are drawn.
@@ -412,6 +507,26 @@ mod tests {
         }
         let parts = reordered(&["a", "ि", "त", "b"]);
         assert_eq!(parts, ["a", "ति", "", "b"]);
+    }
+
+    #[test]
+    fn glyphs_of_another_version_are_known_by_their_shapes() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/fonts/NotoSansDevanagari-Regular.ttf"
+        );
+        let data = std::fs::read(path).unwrap();
+        let font = FontRef::new(&data).unwrap();
+        let known = Spelling::load(&font, &font).unwrap();
+        let found = by_shape(&font, &font, &known.0);
+        assert!(found.len() * 10 > known.0.len() * 8, "{}", found.len());
+        // Those that look alike are told apart by their places.
+        assert!(found.iter().all(|(glyph, text)| known.0[glyph] == *text));
+        let glyph = |c: char| font.charmap().map(c).unwrap().to_u32();
+        for c in "अधिकारहरूनेपाल".chars().filter(|c| is_base(*c)) {
+            assert_eq!(found[&glyph(c)], c.to_string());
+        }
+        assert_eq!(found[&glyph(SIGN_I)], DRAWN_I.to_string());
     }
 
     #[test]

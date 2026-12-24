@@ -70,6 +70,8 @@ use tags::Tags;
 
 /// How sharp drawings are that become pictures, in pixels per point.
 const DRAWING_SCALE: f64 = 2.5;
+/// Files with at most as many pages are letters, invoices and the like.
+const SHORT: usize = 3;
 /// Threads that read pages.
 const MAX_THREADS: usize = 4;
 
@@ -290,6 +292,7 @@ fn cut_formulas(
                 text: formula.text,
                 is_under: false,
                 beside: Vec::new(),
+                has_all: false,
             });
         }
     }
@@ -508,6 +511,7 @@ fn read_pages(
                 links,
                 boxes.get(&(pages.start + index)).map_or(&[], Vec::as_slice),
                 tags,
+                count <= SHORT,
             )?);
             if !progress(done.fetch_add(1, Ordering::Relaxed) + 1) {
                 stop.store(true, Ordering::Relaxed);
@@ -542,12 +546,13 @@ fn read_page(
     links: &[(Area, u32)],
     boxes: &[(Area, bool)],
     tags: &Tags,
+    is_short: bool,
 ) -> Result<Read, Error> {
     // A page that cannot be read is no reason to lose the others.
     let parts = renderer.parts(page).ok();
     let is_unread = parts.is_none();
     let mut sheet = match parts {
-        Some(parts) => page::read(parts, links, boxes, &options.families),
+        Some(parts) => page::read(parts, links, boxes, &options.families, is_short),
         None => page::Sheet {
             width: 612.0,
             height: 792.0,
@@ -597,8 +602,10 @@ fn read_page(
                 pixels,
             }) => Some(png(*width, *height, pixels)),
             None if shown.is_under => {
-                let mut view = renderer.page(page, DRAWING_SCALE)?;
-                only_drawings(&mut view.list.items);
+                let mut view = renderer.drawings(page, DRAWING_SCALE)?;
+                if !shown.has_all {
+                    only_drawings(&mut view.list.items);
+                }
                 cut(&renderer.paint(&view), shown.area)
             }
             None => {
@@ -648,7 +655,7 @@ fn read_page(
 /// Leaves out text, pictures, and what tables are made of.
 fn only_drawings(items: &mut Vec<Item>) {
     items.retain_mut(|item| match item {
-        Item::Path { .. } => true,
+        Item::Path { cmds, .. } => !page::is_line(cmds, DRAWING_SCALE as f32),
         Item::Layer(layer) => {
             only_drawings(&mut layer.items);
             !layer.items.is_empty()

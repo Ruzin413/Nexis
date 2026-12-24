@@ -9,7 +9,7 @@ libraries do the window (GPUI), letter shapes (HarfRust, Skrifa), line breaks
 Fonts, icons, word lists and the definitions of the shapes also come from open
 sources; their licenses are in the repository.
 
-This is the list of everything done so far. State: 24 December 2026, 07:45.
+This is the list of everything done so far. State: 24 December 2026, 08:30.
 
 **What the words mean here**
 
@@ -244,10 +244,10 @@ themes, slide sorter, notes, guides.
 - Open and read, also files with a password. Search, outline, small pictures of
   the pages, zoom, copy text. A PDF cannot be changed yet.
 - **Edit as a Word document** makes a new Word document out of a PDF, with real
-  footnotes, tables, lists, headings and pictures. Good with files made by Word.
-  With two PDFs of others, a tax form and a science paper, the pages came out almost
-  as in the original (6 of 6, and 16 for 15). Formulas become pictures. An invoice
-  with a stamp across it came out badly: its tables were only pictures.
+  footnotes, tables, lists, headings and pictures. Tried in real Word with PDFs of
+  others: a tax form (6 of 6 pages), an invoice with a stamp and three tables (all words
+  can be edited) and a brochure (4 of 4 pages) came out almost as the original.
+  Formulas and words inside drawings become pictures. Compare anything important.
 - Save as PDF from Word, Excel and PowerPoint.
 
 ## Built and tested, but no button in the app yet

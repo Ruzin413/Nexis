@@ -52,6 +52,8 @@ pub struct Placed {
     /// The room to what is above in the column; the lines there count with
     /// single spacing. `None` at the top.
     pub gap: Option<f32>,
+    /// How far below the top of its column it starts if it is the first there.
+    pub from_top: Option<f32>,
     /// The room left below it in its column if it is the last there.
     pub rest: Option<f32>,
 }
@@ -399,6 +401,7 @@ pub fn flow(pages: Vec<Page>, restart: Option<usize>) -> (Vec<Section>, Vec<Plac
                     section: sections.len() - 1,
                     sides: columns[0],
                     gap: None,
+                    from_top: None,
                     rest: None,
                 });
             }
@@ -495,11 +498,16 @@ fn take_floats(blocks: Vec<Block>, sides: (f32, f32)) -> Vec<Block> {
         let least = least.map(|line| line.x0).fold(f32::MAX, f32::min);
         let start = least.min(area.x1 + 14.0);
         for line in lines {
-            if line.x1 <= area.x0 + 2.0 {
-                line.x1 += (sides.1 - edge).max(0.0);
+            let aside = if line.x1 <= area.x0 + 2.0 {
+                let aside = (sides.1 - edge).max(0.0);
+                line.x1 += aside;
+                aside
             } else {
-                line.x0 -= (start - sides.0).max(0.0);
-            }
+                let aside = (start - sides.0).max(0.0);
+                line.x0 -= aside;
+                aside
+            };
+            line.aside += aside;
         }
     }
     blocks.into_iter().flatten().collect()
@@ -596,6 +604,8 @@ fn add_column(
         let bottom = item.bottom();
         // A heading at the start keeps the room above it.
         let from_top = || Some(item.top() - top).filter(|gap| out.is_empty() && *gap > 2.0);
+        let is_top = before.is_none();
+        let below_top = Some(item.top() - top).filter(|_| is_top);
         let gap = before.map_or_else(from_top, |before| Some(item.top() - before));
         before = Some(bottom);
         let is_first = index == 0;
@@ -618,6 +628,7 @@ fn add_column(
                 section,
                 sides,
                 gap,
+                from_top: below_top,
                 rest,
             }),
         }

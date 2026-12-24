@@ -26,6 +26,9 @@ use crate::text::{Bit, Text, Words};
 use crate::wrap;
 use ed_model::doc::LINE_BREAK;
 
+/// [`ed_model::doc::COLUMN_BREAK`] as text.
+const COLUMN_BREAK_TEXT: &str = "\u{E}";
+
 /// Where a link leads.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
@@ -114,7 +117,7 @@ struct Builder {
     contents: Vec<Option<u8>>,
 }
 
-pub fn build(input: Input) -> Result<Doc, doc::DocError> {
+pub fn build(mut input: Input) -> Result<Doc, doc::DocError> {
     let mut names: HashMap<usize, String> = HashMap::new();
     let mut anchors: HashMap<usize, Vec<String>> = HashMap::new();
     for (index, target) in input.targets.iter().enumerate() {
@@ -169,7 +172,8 @@ pub fn build(input: Input) -> Result<Doc, doc::DocError> {
     builder.doc.media = input.media;
     builder.doc.properties = input.properties;
     builder.add_styles();
-    let pages = setups(&input.sections, &input.headers);
+    let (pages, missing) = setups(&input.sections, &input.placed, &input.headers);
+    tighten(&mut input.placed, &input.sections, &missing);
     builder.body(&input.placed, &pages, &anchors)?;
     builder.doc.page.background = input.background;
     builder.add_notes(&note_paras)?;
@@ -238,8 +242,20 @@ fn note_paragraphs(notes: &Notes, sections: &[Section]) -> Vec<Vec<Para>> {
     notes.all.iter().map(of).collect()
 }
 
-/// The page of each section.
-fn setups(sections: &[Section], [header, footer]: &[Headers; 2]) -> Vec<PageSetup> {
+/// The page of each section, and how much room is still missing on its pages.
+fn setups(
+    sections: &[Section],
+    placed: &[Placed],
+    [header, footer]: &[Headers; 2],
+) -> (Vec<PageSetup>, Vec<f32>) {
+    let needs = slack(sections, placed);
+    let mut slack = needs.clone();
+    // Not into the footer.
+    for (own, section) in slack.iter_mut().zip(sections) {
+        let line = footer.usual.as_ref().and_then(|own| own.lines.first());
+        let end = line.map_or(section.frame.height - 18.0, |line| line.y - line.size * 1.3);
+        *own = own.min(end - section.frame.bottom).max(0.0);
+    }
     let has_first = header.first.is_some() || footer.first.is_some();
     let has_even = header.even.is_some() || footer.even.is_some();
     let mut out: Vec<PageSetup> = sections
@@ -293,7 +309,7 @@ fn setups(sections: &[Section], [header, footer]: &[Headers; 2]) -> Vec<PageSetu
                 landscape: frame.width > frame.height,
                 top: twips(frame.top),
                 right: twips(frame.width - frame.right).max(0),
-                bottom: twips(frame.height - frame.bottom),
+                bottom: twips(frame.height - frame.bottom - slack[index]),
                 left: twips(frame.left).max(0),
                 header: edge(header.usual.as_ref(), true)
                     .unwrap_or(base.header)
@@ -332,7 +348,8 @@ fn setups(sections: &[Section], [header, footer]: &[Headers; 2]) -> Vec<PageSetu
     if out.is_empty() {
         out.push(PageSetup::a4());
     }
-    out
+    let missing = needs.iter().zip(&slack).map(|(need, own)| need - own);
+    (out, missing.collect())
 }
 
 /// How most links look: their colour, and whether they have a line below.
@@ -363,7 +380,7 @@ impl Builder {
         };
         normal.chars = style_chars(&body, None);
         let fit = self.fit(&body.look);
-        normal.chars.spacing = (fit != 0).then_some(fit);
+        normal.chars.spacing = (fit != 0).then_some(model_spacing(fit));
         self.doc.styles.insert(normal.id.clone(), normal);
         let id = "DefaultParagraphFont";
         let mut font = DocStyle::new(id, "Default Paragraph Font", StyleKind::Character);
@@ -407,7 +424,9 @@ impl Builder {
                 ..ParaFormat::default()
             };
             style.chars = style_chars(own, Some(&body));
-            style.chars.spacing = Some(self.fit(&own.look)).filter(|own| *own != fit);
+            style.chars.spacing = Some(self.fit(&own.look))
+                .filter(|own| *own != fit)
+                .map(model_spacing);
             self.doc.styles.insert(style.id.clone(), style);
         }
         let mut levels: Vec<u8> = self.contents.iter().flatten().copied().collect();
@@ -451,7 +470,9 @@ impl Builder {
             };
             style.chars = style_chars(&note, Some(body));
             let fit = self.fit(&note.look);
-            style.chars.spacing = Some(fit).filter(|own| *own != self.fit(&body.look));
+            style.chars.spacing = Some(fit)
+                .filter(|own| *own != self.fit(&body.look))
+                .map(model_spacing);
             self.doc.styles.insert(text, style);
             let mut style =
                 DocStyle::new(&number, &format!("{name} reference"), StyleKind::Character);
@@ -718,11 +739,17 @@ impl Builder {
         let (look, extras) = (&*bit.look, &bit.extras);
         let mut out = look_chars(look, style, &bit.text);
         self.extras(&mut out, extras, look, style);
+        if bit.text.chars().any(is_complex) {
+            // Else Word takes the font for Latin letters, and for what that
+            // one lacks a font of its own choice.
+            out.complex = Some(true);
+        }
         if !bit.text.trim().is_empty() {
             let is_other = bit.text.chars().any(is_complex);
             let own = if is_other { 0 } else { self.fit(look) };
             let own = own + i32::from(extras.spacing) + self.more;
-            out.spacing = Some(own).filter(|own| *own != self.fit(&style.look));
+            let own = Some(own).filter(|own| *own != self.fit(&style.look));
+            out.spacing = own.map(model_spacing);
         }
         out
     }
@@ -804,10 +831,23 @@ impl Builder {
             let is_new_page = index > 0
                 && own.section == placed[index - 1].section
                 && own.page > placed[index - 1].page
-                && (breaks_early(placed, index) || [index - 1, index].into_iter().any(|at| {
+                && (breaks_early(placed, index) || starts_page(placed, index) || [index - 1, index].into_iter().any(|at| {
                     let own = &placed[at];
                     matches!(&own.item, Item::Shown(shown) if fills_page(shown, pages[own.section]))
                 }));
+            // The column above ends though there was room.
+            let is_new_column = index > 0
+                && !is_new_page
+                && own.section == placed[index - 1].section
+                && own.page == placed[index - 1].page
+                && own.sides.0 > placed[index - 1].sides.1 - 1.0
+                && breaks_early(placed, index);
+            let start = match (is_new_page, is_new_column) {
+                (true, _) => "\u{C}",
+                (_, true) => COLUMN_BREAK_TEXT,
+                _ => "",
+            };
+            let is_new_page = is_new_page || is_new_column;
             match &own.item {
                 Item::Table(table) => {
                     let gap = own.gap.filter(|_| !is_new_page);
@@ -831,7 +871,7 @@ impl Builder {
                         self.append(Container::Body, RichText::default(), format)?;
                     }
                     if is_new_page {
-                        let text = RichText::plain("\u{C}", CharFormat::default());
+                        let text = RichText::plain(start, CharFormat::default());
                         self.append(Container::Body, text, ParaFormat::default())?;
                     }
                     let id = self.table(table, own.sides, Container::Body)?;
@@ -849,7 +889,7 @@ impl Builder {
                         text.push_object(mark(&raw), CharFormat::default());
                     }
                     if is_new_page {
-                        text.push_str("\u{C}", CharFormat::default());
+                        text.push_str(start, CharFormat::default());
                     }
                     let format = match item {
                         Item::Para(para) => {
@@ -883,6 +923,21 @@ impl Builder {
                             }
                             let gap = own.gap.filter(|_| !is_new_page);
                             above = self.space(&mut format, para, role, gap, above);
+                            // The room above a heading counts at the top of a
+                            // page that a break starts.
+                            let is_start = is_new_page
+                                || index == 0
+                                || own.section != placed[index - 1].section
+                                    && pages[own.section].start != SectionStart::Continuous;
+                            let style = self.styles.of[&role].before;
+                            let top = own.from_top.filter(|top| is_start && style - top > 3.0);
+                            if let Some(top) = top.filter(|_| gap.is_none()) {
+                                format.space_before = Some(twips(top.max(0.0)));
+                            }
+                            let mut floats = para.lines.iter().flat_map(|line| &line.floats);
+                            if !is_new_page && floats.any(|float| !float.on_page) {
+                                self.raise_space(&mut format, role);
+                            }
                             format
                         }
                         Item::Shown(shown) if fills_page(shown, pages[own.section]) => {
@@ -892,13 +947,28 @@ impl Builder {
                         Item::Shown(shown) => {
                             let style = &self.styles.of[&Role::Body];
                             let (height, ascent) = measures(&style.look.family);
+                            let after = style.after;
+                            let extra = (height - ascent) * style.look.size;
+                            let gap = own.gap.filter(|_| !is_new_page);
+                            let mut before = None;
+                            if let (Some(gap), Some(above)) = (gap, above) {
+                                let gap = (gap - above.extra).max(0.0);
+                                if (gap - above.after).abs() > 0.8 {
+                                    self.change(|format| format.space_after = Some(twips(gap)));
+                                }
+                            } else {
+                                before = gap.filter(|gap| *gap > 1.0).map(twips);
+                            }
                             // It stands on the line, as letters do.
                             above = Some(Above {
-                                after: style.after,
-                                extra: (height - ascent) * style.look.size,
+                                after,
+                                extra,
+                                height: 0.0,
                                 is_single: false,
                             });
-                            self.picture(&mut text, shown, own.sides)
+                            let mut format = self.picture(&mut text, shown, own.sides);
+                            format.space_before = before;
+                            format
                         }
                         Item::Anchor(floats) => {
                             self.place_floats(&mut text, floats.iter().collect(), 0.0, own.sides)?;
@@ -1105,6 +1175,12 @@ impl Builder {
                 gap += above.extra;
                 self.change(|format| format.line_spacing = Some(LineSpacing::Auto(240)));
             }
+            if gap < -0.6 && above.is_single && above.height > 0.0 {
+                // Lines of their own that stand closer than the font asks for.
+                let share = (above.height + gap) / above.height;
+                let own = (share * 240.0).round().clamp(160.0, 240.0) as u32;
+                self.change(|format| format.line_spacing = Some(LineSpacing::Auto(own)));
+            }
             let gap = if gap < 1.0 { 0.0 } else { gap };
             let asked = above.after.max(before);
             if gap > asked + 0.8 {
@@ -1126,8 +1202,26 @@ impl Builder {
         Some(Above {
             after: self.styles.of[&role].after,
             extra: extra(para, spacing),
+            // A large number beside small text says nothing of the lines.
+            height: if is_mixed(para) {
+                0.0
+            } else {
+                extra(para, 480)
+            },
             is_single: para.lines.len() == 1,
         })
+    }
+
+    /// Gives the room above a paragraph to the one before it: what stands
+    /// beside a paragraph is placed from the top of that room.
+    fn raise_space(&mut self, format: &mut ParaFormat, role: Role) {
+        let style = twips(self.styles.of[&role].before);
+        let before = format.space_before.unwrap_or(style);
+        if let Some(above) = self.pending.as_mut().filter(|_| before > 0) {
+            let after = &mut above.format.space_after;
+            *after = Some(after.unwrap_or(0).max(before));
+            format.space_before = Some(0);
+        }
     }
 
     /// Changes the format of the paragraph above.
@@ -1349,6 +1443,14 @@ impl Builder {
                 let tight = tight(&body);
                 format.space_after = tight.space_after;
                 let spacing = spacing_of(para, &body);
+                // A row whose only line stands closer than its font asks for.
+                let rows = &grid.cells[source].rows;
+                let height = grid.ys[rows.end] - grid.ys[rows.start];
+                let natural = extra(para, 480);
+                let is_low = rows.len() == 1
+                    && paras.len() == 1
+                    && para.lines.len() == 1
+                    && natural > height + 0.3;
                 format.line_spacing = if spacing == body.spacing {
                     tight.line_spacing
                 } else {
@@ -1356,6 +1458,10 @@ impl Builder {
                 };
                 if para.lines.len() > 1 && spacing_of(para, &body) == body.spacing {
                     format.line_spacing = None;
+                }
+                if is_low {
+                    let own = (height / natural * 240.0).round().clamp(160.0, 240.0);
+                    format.line_spacing = Some(LineSpacing::Auto(own as u32));
                 }
                 let top = Item::Para(para.clone()).top();
                 if let Some(gap) = above.map(|above| top - above).filter(|gap| *gap > 1.0) {
@@ -1584,11 +1690,27 @@ fn band_behind(para: &Para) -> Option<u32> {
     is_all.then_some(fill)
 }
 
+/// Whether the last line has letters much larger than most of its text.
+fn is_mixed(para: &Para) -> bool {
+    let line = &para.lines[para.lines.len() - 1];
+    let runs = line.chunks.iter().flat_map(|chunk| &chunk.runs);
+    let largest = runs.map(|run| run.look.size).fold(0.0, f32::max);
+    largest > line.size * 1.15
+}
+
+/// The model counts the room between letters in hundredths of a point, and
+/// this crate in twips.
+fn model_spacing(twips: i32) -> i32 {
+    twips * 5
+}
+
 /// What the paragraph above leaves below it.
 #[derive(Clone, Copy)]
 struct Above {
     after: f32,
     extra: f32,
+    /// How high its last line is with single spacing.
+    height: f32,
     is_single: bool,
 }
 
@@ -1723,6 +1845,97 @@ fn look_chars(look: &Look, style: &Style, text: &str) -> CharFormat {
 fn fills_page(shown: &Shown, page: PageSetup) -> bool {
     let size = (page.width as f32 / 20.0) * (page.height as f32 / 20.0);
     shown.beside.is_empty() && shown.area.width() * shown.area.height() > size * 0.5
+}
+
+/// How much further down the pages of each section may go: fonts that stand in
+/// for others never fill quite as many lines, and what is a few lines too much
+/// before a new page would get a page of its own.
+fn slack(sections: &[Section], placed: &[Placed]) -> Vec<f32> {
+    let mut out = vec![0.0; sections.len()];
+    for (from, to) in page_groups(sections) {
+        let is_own = |own: &&Placed| (from..to).contains(&own.section);
+        let lines = placed
+            .iter()
+            .filter(is_own)
+            .filter_map(|own| match &own.item {
+                Item::Para(para) => Some(&para.lines),
+                _ => None,
+            });
+        let runs = lines.flatten().flat_map(|line| &line.chunks);
+        let mut runs = runs.flat_map(|chunk| &chunk.runs);
+        if !runs.any(|run| run.look.is_other) {
+            continue;
+        }
+        // The last lines of the group, and those before pages with a start of
+        // their own.
+        let last = placed.iter().rposition(|own| is_own(&own));
+        let starts = (1..placed.len())
+            .filter(|index| is_own(&&placed[*index]) && starts_page(placed, *index));
+        let ends = starts.map(|index| index - 1).chain(last);
+        let needs = ends.map(|index| {
+            let own = &placed[index];
+            let size = match &own.item {
+                Item::Para(para) => para.lines[para.lines.len() - 1].size,
+                _ => 11.0,
+            };
+            size * 1.25 * 2.5 - own.rest.unwrap_or(0.0).max(0.0)
+        });
+        out[from..to].fill(needs.fold(0.0, f32::max));
+    }
+    out
+}
+
+/// The sections that start on one page and those that go on there, by ranges.
+fn page_groups(sections: &[Section]) -> Vec<(usize, usize)> {
+    let starts = (0..sections.len()).filter(|at| *at == 0 || !sections[*at].is_continuous);
+    let starts: Vec<usize> = starts.chain([sections.len()]).collect();
+    starts.windows(2).map(|pair| (pair[0], pair[1])).collect()
+}
+
+/// Whether large things have their places on the page that starts here, so
+/// that its text has to start there as well.
+fn starts_page(placed: &[Placed], index: usize) -> bool {
+    let (above, own) = (&placed[index - 1], &placed[index]);
+    let Item::Para(para) = &own.item else {
+        return false;
+    };
+    let mut floats = para.lines.iter().flat_map(|line| &line.floats);
+    own.page > above.page
+        && own.section == above.section
+        && floats.any(|float| {
+            let area = float.thing.area();
+            // Pictures across the whole page, not at its side.
+            float.on_page
+                && area.width() > (own.sides.1 - own.sides.0) * 1.05
+                && area.height() > 60.0
+        })
+}
+
+/// Takes the room that is missing on the last page of each group of sections
+/// from the gaps between its blocks, up to a quarter of them.
+fn tighten(placed: &mut [Placed], sections: &[Section], missing: &[f32]) {
+    const LEAST: f32 = 6.0;
+    for (from, to) in page_groups(sections) {
+        let is_own = |own: &Placed| (from..to).contains(&own.section);
+        let Some(page) = placed.iter().rfind(|own| is_own(own)).map(|own| own.page) else {
+            continue;
+        };
+        let on_page = |own: &Placed| is_own(own) && own.page == page;
+        let gaps = placed.iter().filter(|own| on_page(own));
+        let sum: f32 = gaps
+            .filter_map(|own| own.gap)
+            .filter(|gap| *gap > LEAST)
+            .sum();
+        if missing[from] <= 0.5 || sum <= 0.0 {
+            continue;
+        }
+        let share = 1.0 - (missing[from] / sum).min(0.25);
+        for own in placed.iter_mut().filter(|own| on_page(own)) {
+            own.gap = own
+                .gap
+                .map(|gap| if gap > LEAST { gap * share } else { gap });
+        }
+    }
 }
 
 /// Whether the page above ends though there was room for what comes next.

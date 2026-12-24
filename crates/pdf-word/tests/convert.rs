@@ -34,7 +34,7 @@ fn file(pages: &[String]) -> Vec<u8> {
     for (index, content) in pages.iter().enumerate() {
         objects.push(format!(
             "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents {} 0 R\
-             /Resources<</Font<</F 3 0 R/B 4 0 R/H 5 0 R>>>>>>",
+             /Resources<</Font<</F 3 0 R/B 4 0 R/H 5 0 R>>/ExtGState<</G<</ca 0.07>>>>>>>>",
             7 + index * 2
         ));
         objects.push(format!(
@@ -509,7 +509,8 @@ fn letters_that_stand_apart_are_still_words() {
     assert_eq!(found[0].1, "VALLEY NEWS");
     let spacings = doc.body().iter().filter_map(|id| doc.paragraph(*id));
     let spacings: Vec<_> = spacings.map(|p| p.text.spans[0].format.spacing).collect();
-    assert_eq!(spacings, [Some(60), None]);
+    // Hundredths of a point.
+    assert_eq!(spacings, [Some(300), None]);
 }
 
 /// The texts of a header with its fields as `<Page>`.
@@ -800,4 +801,122 @@ fn texts_side_by_side_in_a_cell_are_not_mixed() {
     };
     assert!(own.starts_with("If the income is less"), "{own}");
     assert!(own.ends_with("go on"), "{own}");
+}
+
+/// An invoice whose table has lines with square ends, and a pale word across.
+fn invoice() -> String {
+    let mut content = line("B", 20.0, 420.0, 70.0, "Invoice");
+    let address = ["From:", "Sliced Tea", "12 Long Street", "Your Town 123"];
+    for (row, text) in address.into_iter().enumerate() {
+        content += &line("F", 9.0, 72.0, 130.0 + row as f32 * 12.5, text);
+    }
+    content += "0.8 w 2 J\n";
+    let rows = [300.0, 324.0, 348.0];
+    for y in rows {
+        for (from, to) in [(72.0, 312.0), (312.0, 432.0), (432.0, 540.0)] {
+            let y = 792.0 - y;
+            content += &format!("{from} {y} m {to} {y} l S\n");
+        }
+    }
+    for x in [72.0, 312.0, 432.0, 540.0] {
+        for y in &rows[..2] {
+            content += &format!("{x} {} m {x} {} l S\n", 792.0 - y, 768.0 - y);
+        }
+    }
+    let cells = [
+        ("Service", "Price", "Total"),
+        ("Green tea", "85.00", "93.50"),
+    ];
+    for (row, (a, b, c)) in cells.into_iter().enumerate() {
+        let y = 315.0 + row as f32 * 24.0;
+        content += &line("F", 9.0, 80.0, y, a);
+        content += &line("F", 9.0, 320.0, y, b);
+        content += &line("F", 9.0, 440.0, y, c);
+    }
+    content += &line("F", 9.0, 72.0, 420.0, "Thank you");
+    content + "/G gs BT /B 110 Tf 0.707 0.707 -0.707 0.707 220 330 Tm (Paid) Tj ET\n"
+}
+
+#[test]
+fn a_stamp_across_a_table_leaves_it_a_table() {
+    let (doc, lost) =
+        ed_pdf_word::convert_and_tell(&open(&[invoice()]), &Options::default(), &|_| true).unwrap();
+    assert_eq!(lost.drawings, 0);
+    let table = doc.body().iter().find_map(|id| match doc.block(*id) {
+        Some(Block::Table(table)) => Some(table),
+        _ => None,
+    });
+    let table = table.expect("no table");
+    assert_eq!(table.rows.len(), 2);
+    assert!(table.rows.iter().all(|row| row.cells.len() == 3));
+
+    // The stamp is pale and lies behind the text.
+    let shapes = doc.body().iter().filter_map(|id| doc.paragraph(*id));
+    let shape = shapes
+        .flat_map(|own| own.text.objects.iter())
+        .find_map(|object| match object {
+            Inline::Shape(shape) => Some(shape.clone()),
+            _ => None,
+        });
+    let shape = shape.expect("no stamp");
+    let placement = shape.placement.expect("no place");
+    assert_eq!(placement.wrap, ed_model::doc::Wrap::Behind);
+    let ids = doc.children(Container::Box(shape.text.unwrap())).unwrap();
+    let own = &doc.paragraph(ids[0]).unwrap().text;
+    assert_eq!(own.text, "Paid");
+    let color = own.spans[0].format.color.clone();
+    assert_eq!(color, Some(ed_model::doc::Color::Rgb(0xED_EDED)));
+
+    // Each line of the address is one of its own.
+    let texts: Vec<String> = texts(&doc).into_iter().map(|own| own.1).collect();
+    for line in ["Sliced Tea", "12 Long Street", "Your Town 123"] {
+        assert!(texts.iter().any(|text| text == line), "{texts:?}");
+    }
+}
+
+#[test]
+fn two_texts_with_short_lines_are_columns() {
+    // Lines at different heights, as in a curriculum vitae.
+    let mut content = line("B", 20.0, 60.0, 60.0, "Your Name");
+    for row in 0..14 {
+        let y = 110.0 + row as f32 * 20.0;
+        content += &line("F", 9.0, 60.0, y, &format!("Left {row}"));
+    }
+    content += &line(
+        "F",
+        9.0,
+        60.0,
+        400.0,
+        "The longest line of the left side here",
+    );
+    for row in 0..17 {
+        let y = 117.0 + row as f32 * 17.0;
+        content += &line("F", 9.0, 360.0, y, &format!("Right {row} and more of it"));
+    }
+    let all: Vec<String> = texts(&made(&[content]))
+        .into_iter()
+        .map(|own| own.1)
+        .collect();
+    let all = all.join("\n");
+    let at = |text: &str| all.find(text).unwrap_or_else(|| panic!("{text}: {all}"));
+    assert!(at("Left 13") < at("Right 0"), "{all}");
+    assert!(at("Right 0") < at("Right 16"));
+}
+
+#[test]
+fn words_in_a_rounded_box_stay_text() {
+    // One round frame, as around a skill, and a line of text.
+    let content = "0.5 w 80 700 m 180 700 l 184 700 186 698 186 694 c 186 684 l \
+        186 680 184 678 180 678 c 80 678 l 76 678 74 680 74 684 c 74 694 l 74 698 76 700 80 700 c S\n"
+        .to_string()
+        + &line("F", 9.0, 84.0, 106.0, "Hard-working")
+        + &line("F", 11.0, 72.0, 200.0, "The text of the page.");
+    let all: Vec<String> = texts(&made(&[content]))
+        .into_iter()
+        .map(|own| own.1)
+        .collect();
+    assert!(
+        all.iter().any(|text| text.contains("Hard-working")),
+        "{all:?}"
+    );
 }

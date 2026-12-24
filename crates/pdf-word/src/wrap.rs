@@ -101,7 +101,10 @@ pub fn correction(
         return 0;
     }
     let step = if own > count { -1 } else { 1 };
-    let found = (1..=MOST).find(|n| lines(&words, n * step, first, rest) == count);
+    // Closer or wider than this would show.
+    let size = bits.iter().map(|bit| bit.look.size).fold(0.0, f32::max);
+    let most = ((size * 0.5).round() as i32).clamp(1, MOST);
+    let found = (1..=most).find(|n| lines(&words, n * step, first, rest) == count);
     found.map_or(0, |n| n * step)
 }
 
