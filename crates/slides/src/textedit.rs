@@ -965,7 +965,12 @@ impl<S: Shaper> SlideEditor<S> {
             state.underline = c.underline != Underline::None;
             state.strike = c.strike;
             state.size = Some(c.size as f32 / 2.0);
-            state.font = Some(c.font);
+            let is_caret = self.deck.view.text.is_some_and(|(x, y)| x == y);
+            state.font = Some(if self.is_in_nepali(at, is_caret) {
+                c.font_cs
+            } else {
+                c.font
+            });
             state.color = c.color;
         }
         if let Ok(p) = pres.para_format(at.loc, at.para) {
@@ -1006,11 +1011,31 @@ impl<S: Shaper> SlideEditor<S> {
         self.format_chars("Font size", vec![CharProp::Size(Some(half))])
     }
 
+    /// PowerPoint shows Nepali letters in the font for complex scripts only.
+    /// A font without them leaves them in the one they have.
     pub fn set_font(&mut self, name: &str) -> Result<(), SlideError> {
-        self.format_chars(
-            "Font",
-            vec![CharProp::Font(Some(FontRef::Name(name.to_string())))],
-        )
+        let font = Some(FontRef::Name(name.to_string()));
+        let mut props = vec![CharProp::Font(font.clone())];
+        if self.renderer.has_devanagari(name) {
+            props.push(CharProp::FontCs(font));
+        }
+        self.format_chars("Font", props)
+    }
+
+    /// Whether the selection starts in Nepali text, or the caret is in it.
+    fn is_in_nepali(&self, at: TextPos, is_caret: bool) -> bool {
+        let text = self.para_text(at.loc, at.para);
+        let Some((before, after)) = text.split_at_checked(at.offset) else {
+            return false;
+        };
+        let is_letter = |c: &char| c.is_alphabetic() || is_devanagari(*c);
+        let letter = if is_caret {
+            before.chars().rev().find(is_letter)
+        } else {
+            None
+        };
+        let letter = letter.or_else(|| after.chars().find(is_letter));
+        letter.is_some_and(is_devanagari)
     }
 
     /// 0xRRGGBB, or `None` for the colour the style gives.

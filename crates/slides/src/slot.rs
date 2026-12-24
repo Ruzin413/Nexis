@@ -15,10 +15,13 @@ use crate::SlideEditor;
 
 /// Pictures that come one after the other are one step to undo.
 const COMING: u64 = 0x_51_07;
-/// Height of the line with the author, in EMU, and its letters in half
-/// points.
-const LINE: i64 = 190_000;
-const LETTERS: u32 = 16;
+/// Height of a line with the author, in EMU, and its letters in half points.
+const LINE: i64 = 150_000;
+const LETTERS: u32 = 18;
+/// Room over it, and how wide a letter is on average.
+const OVER: i64 = 30_000;
+const LETTER: i64 = 62_000;
+const MOST_LINES: i64 = 3;
 /// How the name of a place that is left for a picture begins; a number
 /// follows where it was drawn.
 const EMPTY: &str = "Picture goes here";
@@ -46,6 +49,16 @@ pub enum Coming {
 pub struct Put {
     pub shape: Option<ShapeId>,
     pub credit: Option<ShapeId>,
+    /// Text that was made narrower for it.
+    pub aside: Vec<Aside>,
+}
+
+/// A text box that made room for a picture: where it was and where it is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Aside {
+    shape: ShapeId,
+    before: Option<Transform>,
+    after: Transform,
 }
 
 /// What is cut off a picture of `w` by `h` to have the form of `to`.
@@ -58,9 +71,11 @@ fn cut(w: u32, h: u32, to: &Transform) -> Crop {
     if have > want {
         (crop.left, crop.right) = (side(want / have), side(want / have));
     } else {
-        // Faces and skies are at the top: less is cut there.
+        // Faces and skies are at the top: less is cut there, and hardly
+        // anything of an upright one, which mostly shows a person.
         let all = 2 * side(have / want);
-        (crop.top, crop.bottom) = (all / 3, all - all / 3);
+        let top = if h > w * 1.1 { all / 8 } else { all / 5 };
+        (crop.top, crop.bottom) = (top, all - top);
     }
     crop
 }
@@ -91,6 +106,31 @@ impl<S: Shaper> SlideEditor<S> {
             let (w, h) = (pres.size.width, pres.size.height);
             Transform::new(w * 58 / 100, h * 26 / 100, w * 36 / 100, h * 56 / 100)
         })
+    }
+
+    /// The text on a slide that a picture at `place` would cover, narrower.
+    fn aside(&self, slide: SlideId, place: &Transform) -> Vec<Aside> {
+        let pres = &self.deck.pres;
+        let shapes = pres.slide(slide).map_or(&[][..], |s| s.shapes.as_slice());
+        let wide = pres.size.width;
+        let narrower = |s: &Shape| {
+            s.text().filter(|t| !t.to_plain().trim().is_empty())?;
+            let at = pres.shape_transform(slide, s.id)?;
+            let beside = at.x + at.width <= place.x || at.x >= place.x + place.width;
+            let above = at.y + at.height <= place.y || at.y >= place.y + place.height;
+            let width = place.x - wide * 2 / 100 - at.x;
+            // Hardly a word would fit into less.
+            let some = width >= wide / 5 && width >= at.width * 2 / 5;
+            if beside || above || at.rotation != 0 || !some {
+                return None;
+            }
+            Some(Aside {
+                shape: s.id,
+                before: s.transform,
+                after: Transform { width, ..at },
+            })
+        };
+        shapes.iter().filter_map(narrower).collect()
     }
 
     /// Puts something in the place `slot` of a slide, instead of what is
@@ -151,9 +191,24 @@ impl<S: Shaper> SlideEditor<S> {
         let index = index.min().unwrap_or(shapes.len());
 
         let id = self.deck.pres.new_shape_id();
+        // Where no place was kept, the text makes room once.
+        let free = slot.is_none() && before.shape.is_none();
+        let aside = match free {
+            true => self.aside(slide, &place),
+            false => Vec::new(),
+        };
+        let moved: Vec<SlideOp> = aside
+            .iter()
+            .map(|a| SlideOp::SetTransform {
+                slide,
+                shape: a.shape,
+                transform: Some(a.after),
+            })
+            .collect();
         let mut put = Put {
             shape: Some(id),
             credit: None,
+            aside: if free { aside } else { before.aside.clone() },
         };
         let mut made = Vec::new();
         match new {
@@ -166,8 +221,10 @@ impl<S: Shaper> SlideEditor<S> {
                 let mut place = place;
                 if let Some(credit) = credit {
                     let line = self.deck.pres.new_shape_id();
-                    place.height = (place.height - LINE).max(place.height / 2);
-                    let under = Transform::new(place.x, place.y + place.height, place.width, LINE);
+                    let (credit, high) = credit_in(&credit, place.width);
+                    let whole = place.height;
+                    place.height = (whole - high).max(whole / 2);
+                    let under = Transform::new(place.x, place.y + place.height, place.width, high);
                     made.push(credit_line(line, under, &credit));
                     put.credit = Some(line);
                 }
@@ -195,7 +252,7 @@ impl<S: Shaper> SlideEditor<S> {
                 index: index + n,
                 shape: Box::new(shape),
             });
-        let ops = gone.chain(made).collect();
+        let ops = moved.into_iter().chain(gone).chain(made).collect();
         self.edit("Insert pictures", Some(COMING), ops, |_, v| v.clone())?;
         Ok(put)
     }
@@ -204,8 +261,19 @@ impl<S: Shaper> SlideEditor<S> {
     pub fn take_out(&mut self, slide: SlideId, put: &Put) -> Result<(), SlideError> {
         let there = |id: &ShapeId| self.deck.pres.shape(slide, *id).is_some();
         let gone = [put.shape, put.credit].into_iter().flatten().filter(there);
-        let ops = gone.map(|shape| SlideOp::DeleteShape { slide, shape });
-        let ops = ops.collect();
+        let gone = gone.map(|shape| SlideOp::DeleteShape { slide, shape });
+        // The text gets its room back, unless the user moved it since.
+        let as_left = |a: &&Aside| {
+            let at = self.deck.pres.shape(slide, a.shape);
+            at.is_some_and(|s| s.transform == Some(a.after))
+        };
+        let back = put.aside.iter().filter(as_left);
+        let back = back.map(|a| SlideOp::SetTransform {
+            slide,
+            shape: a.shape,
+            transform: a.before,
+        });
+        let ops = gone.chain(back).collect();
         self.edit("Insert pictures", Some(COMING), ops, |_, v| v.clone())
     }
 
@@ -263,6 +331,34 @@ impl<S: Shaper> SlideEditor<S> {
     }
 }
 
+/// The credit as it fits under a picture so wide, with the height it needs.
+/// Only a very long title is cut: author, license and place stay whole.
+fn credit_in(credit: &str, width: i64) -> (String, i64) {
+    let in_line = (width / LETTER).max(8);
+    let most = (in_line * MOST_LINES - in_line / 4).max(24) as usize;
+    let count = credit.chars().count();
+    let mut text = credit.to_owned();
+    if count > most
+        && let (Some(a), Some(b)) = (credit.find('\u{201c}'), credit.find('\u{201d}'))
+        && a < b
+    {
+        let from = a + '\u{201c}'.len_utf8();
+        let title: Vec<char> = credit[from..b].chars().collect();
+        let keep = title.len().saturating_sub(count - most + 1).max(8);
+        if keep < title.len() {
+            let short: String = title[..keep].iter().collect();
+            text = format!(
+                "{}{}\u{2026}{}",
+                &credit[..from],
+                short.trim_end(),
+                &credit[b..]
+            );
+        }
+    }
+    let lines = (text.chars().count() as i64 + in_line - 1) / in_line;
+    (text, OVER + LINE * lines.clamp(1, MOST_LINES + 1))
+}
+
 fn credit_line(id: ShapeId, at: Transform, text: &str) -> Shape {
     let mut s = Shape::text_box(id, at, text);
     s.name = format!("Picture credit {}", id.0);
@@ -272,7 +368,7 @@ fn credit_line(id: ShapeId, at: Transform, text: &str) -> Shape {
         body.props = BodyProps {
             anchor: Some(TextAnchor::Top),
             inset_left: Some(0),
-            inset_top: Some(18_000),
+            inset_top: Some(OVER),
             inset_right: Some(0),
             inset_bottom: Some(0),
             wrap: Some(true),
@@ -322,6 +418,10 @@ mod tests {
         assert_eq!((crop.left, crop.right), (0, 0));
         assert_eq!(crop.top + crop.bottom, 50_000);
         assert!(crop.top < crop.bottom);
+        // An upright one keeps its head.
+        let face = cut(100, 200, &to);
+        assert_eq!(face.top + face.bottom, 75_000);
+        assert!(face.top < 10_000, "{face:?}");
         let crop = cut(400, 100, &to);
         assert_eq!((crop.left, crop.right, crop.top), (25_000, 25_000, 0));
         assert_eq!(cut(200, 100, &to), Crop::default());
@@ -413,5 +513,79 @@ mod tests {
         let refused = e.put_in_slot(slide, Some(slot), &Put::default(), wrong);
         assert!(refused.is_err());
         assert_eq!(slides(e.presentation()), slides(&before));
+    }
+
+    /// Without a kept place the picture comes to the right, where text may be.
+    #[test]
+    fn text_makes_room_for_a_picture_and_gets_it_back() {
+        let (mut pres, _) = ed_pptx::blank().unwrap();
+        let made = Slide {
+            title: "Beginnings in Liverpool".into(),
+            text: "Nights at the Cavern Club and in Hamburg".into(),
+            ..Slide::default()
+        };
+        let (op, _) = new_slide(&mut pres, None, &made).unwrap();
+        ed_model::history::Document::apply(&mut pres, &op).unwrap();
+        let slide = pres.slide_ids()[1];
+        let mut e = SlideEditor::new(FakeShaper, pres);
+        let texts = |e: &SlideEditor<FakeShaper>| -> Vec<(ShapeId, Transform)> {
+            let pres = e.presentation();
+            let with = pres.slide(slide).unwrap().shapes.iter();
+            let with = with.filter(|s| s.text().is_some_and(|t| !t.to_plain().is_empty()));
+            with.filter_map(|s| Some((s.id, pres.shape_transform(slide, s.id)?)))
+                .collect()
+        };
+        let before = texts(&e);
+        let put = e
+            .put_in_slot(slide, None, &Put::default(), coming(300, 300, None))
+            .unwrap();
+        let at = |e: &SlideEditor<FakeShaper>, p: &Put| {
+            let picture = p.shape.unwrap();
+            e.presentation().shape_transform(slide, picture).unwrap()
+        };
+        let covers = |a: &Transform, b: &Transform| {
+            a.x < b.x + b.width
+                && b.x < a.x + a.width
+                && a.y < b.y + b.height
+                && b.y < a.y + a.height
+        };
+        let picture = at(&e, &put);
+        assert!(before.iter().any(|(_, t)| covers(t, &picture)));
+        let now = texts(&e);
+        let mut texts_now = now.iter().filter(|(id, _)| Some(*id) != put.shape);
+        assert!(texts_now.all(|(_, t)| !covers(t, &picture)), "{now:?}");
+        // Another picture in its place changes nothing more.
+        let other = e
+            .put_in_slot(slide, None, &put, coming(200, 100, None))
+            .unwrap();
+        assert_eq!(at(&e, &other), picture);
+        assert_eq!(texts(&e), now);
+        e.take_out(slide, &other).unwrap();
+        assert_eq!(texts(&e), before);
+    }
+
+    #[test]
+    fn a_credit_stays_under_its_picture() {
+        // A picture six centimetres wide, as on a slide with two columns.
+        let wide = 2_200_000;
+        let long = format!(
+            "\u{201c}{}\u{201d} by Ank Kumar, CC BY-SA 4.0, via Wikimedia Commons",
+            "Stained glass window with a portrait of a musician ".repeat(4)
+        );
+        let (text, high) = credit_in(&long, wide);
+        let in_line = wide / LETTER;
+        assert!(
+            text.chars().count() as i64 <= in_line * MOST_LINES,
+            "{text}"
+        );
+        assert!(text.contains('\u{2026}'));
+        assert!(text.ends_with("by Ank Kumar, CC BY-SA 4.0, via Wikimedia Commons"));
+        assert_eq!(high, OVER + 3 * LINE);
+        let short = "\u{201c}Hands\u{201d} by A, CC0";
+        assert_eq!(credit_in(short, wide), (short.to_owned(), OVER + LINE));
+        assert_eq!(credit_in("Painted by AI", wide).1, OVER + LINE);
+        // Nepali titles are cut between letters, not inside one.
+        let nepali = format!("\u{201c}{}\u{201d} by B, CC0", "काठमाडौँ ".repeat(40));
+        assert!(credit_in(&nepali, wide).0.ends_with("by B, CC0"));
     }
 }

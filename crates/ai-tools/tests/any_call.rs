@@ -242,6 +242,27 @@ fn deck() -> &'static (Presentation, Vec<u64>) {
     })
 }
 
+/// Found by chance on 2026-12-24: the notes of one slide stayed when the
+/// slides of the same call were refused.
+#[test]
+fn notes_do_not_stay_when_the_slides_are_refused() {
+    let (before, _) = deck();
+    let last = before.slide_ids()[1].0;
+    let show = json!({
+        "kind": "chart", "periods": ["master", "master", "master"], "source": "master",
+        "series": [{"name": "master", "values": [0.0]}, {"name": "master"}, {"values": [0.0]}],
+        "tasks": [{"bars": [{}, null], "name": "master"}], "text": "master",
+    });
+    let slides = json!({"slides": [
+        {"title": "\u{fffc}", "show": show},
+        {"layout": "master", "notes": "a\nb", "replace": last},
+    ]});
+    let mut list = Suggestions::new();
+    let mut tools = SlideTools::new(before.clone(), &mut list, "AI");
+    assert!(tools.call("add_slide", &slides.to_string()).is_err());
+    assert!(tools.scratch() == before);
+}
+
 fn book() -> Workbook {
     let text = |t: &str| CellValue::Text(t.into());
     let rows = [

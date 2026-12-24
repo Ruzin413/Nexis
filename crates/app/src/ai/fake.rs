@@ -368,7 +368,9 @@ fn step(body: &str, results: &[Value]) -> Step {
     } else if offers("list_templates") && question(body).contains("wedding") {
         template_steps(results)
     } else if offers("add_slide") && question(body).contains("five pictures") {
-        picture_steps(results)
+        picture_steps(results, &GARDEN, false)
+    } else if offers("add_slide") && question(body).contains("beatles") {
+        picture_steps(results, &BEATLES, true)
     } else if offers("add_slide") {
         slide_steps(results)
     } else if offers("read_pages") {
@@ -605,6 +607,36 @@ fn template_steps(results: &[Value]) -> Vec<Step> {
 }
 
 /// What the five slides about a garden are to show.
+/// Slides about real people, as the user asked for them.
+const BEATLES: [(&str, &str, &str); 6] = [
+    (
+        "बिटल्स, १९६३",
+        "The Beatles in 1963, the year of Please Please Me",
+        "real",
+    ),
+    (
+        "In the studio",
+        "The Beatles in the studio around 1965",
+        "real",
+    ),
+    (
+        "Sgt. Pepper",
+        "The Sgt. Pepper's Lonely Hearts Club Band costumes",
+        "real",
+    ),
+    ("एबी रोड", "The Beatles on the Abbey Road crossing", "real"),
+    (
+        "Their last concert",
+        "The Beatles performing together on a roof",
+        "real",
+    ),
+    (
+        "The four",
+        "The four Beatles together in their last year",
+        "real",
+    ),
+];
+
 const GARDEN: [(&str, &str, &str); 5] = [
     ("बगैंचाको सुरु", "Two hands plant a small tree", "real"),
     (
@@ -622,16 +654,19 @@ const GARDEN: [(&str, &str, &str); 5] = [
 ];
 
 /// Five slides with an empty place each, and what is to come there.
-fn picture_steps(results: &[Value]) -> Vec<Step> {
-    let slides = GARDEN.map(|(title, _, _)| json!({"title": title, "show": {"kind": "picture"}}));
+fn picture_steps(results: &[Value], list: &[(&str, &str, &str)], real: bool) -> Vec<Step> {
+    let slides = list
+        .iter()
+        .map(|(title, _, _)| json!({"title": title, "show": {"kind": "picture"}}));
+    let slides: Vec<Value> = slides.collect();
     let mut steps = vec![Step::Tool("add_slide", json!({"slides": slides}))];
     let made = results.first().and_then(|r| r["slides"].as_array());
-    let pictures = made.into_iter().flatten().zip(GARDEN);
+    let pictures = made.into_iter().flatten().zip(list);
     let pictures: Vec<Value> = pictures
         .map(|(slide, (title, shows, kind))| {
             json!({"slide": slide["slide"], "shape": slide["shapes"][0]["shape"],
                    "shows": shows, "why": title, "mood": "friendly", "alt": shows,
-                   "search": shows, "kind": kind})
+                   "search": shows, "kind": kind, "real": real})
         })
         .collect();
     if !pictures.is_empty() {

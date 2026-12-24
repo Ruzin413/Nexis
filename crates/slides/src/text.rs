@@ -584,6 +584,21 @@ pub fn lay_out<S: Shaper>(
     }
 }
 
+/// Whether a letter is in the font for complex scripts, `before` saying it of
+/// the one before. PowerPoint has spaces in the font of the word before them;
+/// digits and signs only in a run whose language is written in Devanagari, as
+/// it marks what is typed into it.
+pub(crate) fn goes_complex(c: char, before: bool, is_marked: bool) -> bool {
+    is_complex(c, before) || before && c == ' ' || is_marked && !c.is_alphabetic()
+}
+
+/// Whether the language of a run is one written in Devanagari.
+pub(crate) fn is_marked(format: &CharFormat) -> bool {
+    let tag = format.language.as_deref().unwrap_or_default();
+    let tag = tag.split(['-', '_']).next().unwrap_or_default();
+    ["ne", "hi", "mr", "sa", "mai", "bho", "new", "kok", "doi"].contains(&tag)
+}
+
 struct Built {
     runs: Vec<StyledRun>,
     paints: Vec<Paint>,
@@ -629,6 +644,7 @@ fn build_runs<S: Shaper>(
     for span in &p.text.spans {
         let end = (at + span.len).min(text.len());
         let eff = char_of(&span.format);
+        let is_marked = is_marked(&span.format);
         let latin = scaled(style_of(shaper, fonts, &eff, false));
         let cs = scaled(style_of(shaper, fonts, &eff, true));
         if first.is_none() {
@@ -666,8 +682,7 @@ fn build_runs<S: Shaper>(
                 piece_start = i + OBJECT.len_utf8();
                 continue;
             }
-            // Unlike Word, PowerPoint has spaces in the font of the word before.
-            complex = is_complex(ch, complex) || complex && ch == ' ';
+            complex = goes_complex(ch, complex, is_marked);
             match piece_complex {
                 Some(pc) if pc == complex => {}
                 Some(pc) => {

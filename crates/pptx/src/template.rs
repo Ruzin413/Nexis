@@ -20,9 +20,11 @@ const W: i64 = 12_192_000;
 const H: i64 = 6_858_000;
 
 fn theme() -> String {
+    // PowerPoint does not look at the entry for the script when a run asks for
+    // the font of the theme: the font for complex scripts has to say it.
     let font = |name: &str, panose: &str| {
         format!(
-            r#"<a:latin typeface="{name}" panose="{panose}"/><a:ea typeface=""/><a:cs typeface=""/><a:font script="Deva" typeface="Nirmala UI"/>"#
+            r#"<a:latin typeface="{name}" panose="{panose}"/><a:ea typeface=""/><a:cs typeface="Nirmala UI"/><a:font script="Deva" typeface="Nirmala UI"/>"#
         )
     };
     let major = font("Calibri Light", "020F0302020204030204");
@@ -372,4 +374,19 @@ pub fn blank() -> Result<(Presentation, PptxFile), Error> {
 /// Writes a presentation made from nothing.
 pub fn save_new(pres: &Presentation) -> Result<Vec<u8>, Error> {
     PptxFile::new()?.save(pres)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_presentation_names_the_font_for_nepali() {
+        let (pres, _) = blank().unwrap();
+        let file = save_new(&pres).unwrap();
+        let pres = crate::open(&file).unwrap().0;
+        let theme = &pres.masters.values().next().unwrap().theme;
+        assert_eq!(theme.minor.cs, "Nirmala UI");
+        assert_eq!(theme.major.cs, "Nirmala UI");
+    }
 }

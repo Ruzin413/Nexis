@@ -68,6 +68,19 @@ pub fn picture_size(bytes: &[u8]) -> Option<(u32, u32)> {
                     return None;
                 }
                 let marker = bytes[i + 1];
+                match marker {
+                    // Any number of these may stand before a marker.
+                    0xFF => {
+                        i += 1;
+                        continue;
+                    }
+                    // Nothing follows these, not even a length.
+                    0x01 | 0xD0..=0xD8 => {
+                        i += 2;
+                        continue;
+                    }
+                    _ => {}
+                }
                 let len = be16(i + 2)? as usize;
                 if matches!(marker, 0xC0..=0xCF) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
                     return Some((be16(i + 7)?, be16(i + 5)?));
@@ -76,5 +89,22 @@ pub fn picture_size(bytes: &[u8]) -> Option<(u32, u32)> {
             }
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Flickr writes a photo so: its details, padding, then the size.
+    #[test]
+    fn a_jpeg_with_padding_between_its_parts_has_a_size() {
+        let start = [0xFF, 0xD8, 0xFF, 0xE1, 0, 4, 9, 9];
+        let frame = [0xFF, 0xC0, 0, 17, 8, 4, 0, 3, 0, 3, 1, 0x22, 0];
+        for between in [&[][..], &[0xFF], &[0xFF, 0xFF, 0xFF], &[0xFF, 0x01]] {
+            let bytes = [&start[..], between, &frame[..]].concat();
+            assert_eq!(picture_size(&bytes), Some((768, 1024)), "{between:?}");
+        }
+        assert_eq!(picture_size(&[0xFF; 4000]), None);
     }
 }

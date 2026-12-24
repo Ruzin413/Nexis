@@ -109,6 +109,7 @@ impl Assistant {
                 model: m.name,
                 price: m.price,
                 limit: chosen.limit,
+                tries: chosen.tries,
             }),
             (None, Some((_, List::Loading(_)))) => Err("Looking for its models\u{2026}".into()),
             (None, _) => Err(format!("Choose a picture model of {}.", provider.name)),
@@ -207,12 +208,14 @@ impl Assistant {
         self.load_paint_models(false);
         desk.update(cx, |d, cx| d.want_here(cx));
         self.refresh(cx);
-        let (shown, stopped) = (desk.clone(), desk.clone());
+        let (shown, stopped, entered) = (desk.clone(), desk.clone(), desk.clone());
         let form = Dialog::new(wanted::TITLE)
             .width(500.)
             .only_close()
             .beside_the_page()
             .on_cancel(move |_, _, cx| stopped.update(cx, |d, cx| d.stop(cx)))
+            // The button "Close" is not what Enter means here.
+            .on_enter(move |window, cx| entered.update(cx, |d, cx| d.enter(window, cx)))
             .rows([Row::wide(Input::own(move |_, _, _| shown.clone()))])
             .open(window, cx);
         let close = form.clone();
@@ -246,6 +249,14 @@ impl Assistant {
                     self.setup.store_problem = Some(e);
                 }
             }
+            DeskEvent::Tries(n) => {
+                let mut chosen = painting::chosen(&self.setup.store);
+                chosen.tries = *n;
+                if let Err(e) = painting::choose(&mut self.setup.store, &chosen) {
+                    self.setup.store_problem = Some(e);
+                }
+            }
+            DeskEvent::Turned => return self.chat.update(cx, |chat, _| chat.show_top_of_below()),
             DeskEvent::Over => {}
             DeskEvent::Close if !alone => self.painting.cards[place(kind)] = None,
             DeskEvent::Close => {}
@@ -260,7 +271,8 @@ impl Assistant {
             return;
         };
         let spent = self.painting.spent[place(kind)];
-        let fits = |o: &Offer| within(o.limit, spent, ids.len(), o.price);
+        let count = ids.len() * chosen.tries;
+        let fits = |o: &Offer| within(o.limit, spent, count, o.price);
         if !offer.is_ok_and(|o| fits(&o)) {
             return;
         }
