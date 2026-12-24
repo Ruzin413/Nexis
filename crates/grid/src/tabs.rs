@@ -516,7 +516,7 @@ impl SheetView {
     fn render_tab(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let name = self.book.sheet(i).map(|s| s.name.clone());
         let name = name.unwrap_or_default();
-        let active = i == self.sheet;
+        let active = i == self.sheet && !self.is_viewing_proposed();
         let color = self.book.tab(i).color;
         let target = self.edit.as_ref().map(|e| e.target);
         let renaming = target == Some(Target::SheetName(i));

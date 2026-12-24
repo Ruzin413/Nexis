@@ -366,7 +366,11 @@ impl SheetView {
             p.at = at;
             cx.notify();
         }
-        let (Some((sheet, rect)), Some(p)) = (place, &self.proposed) else {
+        let Some((sheet, rect)) = place else {
+            self.leave_proposed();
+            return false;
+        };
+        let Some(p) = &self.proposed else {
             return false;
         };
         if p.new.contains(&sheet) {
