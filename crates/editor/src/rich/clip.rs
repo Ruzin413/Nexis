@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use ed_model::doc::script;
 use ed_model::doc::{
     Block, BlockId, CharFormat, CharProp, Container, Doc, Fragment, Inline, OBJECT, ParaFormat,
     Paragraph, Pos, RichText, StyleKind, Table,
@@ -59,6 +60,7 @@ impl<S: Shaper> Core<S> {
             s.format = s.format.untracked();
             s.format.inserted = by.clone();
         }
+        script::mark_scripts(&mut text, false);
         text.normalize();
         text
     }

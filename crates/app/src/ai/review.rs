@@ -14,17 +14,22 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use ed_ai_tools::quote_sheet;
+use ed_ai_tools::{cell_title, quote_sheet, row_title};
 use ed_grid::format::general_number;
 use ed_grid::nav::{Rect, cell_name, has_content};
 use ed_grid::{AcceptError, Book, PendingCell, ProposedCells, Waiting};
-use ed_model::sheet::{Anchor, Cell, CellRef, CellValue, SheetPart, Workbook};
+use ed_model::history::Document;
+use ed_model::sheet::{Cell, CellRef, CellValue, Workbook};
 use ed_model::sheet_ops::{Axis, MAX_COLS, MAX_ROWS, SheetOp, SheetTarget, SheetValue};
 use ed_model::suggest::{Inspect, Proposed, Suggestion, SuggestionId, Suggestions};
 use ed_ui::chat::{Card, CardRow, CardState, Drawing};
 
+use super::review_places::Places;
+
 /// Changed cells listed on a card; the rest are counted.
 const ROWS_SHOWN: usize = 5;
+/// Changed cells whose names are looked up.
+const NAMED: usize = 20;
 
 struct Batch {
     /// The workbook as the request saw it before proposing anything.
@@ -39,6 +44,8 @@ struct Tracked {
     batch: usize,
     id: SuggestionId,
     label: String,
+    /// What the changed cells are called, by the headings around them.
+    names: Names,
     state: CardState,
     message: Option<String>,
     /// The structure version this suggestion's positions are valid in.
@@ -48,6 +55,30 @@ struct Tracked {
     needs: Vec<SuggestionId>,
     structural: bool,
     picture: Option<Drawing>,
+}
+
+/// What the cells of a change are, in words.
+#[derive(Default)]
+struct Names {
+    /// Of the change as a whole.
+    title: Option<String>,
+    cells: BTreeMap<CellRef, String>,
+}
+
+impl Names {
+    /// "Number of guests (B3)", or only "B3".
+    fn of(&self, at: CellRef) -> String {
+        match self.cells.get(&at) {
+            Some(name) => format!("{name} ({})", cell_name(at)),
+            None => cell_name(at),
+        }
+    }
+}
+
+impl Tracked {
+    fn title(&self) -> &str {
+        self.names.title.as_deref().unwrap_or(&self.label)
+    }
 }
 
 /// The cards of one conversation. A card's id is its index.
@@ -76,6 +107,7 @@ impl Review {
             batch,
             id,
             label: label.to_owned(),
+            names: Names::default(),
             state: CardState::Waiting,
             message: None,
             expected,
@@ -142,8 +174,61 @@ impl Review {
                 }
             }
         }
+        self.name_cells(batch);
         self.check(book);
         added
+    }
+
+    /// Finds out what the cells of each card of a batch are called once the
+    /// change is made: the headings may be new as well.
+    fn name_cells(&mut self, batch: usize) {
+        let Some(b) = self.batches.get(batch) else {
+            return;
+        };
+        let Some(list) = &b.list else { return };
+        let mut wb = b.snapshot.clone();
+        for s in list.iter() {
+            let applied = s.ops().iter().all(|p| wb.apply(&p.op).is_ok());
+            if !applied {
+                return;
+            }
+            let mut names = Names::default();
+            let mut changed: Vec<Change> = Vec::new();
+            for c in s.ops().iter().flat_map(|p| &p.changes) {
+                let (SheetTarget::Cell { sheet, at }, SheetValue::Cell(old), SheetValue::Cell(new)) =
+                    (&c.target, &c.old, &c.new)
+                else {
+                    continue;
+                };
+                if old == new {
+                    continue;
+                }
+                match changed.iter_mut().find(|c| (c.0, c.1) == (*sheet, *at)) {
+                    Some(c) => c.3 = new.as_ref(),
+                    None => changed.push((*sheet, *at, old.as_ref(), new.as_ref())),
+                }
+                if changed.len() > NAMED {
+                    break;
+                }
+            }
+            // A table that is all new says itself what it is.
+            let one_row = changed.iter().all(|c| c.1.row == changed[0].1.row);
+            let named = changed.iter().take(NAMED).filter(|(.., old, _)| {
+                changed.len() > 1 && (one_row || old.is_some_and(has_content))
+            });
+            for (sheet, at, ..) in named {
+                let name = cell_title(&wb, *sheet, *at);
+                names.cells.extend(name.map(|n| (*at, n)));
+            }
+            let only_cells = s.label().starts_with("Set ");
+            names.title = only_cells
+                .then(|| title_of(&wb, s.label(), &changed))
+                .flatten();
+            let mut cards = self.cards.iter_mut();
+            if let Some(c) = cards.find(|c| c.batch == batch && c.id == s.id()) {
+                c.names = names;
+            }
+        }
     }
 
     /// Marks suggestions outdated after the book changed. Call after every
@@ -325,14 +410,6 @@ impl Review {
         }
     }
 
-    /// Cards that can be accepted right now.
-    pub fn acceptable(&self) -> usize {
-        self.cards
-            .iter()
-            .filter(|c| c.state == CardState::Pending && c.needs.is_empty())
-            .count()
-    }
-
     /// The cards that wait to be accepted.
     pub fn open_cards(&self) -> Vec<u64> {
         let open = |i: &usize| self.cards[*i].state == CardState::Pending;
@@ -348,7 +425,7 @@ impl Review {
         let version = book.structure_version();
         let mut second: Option<Book> = None;
         let mut done: HashSet<(usize, SuggestionId)> = HashSet::new();
-        let (mut cards, mut moved) = (Vec::new(), Vec::new());
+        let mut places = Places::default();
         for (i, c) in self.cards.iter().enumerate() {
             let ready = c.needs.iter().all(|n| done.contains(&(c.batch, *n)));
             let fits = c.state == CardState::Pending && c.expected == version;
@@ -361,23 +438,27 @@ impl Review {
                 continue;
             }
             done.insert((c.batch, c.id));
-            let mut places: Vec<(usize, Rect)> = Vec::new();
-            for p in s.ops() {
-                note_places(p, &mut places, &mut moved);
-            }
-            cards.push(ProposedCells {
-                card: i as u64,
-                title: c.label.clone(),
-                places,
-            });
+            places.follow(i as u64, c.title().to_owned(), s.ops());
         }
+        let Places {
+            mut cards,
+            moved,
+            written,
+            gone,
+        } = places;
         let first = |c: &ProposedCells| {
             let at = c.places.first();
             at.map_or((usize::MAX, 0, 0), |(s, r)| (*s, r.top, r.left))
         };
         cards.sort_by_key(first);
         let book = second.filter(|_| !cards.is_empty())?;
-        Some(Waiting { book, cards, moved })
+        Some(Waiting {
+            book,
+            cards,
+            moved,
+            written,
+            gone,
+        })
     }
 
     /// The cells to highlight in the grid, with their proposed content.
@@ -519,7 +600,7 @@ impl Review {
                 .into_iter()
                 .take(ROWS_SHOWN)
                 .map(|(at, old, new)| CardRow {
-                    place: cell_name(at).into(),
+                    place: c.names.of(at).into(),
                     old: cell_text(old.as_ref()).into(),
                     new: new_text(old.as_ref(), new.as_ref()).into(),
                 })
@@ -527,7 +608,7 @@ impl Review {
         }
         Some(Card {
             id: card,
-            title: c.label.clone().into(),
+            title: c.title().to_owned().into(),
             rows,
             more,
             picture: c.picture.clone(),
@@ -537,91 +618,27 @@ impl Review {
     }
 }
 
-/// Adds the cells an operation changes to those of its card, one area for
-/// each sheet, and notes sheets whose cells it moves.
-fn note_places(p: &Proposed<Workbook>, places: &mut Vec<(usize, Rect)>, moved: &mut Vec<usize>) {
-    let mut grow = |sheet: usize, r: Rect| match places.iter_mut().find(|p| p.0 == sheet) {
-        Some((_, all)) => {
-            all.top = all.top.min(r.top);
-            all.left = all.left.min(r.left);
-            all.bottom = all.bottom.max(r.bottom);
-            all.right = all.right.max(r.right);
-        }
-        None => places.push((sheet, r)),
-    };
-    let corner = Rect::cell(CellRef { row: 0, col: 0 });
-    let mut ops = vec![&p.op];
-    while let Some(op) = ops.pop() {
-        match op {
-            SheetOp::Batch(all) => ops.extend(all),
-            SheetOp::Insert {
-                sheet,
-                axis,
-                at,
-                count,
-                ..
-            }
-            | SheetOp::Delete {
-                sheet,
-                axis,
-                at,
-                count,
-                ..
-            } => {
-                moved.push(*sheet);
-                let last = at.saturating_add((*count).max(1) - 1);
-                grow(
-                    *sheet,
-                    match axis {
-                        Axis::Rows => Rect {
-                            top: *at,
-                            bottom: last.min(MAX_ROWS - 1),
-                            left: 0,
-                            right: MAX_COLS - 1,
-                        },
-                        Axis::Cols => Rect {
-                            top: 0,
-                            bottom: MAX_ROWS - 1,
-                            left: *at,
-                            right: last.min(MAX_COLS - 1),
-                        },
-                    },
-                );
-            }
-            SheetOp::AddSheet { index, sheet, .. } => {
-                let cells = sheet.cells.keys().take(1);
-                cells.for_each(|at| grow(*index, Rect::cell(*at)));
-                grow(*index, corner);
-            }
-            SheetOp::SetPart {
-                sheet,
-                part: SheetPart::Drawings(all),
-            } => {
-                // The last one is the new one.
-                let from = all.last().and_then(|d| match &d.anchor {
-                    Anchor::Cells { from, .. } | Anchor::Cell { from, .. } => Some(from.cell),
-                    Anchor::Sheet { .. } => None,
-                });
-                grow(*sheet, from.map_or(corner, Rect::cell));
-            }
-            _ => {}
-        }
+/// A changed cell with its content before and after.
+type Change<'c> = (usize, CellRef, Option<&'c Cell>, Option<&'c Cell>);
+
+/// "Number of guests: 200 → 55" for one cell, "Total: D13, E13" for some of
+/// one row.
+fn title_of(wb: &Workbook, label: &str, changed: &[Change]) -> Option<String> {
+    if let [(sheet, at, old, new)] = changed {
+        let name = cell_title(wb, *sheet, *at)?;
+        let (old, new) = (cell_text(*old), new_text(*old, *new));
+        return Some(format!("{name}: {old} \u{2192} {new}"));
     }
-    for c in &p.changes {
-        match (&c.target, c.old != c.new) {
-            (SheetTarget::Cell { sheet, at }, true) => grow(*sheet, Rect::cell(*at)),
-            (SheetTarget::Range { sheet, range }, true) => {
-                let area = Rect {
-                    top: range.top,
-                    left: range.left,
-                    bottom: range.bottom,
-                    right: range.right,
-                };
-                grow(*sheet, area);
-            }
-            _ => {}
-        }
+    let (sheet, first, ..) = changed.first()?;
+    let one_row = |c: &Change| c.0 == *sheet && c.1.row == first.row;
+    if changed.len() > NAMED || !changed.iter().all(one_row) {
+        return None;
     }
+    let last = changed.last()?;
+    let row = row_title(wb, *sheet, last.1)?;
+    // "Set Sheet1!D13:E13"
+    let place = label.strip_prefix("Set ")?;
+    Some(format!("{row}: change {place}"))
 }
 
 fn is_structural(op: &SheetOp) -> bool {

@@ -623,19 +623,18 @@ impl Chat {
     fn card(&self, card: &Card, cx: &mut Context<Self>) -> Div {
         let id = card.id;
         let rows = card.rows.iter().map(|row| {
-            div()
+            // A cell with a name has a line of its own for it.
+            let named = row.place.chars().count() > 10;
+            let place = div()
+                .line_clamp(2)
+                .text_ellipsis()
+                .text_color(rgb(theme::MUTED))
+                .child(row.place.clone());
+            let change = div()
                 .flex()
                 .gap_2()
-                .text_size(px(12.))
-                .child(
-                    div()
-                        .w(px(64.))
-                        .flex_none()
-                        .line_clamp(2)
-                        .text_ellipsis()
-                        .text_color(rgb(theme::MUTED))
-                        .child(row.place.clone()),
-                )
+                .flex_1()
+                .min_w_0()
                 // What is all new has the whole line.
                 .when(!row.old.is_empty(), |d| {
                     d.child(
@@ -657,7 +656,11 @@ impl Chat {
                         .text_ellipsis()
                         .text_color(rgb(theme::PROPOSED))
                         .child(row.new.clone()),
-                )
+                );
+            div().flex().text_size(px(12.)).map(|d| match named {
+                true => d.flex_col().child(place).child(change),
+                false => d.gap_2().child(place.w(px(64.)).flex_none()).child(change),
+            })
         });
         let footer = match card.state {
             CardState::Waiting => div()

@@ -516,7 +516,7 @@ impl SheetView {
     fn render_tab(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let name = self.book.sheet(i).map(|s| s.name.clone());
         let name = name.unwrap_or_default();
-        let active = i == self.sheet;
+        let active = i == self.sheet && !self.is_viewing_proposed();
         let color = self.book.tab(i).color;
         let target = self.edit.as_ref().map(|e| e.target);
         let renaming = target == Some(Target::SheetName(i));
@@ -579,7 +579,16 @@ impl SheetView {
             let copy = window.modifiers().control;
             v.drop_tab(dragged.0, i, copy, cx);
         }))
-        .child(name)
+        .map(|d| match self.proposed_fate(i) {
+            None => d.child(name),
+            // A proposal would take it out, or call it something else.
+            Some(None) => d
+                .text_color(rgb(theme::GONE_LINE))
+                .child(div().line_through().child(name)),
+            Some(Some(new)) => d
+                .text_color(rgb(theme::PENDING_TEXT))
+                .child(format!("{name} \u{2192} {new}")),
+        })
         .into_any_element()
     }
 }

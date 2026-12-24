@@ -1320,10 +1320,26 @@ impl SheetView {
                 rect_quad(d, b, color(theme::PENDING_FILL), clip);
             }
         }
+        for b in self.struck.iter().filter_map(|at| l.cell_bounds(*at)) {
+            rect_quad(d, b, color(theme::GONE_FILL), clip);
+        }
 
         self.borders(l, d);
         self.cell_texts(l, window, d);
         self.pending_texts(l, window, d);
+        for at in &self.struck {
+            let Some(b) = l.cell_bounds(*at) else {
+                continue;
+            };
+            if self.book.cell(sheet, *at).is_some_and(has_content) {
+                let middle = b.origin.y + b.size.height / 2.;
+                let line = Bounds::new(
+                    point(b.origin.x + px(PAD), middle),
+                    size((b.size.width - px(2. * PAD)).max(px(0.)), px(1.)),
+                );
+                rect_quad(d, line, color(theme::GONE_LINE), clip);
+            }
+        }
         for at in &self.tinted {
             let Some(b) = l.cell_bounds(*at) else {
                 continue;
@@ -2216,7 +2232,7 @@ impl SheetView {
             let tc = if on { theme::EXCEL } else { theme::HEADER_TEXT };
             let name = names
                 .and_then(|t| t.column_at(col))
-                .map_or_else(|| ed_formula::column_name(col), |c| c.name.clone());
+                .map_or_else(|| self.line_name(Axis::Cols, col), |c| c.name.clone());
             let line = shape(window, &name, header_font.clone(), header_size, color(tc));
             let tx = x + ((w - f32::from(line.width)) / 2.0).max(PAD.min(1.0));
             d.push(Draw::Text(
@@ -2272,7 +2288,7 @@ impl SheetView {
             let tc = if on { theme::EXCEL } else { theme::HEADER_TEXT };
             let line = shape(
                 window,
-                &(row + 1).to_string(),
+                &self.line_name(Axis::Rows, row),
                 header_font.clone(),
                 header_size,
                 color(tc),
@@ -2705,6 +2721,9 @@ impl Element for GridElement {
                 view.update(cx, |v, cx| match e.modifiers.control {
                     true if delta.y == px(0.) => {}
                     true => v.zoom_wheel(delta.y > px(0.), e.position, window, cx),
+                    false if v.has_moved_cells() => {
+                        v.scroll_proposed(e.position, delta, e.modifiers.shift, cx)
+                    }
                     false => v.scroll_at(e.position, delta, e.modifiers.shift, cx),
                 });
             }

@@ -739,7 +739,9 @@ impl SlidesView {
     pub fn status(&self) -> String {
         match &self.masters {
             Some(m) => m.view.status(&self.editor),
-            None => self.editor.status(),
+            None => self
+                .proposed_status()
+                .unwrap_or_else(|| self.editor.status()),
         }
     }
 

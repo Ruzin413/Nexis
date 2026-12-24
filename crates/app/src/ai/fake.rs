@@ -377,6 +377,22 @@ fn step(body: &str, results: &[Value]) -> Step {
             Step::Tool("find", json!({"query": "the"})),
             Step::Say(["This is what the first pages say ", "(page 1)."]),
         ]
+    } else if offers("insert_rows") && question(body).contains("new row") {
+        // For the budget of the first real trial.
+        vec![
+            Step::Tool("insert_rows", json!({"row": 9})),
+            Step::Tool(
+                "set_cells",
+                json!({"start": "A9", "rows": [["Flowers", 0, 400]]}),
+            ),
+            Step::Tool("set_cells", json!({"start": "B3", "rows": [[55]]})),
+            Step::Tool("delete_rows", json!({"row": 11})),
+            Step::Tool(
+                "rename_sheet",
+                json!({"sheet": "Sheet1", "new_name": "Budget"}),
+            ),
+            Step::Say(["I proposed a row for the flowers, ", "without the photos."]),
+        ]
     } else if offers("dashboard") && question(body).contains("dashboard") {
         vec![
             Step::Tool(
