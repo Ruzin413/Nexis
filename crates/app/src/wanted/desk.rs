@@ -2,6 +2,7 @@
 //! chat shows it below the conversation, Insert > Picture in a dialog.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::mem::Discriminant;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{TryRecvError, channel};
@@ -23,7 +24,7 @@ use ed_ui::settings::Section;
 use ed_ui::{Kind, Shell};
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, Image, PathPromptOptions,
-    Subscription, WeakEntity, Window, prelude::*,
+    ScrollHandle, Subscription, WeakEntity, Window, prelude::*,
 };
 
 use super::choice::{Line, Lines, Source, State, icons_for, prompt, within};
@@ -67,6 +68,8 @@ pub enum DeskEvent {
     Over,
     /// The user does not want to see the card any more.
     Close,
+    /// The card shows something else now, to be read from its top.
+    Turned,
 }
 
 #[derive(Clone)]
@@ -179,6 +182,9 @@ pub struct Desk {
     stop: Arc<AtomicBool>,
     next: u64,
     pub(super) focus: FocusHandle,
+    pub(super) scroll: ScrollHandle,
+    /// What the card showed when it was drawn last.
+    pub(super) turned: Option<(u64, Discriminant<State>, bool)>,
     _watch: [Subscription; 2],
 }
 
@@ -210,6 +216,11 @@ fn photo_wish(w: &PictureWish) -> PhotoWish {
 fn why(error: &Error, from: &str) -> String {
     match error {
         Error::NoConnection => format!("There is no connection to {from}."),
+        Error::RateLimited {
+            retry_after: None | Some(..60),
+        } => {
+            format!("{from} is busy just now. Try again in a moment, or choose another source.")
+        }
         Error::RateLimited { .. } => {
             format!(
                 "{from} has had enough questions for now. Try again later, or choose another source."
@@ -269,6 +280,8 @@ impl Desk {
             stop: Arc::new(AtomicBool::new(false)),
             next: 0,
             focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+            turned: None,
             _watch: watch,
         }
     }
@@ -1095,8 +1108,13 @@ impl Desk {
                     this.arrive(id, new, cx);
                 }
                 Err(Error::Cancelled) => drop(this.picked.remove(&id)),
-                // The connection is gone, not the photo.
-                Err(e @ Error::NoConnection) => {
+                // The connection or the time is wrong, not the photo.
+                Err(
+                    e @ (Error::NoConnection
+                    | Error::ConnectionLost
+                    | Error::Timeout
+                    | Error::RateLimited { .. }),
+                ) => {
                     this.no_photo(id, &why(&e, photo.service.name()), cx);
                 }
                 Err(_) => {

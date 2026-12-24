@@ -505,22 +505,29 @@ fn read_openverse(answer: &Value) -> Vec<Photo> {
 }
 
 fn json(url: &str, cancel: &AtomicBool) -> Result<Value, Error> {
+    patiently(cancel, &mut || {
+        let bytes = get_bytes(url, "application/json", LARGEST_ANSWER, cancel)?;
+        let answer: Value = serde_json::from_slice(&bytes).map_err(|_| Error::InvalidResponse {
+            message: "The photo service sent an answer that could not be read.".to_owned(),
+        })?;
+        // Commons says so in an answer that looks like any other: without a
+        // look at it, it would seem to have no photos.
+        match is_busy(&answer) {
+            true => Err(Error::RateLimited { retry_after: None }),
+            false => Ok(answer),
+        }
+    })
+}
+
+/// Asks again after a pause while the service says it is busy.
+fn patiently<T>(
+    cancel: &AtomicBool,
+    ask: &mut dyn FnMut() -> Result<T, Error>,
+) -> Result<T, Error> {
     let mut turn = 0;
     loop {
-        let error = match get_bytes(url, "application/json", LARGEST_ANSWER, cancel) {
-            Ok(bytes) => {
-                let answer =
-                    serde_json::from_slice(&bytes).map_err(|_| Error::InvalidResponse {
-                        message: "The photo service sent an answer that could not be read."
-                            .to_owned(),
-                    })?;
-                // Commons says so in an answer that looks like any other:
-                // without a look at it, it would seem to have no photos.
-                if !is_busy(&answer) {
-                    return Ok(answer);
-                }
-                Error::RateLimited { retry_after: None }
-            }
+        let error = match ask() {
+            Ok(it) => return Ok(it),
             Err(e) => e,
         };
         let Some(pause) = pause(&error, turn) else {
@@ -607,7 +614,7 @@ pub fn is_picture(bytes: &[u8]) -> bool {
 
 /// Openverse refuses to be asked for `image/*`; what comes is checked here.
 fn picture(url: &str, limit: usize, cancel: &AtomicBool) -> Result<Vec<u8>, Error> {
-    let bytes = get_bytes(url, "*/*", limit, cancel)?;
+    let bytes = patiently(cancel, &mut || get_bytes(url, "*/*", limit, cancel))?;
     match is_picture(&bytes) {
         true => Ok(bytes),
         false => Err(Error::InvalidResponse {

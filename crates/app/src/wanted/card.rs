@@ -680,6 +680,13 @@ impl Desk {
 
 impl Render for Desk {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = self.current();
+        let now = now.map(|l| (l.id, std::mem::discriminant(&l.state), self.how_many));
+        if self.turned != now {
+            self.turned = now;
+            self.scroll.set_offset(gpui::Point::default());
+            cx.emit(DeskEvent::Turned);
+        }
         let count = self.lines.list.len();
         let asks = self
             .current()
@@ -744,6 +751,7 @@ impl Render for Desk {
             .min_h_0()
             .gap_2()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .max_h(px(HIGHEST))
             .when(self.alone, |d| d.w_full())
             .when(!self.alone, |d| {

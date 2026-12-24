@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, AnyView, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
-    Focusable, FollowMode, FontWeight, Image, List, ListAlignment, ListState, SharedString,
-    Stateful, Window, canvas, div, img, list, prelude::*, px, relative,
+    Focusable, FollowMode, FontWeight, Image, List, ListAlignment, ListState, ScrollHandle,
+    SharedString, Stateful, Window, canvas, div, img, list, prelude::*, px, relative,
 };
 
 use crate::ai_web::WebState;
@@ -266,6 +266,7 @@ pub struct Chat {
     below: Option<(AnyView, FocusHandle)>,
     /// It has just come.
     below_is_new: bool,
+    below_scroll: ScrollHandle,
     /// The picture shown over the window.
     pub(crate) large: Option<Large>,
 }
@@ -309,6 +310,7 @@ impl Chat {
             unfolded: HashSet::new(),
             below: None,
             below_is_new: false,
+            below_scroll: ScrollHandle::new(),
             large: None,
         }
     }
@@ -329,6 +331,11 @@ impl Chat {
             self.below = view;
             cx.notify();
         }
+    }
+
+    /// The card above the prompt shows something else now.
+    pub fn show_top_of_below(&self) {
+        self.below_scroll.set_offset(gpui::Point::default());
     }
 
     /// Starts a new chat, as the + button does.
@@ -948,6 +955,7 @@ impl Chat {
                     false => d.max_h(relative(0.6)),
                 })
                 .overflow_y_scroll()
+                .track_scroll(&self.below_scroll)
                 .child(column().children(below).children(rules)),
         )
     }

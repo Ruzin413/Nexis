@@ -256,6 +256,7 @@ impl Assistant {
                     self.setup.store_problem = Some(e);
                 }
             }
+            DeskEvent::Turned => return self.chat.update(cx, |chat, _| chat.show_top_of_below()),
             DeskEvent::Over => {}
             DeskEvent::Close if !alone => self.painting.cards[place(kind)] = None,
             DeskEvent::Close => {}

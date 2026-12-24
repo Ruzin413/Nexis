@@ -1,8 +1,8 @@
 //! A picture of the chat, large over the window.
 
 use gpui::{
-    AnyElement, ClickEvent, Context, FocusHandle, KeyDownEvent, ObjectFit, SharedString, Window,
-    div, img, prelude::*, px,
+    AnyElement, ClickEvent, Context, FocusHandle, Focusable, KeyDownEvent, ObjectFit, SharedString,
+    Window, div, img, prelude::*, px,
 };
 
 use crate::chat::{Chat, Drawing, Entry};
