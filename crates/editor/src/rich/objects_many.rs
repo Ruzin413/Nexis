@@ -150,7 +150,8 @@ impl<S: Shaper> DocEditor<S> {
 
     /// The object at a point of the view, also where its text is.
     pub fn object_here(&mut self, p: ed_render::Point) -> Option<Pos> {
-        self.core.object_under(p)
+        let found = self.seen(|e| e.core.object_under(p))?;
+        self.object_behind(found)
     }
 
     /// Takes hold of one of several selected objects: it is the first now.
@@ -171,8 +172,9 @@ impl<S: Shaper> DocEditor<S> {
     pub fn other_frames(&self) -> Vec<(Rect, f32)> {
         let [dx, dy] = self.dragged().unwrap_or_default();
         let all = self.chosen_objects();
-        let others = all.get(1..).unwrap_or_default();
-        let seen = self.core.objects.seen.iter();
+        let others = all.get(1..).unwrap_or_default().iter();
+        let others: Vec<Pos> = others.map(|p| self.place_shown(*p)).collect();
+        let seen = self.face().objects.seen.iter();
         seen.filter(|s| others.contains(&s.at))
             .map(|s| {
                 let f = s.frame;

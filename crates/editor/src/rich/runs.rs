@@ -75,14 +75,21 @@ pub enum Changed {
     Deleted(u32),
     /// Only its formatting changed, or changes only have a bar.
     Formatted,
+    /// Its formatting would change if a proposal were accepted.
+    Reformed,
 }
 
 impl Changed {
     pub fn color(self) -> Option<u32> {
         match self {
             Changed::Inserted(c) | Changed::Deleted(c) => Some(c),
-            Changed::Formatted => None,
+            Changed::Formatted | Changed::Reformed => None,
         }
+    }
+
+    /// Whether it is no change yet, only proposed.
+    pub fn is_proposed(self) -> bool {
+        self == Changed::Reformed || self.color() == Some(super::proposals::PROPOSED)
     }
 }
 

@@ -490,10 +490,13 @@ impl<S: Shaper> DocEditor<S> {
     /// The object a click at a point of the view takes hold of. Inside a
     /// text box a click goes to the text instead.
     pub fn object_under(&mut self, p: Point) -> Option<Pos> {
-        if self.core.point_in_box(p).is_some() || self.core.box_under(p).is_some() {
-            return None;
-        }
-        self.core.object_under(p)
+        let found = self.seen(|e| {
+            if e.core.point_in_box(p).is_some() || e.core.box_under(p).is_some() {
+                return None;
+            }
+            e.core.object_under(p)
+        })?;
+        self.object_behind(found)
     }
 
     /// Selects the object at a place in the text.
@@ -523,7 +526,8 @@ impl<S: Shaper> DocEditor<S> {
     /// The selected object as it was drawn last; `None` out of view.
     pub fn object_state(&self) -> Option<ObjectState> {
         let at = self.core.chosen_object()?;
-        let seen = self.core.objects.seen.iter().find(|s| s.at == at)?;
+        let shown = self.place_shown(at);
+        let seen = self.face().objects.seen.iter().find(|s| s.at == shown)?;
         Some(ObjectState {
             at,
             sort: self.object_sort()?,

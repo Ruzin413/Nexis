@@ -144,6 +144,8 @@ pub struct ChatState {
     pub can_retry: bool,
     /// Cards that can be accepted now.
     pub pending: usize,
+    /// The card whose change the user looks at in the document.
+    pub looked_at: Option<u64>,
     /// The service and model in use, such as "OpenRouter · GPT-4o", shown
     /// under the prompt.
     pub model: SharedString,
@@ -370,6 +372,13 @@ impl Chat {
         let sent = now > before && matches!(self.state.entries.last(), Some(Entry::User(_)));
         if sent || now < before {
             self.list.set_follow_mode(FollowMode::Tail);
+        } else if self.state.looked_at != old.looked_at {
+            let mut entries = self.state.entries.iter();
+            let is = |e: &Entry| matches!(e, Entry::Card(c) if Some(c.id) == self.state.looked_at);
+            if let Some(i) = entries.position(is) {
+                self.list.set_follow_mode(FollowMode::Normal);
+                self.list.scroll_to_reveal_item(i);
+            }
         }
         cx.notify();
     }
@@ -685,6 +694,7 @@ impl Chat {
             ),
         };
         let open = matches!(card.state, CardState::Pending | CardState::Waiting);
+        let looked_at = open && self.state.looked_at == Some(id);
         div().child(
             div()
                 .id(("card", id))
@@ -695,7 +705,11 @@ impl Chat {
                 .rounded_md()
                 .border_1()
                 .border_color(rgb(if open { theme::PROPOSED } else { theme::BORDER }))
-                .bg(rgb(theme::SURFACE))
+                .bg(rgb(match looked_at {
+                    true => theme::PROPOSED_FILL,
+                    false => theme::SURFACE,
+                }))
+                .when(looked_at, |d| d.border_l_4())
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(theme::PROPOSED_FILL)))
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::ShowCard(id))))

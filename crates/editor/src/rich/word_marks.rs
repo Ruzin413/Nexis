@@ -45,6 +45,13 @@ pub(crate) struct WordMarks {
     typing: Option<Pos>,
 }
 
+impl WordMarks {
+    /// Shows lines when those of the document show.
+    pub fn follow(&mut self, other: &WordMarks) {
+        (self.on, self.rules) = (other.on, other.rules);
+    }
+}
+
 /// The marks of `old` that are still right for `new`: those before and after
 /// the part that is different.
 fn moved(old: &Checked, new: &str) -> Vec<WordMark> {
@@ -141,13 +148,19 @@ impl<S: Shaper> DocEditor<S> {
     /// The paragraphs in view whose text was not checked since it changed.
     /// Ask after a frame was drawn, best when typing has paused.
     pub fn paragraphs_to_check(&self) -> Vec<BlockId> {
-        let shown = self.core.word_marks.shown.iter().copied();
-        shown.filter(|b| !self.core.is_checked(*b)).collect()
+        let face = self.face();
+        let shown = face.word_marks.shown.iter().copied();
+        shown.filter(|b| !face.is_checked(*b)).collect()
     }
 
     /// Hands in what is wrong in a paragraph whose text was `text` when it
     /// was checked. False if it is another one by now: then check it again.
     pub fn set_word_marks(&mut self, block: BlockId, text: &str, marks: Vec<WordMark>) -> bool {
+        let shown = self.has_proposals() && self.seen(|e| e.note_marks(block, text, marks.clone()));
+        self.note_marks(block, text, marks) || shown
+    }
+
+    fn note_marks(&mut self, block: BlockId, text: &str, marks: Vec<WordMark>) -> bool {
         if self.core.doc.paragraph(block).is_none() || self.core.para_text(block) != text {
             return false;
         }

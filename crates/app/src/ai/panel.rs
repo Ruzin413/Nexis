@@ -38,7 +38,7 @@ use super::web;
 use crate::deck::SlidesView;
 use crate::files::window::Files;
 use crate::pdf_view::PdfView;
-use crate::view::DocumentView;
+use crate::view::{DocumentView, ProposalAsk};
 use crate::wanted::WantPicture;
 use ed_model::suggest::Suggestions;
 use ed_slides::template::Recipe;
@@ -145,6 +145,9 @@ pub struct Assistant {
     /// The state of the document and the slides that their suggestions were
     /// last compared with.
     word_seen: u64,
+    /// The cards the page was asked to show, and the changes the document
+    /// had then.
+    word_shown: (Vec<u64>, u64),
     slides_seen: u64,
     /// The spreadsheet's file, so its chats are linked to it.
     sheet_path: Option<String>,
@@ -208,6 +211,11 @@ impl Assistant {
                 this.ask_picture(Kind::Presentation, window, cx)
             }),
             cx.observe(&document, |this, _, cx| this.word_changed(cx)),
+            cx.subscribe_in(
+                &document,
+                window,
+                |this, _, ask: &ProposalAsk, window, cx| this.on_page_ask(*ask, window, cx),
+            ),
             cx.observe(&deck, |this, _, cx| this.slides_changed(cx)),
             cx.subscribe(shell, |this, _, event: &ShellEvent, cx| {
                 if let ShellEvent::KindChanged(kind) = *event {
@@ -244,6 +252,7 @@ impl Assistant {
             slides: Slot::new(Kind::Presentation),
             pdf: Slot::new(Kind::Pdf),
             word_seen: 0,
+            word_shown: Default::default(),
             slides_seen: 0,
             sheet_path: None,
             offer: None,
@@ -950,6 +959,9 @@ impl Assistant {
             Kind::Word => {
                 let places = self.word.convo.word_review.places(card);
                 self.document.update(cx, |view, cx| {
+                    if view.show_proposal(card, cx) {
+                        return true;
+                    }
                     places.into_iter().any(|b| view.show_block(b, window, cx))
                 });
             }
@@ -982,6 +994,55 @@ impl Assistant {
         if now.is_some_and(|n| n != self.word_seen) && self.check_pages(cx) {
             self.refresh(cx);
         }
+        self.show_on_page(cx);
+    }
+
+    /// What the user did with a proposal on the page, not in the chat.
+    fn on_page_ask(&mut self, ask: ProposalAsk, window: &mut Window, cx: &mut Context<Self>) {
+        if self.kind != Kind::Word {
+            return;
+        }
+        match ask {
+            ProposalAsk::Look(card) => {
+                self.word.convo.looked_at = Some(card);
+                self.refresh(cx);
+            }
+            ProposalAsk::Accept(card) => self.on_chat(&ChatEvent::Accept(card), window, cx),
+            ProposalAsk::Reject(card) => self.on_chat(&ChatEvent::Reject(card), window, cx),
+            ProposalAsk::AcceptAll => self.on_chat(&ChatEvent::AcceptAll, window, cx),
+            ProposalAsk::RejectAll => self.on_chat(&ChatEvent::RejectAll, window, cx),
+        }
+    }
+
+    /// The page shows the cards that wait, as they fit the document now.
+    fn show_on_page(&mut self, cx: &mut Context<Self>) {
+        let open = self.word.convo.word_review.open_cards();
+        let view = self.document.read(cx);
+        // What the mouse only tries out is over in a moment.
+        if view.is_trial() {
+            return;
+        }
+        if open.is_empty() && !view.has_proposals() {
+            self.word_shown = Default::default();
+            return;
+        }
+        let Some(changes) = view.word().map(|e| e.changes()) else {
+            return;
+        };
+        let shown = view.has_proposals();
+        let stale = self.document.update(cx, |v, _| v.proposals_are_stale());
+        let now = (open, changes);
+        let same = now.0 == self.word_shown.0 && (shown || now.1 == self.word_shown.1);
+        if same && !stale {
+            return;
+        }
+        self.word_shown = now;
+        let waiting = match self.document.read(cx).word() {
+            Some(e) => self.word.convo.word_review.waiting(e.doc()),
+            None => None,
+        };
+        self.document
+            .update(cx, |v, cx| v.set_proposals(waiting, cx));
     }
 
     fn slides_changed(&mut self, cx: &mut Context<Self>) {
@@ -1528,6 +1589,7 @@ impl Assistant {
 
     /// Shows the current state in the chat panel and the grid.
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.show_on_page(cx);
         if self.polling_needed {
             self.polling_needed = false;
             self.start_polling(cx);

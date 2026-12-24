@@ -89,6 +89,7 @@ mod pages;
 mod paint;
 mod para;
 mod paragraph;
+mod proposals;
 mod refs;
 mod refs_authorities;
 mod refs_merge;
@@ -172,6 +173,7 @@ pub use objects_special::Drawn;
 pub use outside::{PasteLook, content_of_part};
 pub use pages::PageBox;
 pub use paragraph::ParaLook;
+pub use proposals::{PROPOSED, PROPOSER, ProposalLook, ProposalSpot, Waiting, blocks_of, proposer};
 pub use refs::RefKind;
 pub use refs_merge::readable_code;
 pub use review::{CommentCard, CommentText, Markup, ShowChanges, author_color, change_label};
@@ -238,6 +240,8 @@ pub struct DocEditor<S: Shaper> {
     core: Core<S>,
     history: History<Core<S>>,
     trial: Option<trial::Trial<S>>,
+    /// What waits to be accepted, on a copy that shows instead.
+    proposed: Option<Box<proposals::Proposals<S>>>,
     /// Counts changes to the document, for noticing them from outside.
     changes: u64,
     /// So many blocks are laid out since the change with that number.
@@ -261,6 +265,7 @@ impl<S: Shaper> DocEditor<S> {
             core: Core::new(shaper, doc),
             history: History::new(),
             trial: None,
+            proposed: None,
             changes: 0,
             laid: (0, 0),
             made_header: None,
@@ -282,6 +287,8 @@ impl<S: Shaper> DocEditor<S> {
         self.core.load(doc);
         self.history = History::new();
         self.trial = None;
+        self.proposed = None;
+        self.core.log = None;
         self.refused = false;
         self.changes += 1;
     }
@@ -432,6 +439,9 @@ impl<S: Shaper> DocEditor<S> {
         let before = self.core.sel;
         self.core.composition = None;
         self.history.end_merge();
+        // Tracked, it is a change of the user, who accepts it.
+        let tracked = self.is_tracking().then(|| self.core.doc.clone());
+        let by = self.signature();
         let r = self.history.transact(&mut self.core, label, |tx| {
             tx.apply(&EdOp::Select(before))?;
             for p in ops {
@@ -441,6 +451,12 @@ impl<S: Shaper> DocEditor<S> {
                     }
                 }
                 tx.apply(&EdOp::Doc(Box::new(p.op.clone())))?;
+            }
+            if let Some(old) = &tracked {
+                let touched: Vec<_> = ops.iter().flat_map(|p| proposals::blocks_of(p)).collect();
+                for op in tx.doc().doc.ops_to_mark(old, &touched, &by) {
+                    tx.apply(&EdOp::Doc(Box::new(op)))?;
+                }
             }
             let after = tx.doc().sel;
             tx.apply(&EdOp::Select(after))?;
@@ -620,6 +636,9 @@ impl<S: Shaper> DocEditor<S> {
     /// A click at `at`: x from the page's left edge, y from the viewport's
     /// top.
     pub fn click(&mut self, at: Point, extend: bool) {
+        if self.follow() {
+            return self.press(|e| e.click(at, extend));
+        }
         if self.press_outline(at) {
             return;
         }
@@ -653,6 +672,12 @@ impl<S: Shaper> DocEditor<S> {
     /// that was clicked, or back to the text from one. A header that is not
     /// there yet is made.
     pub fn double_click(&mut self, at: Point) {
+        if self.follow() {
+            if !self.header_behind(at) {
+                self.press(|e| e.double_click(at));
+            }
+            return;
+        }
         self.core.settle();
         if self.box_open().is_some() || self.core.box_under(at).is_some() {
             return self.select_word_at(at);
@@ -787,20 +812,22 @@ impl<S: Shaper> DocEditor<S> {
         if self.laid.0 != self.changes {
             self.laid = (self.changes, 0);
         }
-        self.core.sync();
-        let mut i = self.laid.1;
-        let done = self.core.in_body(|c| {
-            while i < c.items.len() && start.elapsed() < time {
-                c.ensure_item(i);
-                i += 1;
+        self.seen(|e| {
+            e.core.sync();
+            let mut i = e.laid.1;
+            let done = e.core.in_body(|c| {
+                while i < c.items.len() && start.elapsed() < time {
+                    c.ensure_item(i);
+                    i += 1;
+                }
+                i >= c.items.len()
+            });
+            e.laid.1 = if done { usize::MAX } else { i };
+            if done {
+                e.core.place_endnotes(true);
             }
-            i >= c.items.len()
-        });
-        self.laid.1 = if done { usize::MAX } else { i };
-        if done {
-            self.core.place_endnotes(true);
-        }
-        done
+            done
+        })
     }
 
     /// What is printed on `page`, from the paper's top left corner, without
@@ -825,6 +852,9 @@ impl<S: Shaper> DocEditor<S> {
     }
 
     pub fn select_word_at(&mut self, at: Point) {
+        if self.follow() {
+            return self.press(|e| e.select_word_at(at));
+        }
         self.core.settle();
         let at = self.point_in_text(at, false);
         let y = self.core.view_top() + at.y as f64;
@@ -839,6 +869,9 @@ impl<S: Shaper> DocEditor<S> {
     /// Three clicks: selects the whole paragraph, with its mark when
     /// another one follows.
     pub fn select_paragraph_at(&mut self, at: Point) {
+        if self.follow() {
+            return self.press(|e| e.select_paragraph_at(at));
+        }
         self.core.settle();
         let at = self.point_in_text(at, false);
         let y = self.core.view_top() + at.y as f64;
@@ -983,6 +1016,14 @@ impl<S: Shaper> DocEditor<S> {
         }
         let (a, b) = self.range_from_utf16(range);
         let up = self.core.upstream && a == self.core.sel.head;
+        if self.follow() {
+            let (a, b) = (self.place_shown(a), self.place_shown(b));
+            return self.seen(|e| e.bounds_between(a, b, up));
+        }
+        self.bounds_between(a, b, up)
+    }
+
+    fn bounds_between(&mut self, a: Pos, b: Pos, up: bool) -> Option<Rect> {
         let (x0, y, h) = self.core.caret(a, up);
         let x1 = if b.block == a.block {
             self.core.caret(b, false).0.max(x0)
@@ -999,9 +1040,11 @@ impl<S: Shaper> DocEditor<S> {
     }
 
     pub fn offset_utf16_at(&mut self, at: Point) -> usize {
-        let y = self.core.view_top() + at.y as f64;
-        let (p, _) = self.core.hit(at.x, y);
-        self.core.to_utf16(p)
+        let p = self.seen(|e| {
+            let y = e.core.view_top() + at.y as f64;
+            e.core.hit(at.x, y).0
+        });
+        self.core.to_utf16(self.place_behind(p))
     }
 
     // ---- View ----
@@ -1026,40 +1069,48 @@ impl<S: Shaper> DocEditor<S> {
 
     /// Width of a page in pixels.
     pub fn page_width(&self) -> f32 {
-        self.core.page_width()
+        self.face().page_width()
     }
 
     pub fn scroll_by(&mut self, dy: f32) {
-        self.core.scroll_by(dy as f64);
+        self.seen(|e| e.core.scroll_by(dy as f64));
     }
 
     /// From the top of the content to the top of the viewport.
     pub fn scroll_offset(&self) -> f64 {
-        self.core.view_top()
+        self.face().view_top()
     }
 
     pub fn content_height(&self) -> f64 {
-        self.core.content_height()
+        self.face().content_height()
     }
 
     /// Everything visible, x from the page's left edge, y from the
     /// viewport's top.
     pub fn display_list(&mut self) -> DisplayList {
-        self.core.display_list()
+        let list = self.seen(|e| e.core.display_list());
+        self.note_caret();
+        list
     }
 
     /// The box of a caret at the selection's head: x from the page's left
     /// edge, y from the viewport's top.
     pub fn caret_box(&mut self) -> Rect {
-        let inside = self.equation_caret();
-        let (x, y, h) =
-            inside.unwrap_or_else(|| self.core.caret(self.core.sel.head, self.core.upstream));
-        Rect::new(x, (y - self.core.view_top()) as f32, 1.0, h)
+        self.seen(|e| {
+            let inside = e.equation_caret();
+            let (x, y, h) =
+                inside.unwrap_or_else(|| e.core.caret(e.core.sel.head, e.core.upstream));
+            Rect::new(x, (y - e.core.view_top()) as f32, 1.0, h)
+        })
     }
 
     /// The page holding the caret and the number of pages, both from 1.
     /// Pages far beyond what was laid out are estimated.
     pub fn page_info(&mut self) -> (usize, usize) {
+        self.seen(|e| e.count_pages())
+    }
+
+    fn count_pages(&mut self) -> (usize, usize) {
         let (_, y, _) = self.core.caret(self.core.sel.head, self.core.upstream);
         let total = self.core.pages_total();
         match self.core.on_paper() {
