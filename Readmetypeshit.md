@@ -9,7 +9,7 @@ libraries do the window (GPUI), letter shapes (HarfRust, Skrifa), line breaks
 Fonts, icons, word lists and the definitions of the shapes also come from open
 sources; their licenses are in the repository.
 
-This is the list of everything done so far. State: 24 December 2026, 08:30.
+This is the list of everything done so far. State: 24 December 2026, 10:00.
 
 **What the words mean here**
 
@@ -106,7 +106,7 @@ in the test file, are not pressed.
   new words in purple and deleted ones struck through, in Excel the new values on a
   tint, in PowerPoint the slide as it would be. Beside each change a tick and a cross,
   below a bar to go through them. Nothing of it is in the file before it is accepted.
-  Word was tried with a real model.
+  Tried with a real model in all three.
 - **Rules for the AI in each document,** written by the user and kept inside the file,
   also an `agent.md` in a folder and rules for all documents. Those of a stranger
   are used only after a yes.
