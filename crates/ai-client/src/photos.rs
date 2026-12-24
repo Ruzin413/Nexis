@@ -514,8 +514,8 @@ fn read_openverse(answer: &Value) -> Vec<Photo> {
     all.into_iter().flatten().filter_map(one).collect()
 }
 
-fn json(url: &str, patient: bool, cancel: &AtomicBool) -> Result<Value, Error> {
-    patiently(patient, cancel, &mut || {
+fn json(url: &str, longest: u64, cancel: &AtomicBool) -> Result<Value, Error> {
+    patiently(longest, cancel, &mut || {
         let bytes = get_bytes(url, "application/json", LARGEST_ANSWER, cancel)?;
         let answer: Value = serde_json::from_slice(&bytes).map_err(|_| Error::InvalidResponse {
             message: "The photo service sent an answer that could not be read.".to_owned(),
@@ -529,26 +529,25 @@ fn json(url: &str, patient: bool, cancel: &AtomicBool) -> Result<Value, Error> {
     })
 }
 
-/// Asks again after a pause while the service says it is busy, if there is
-/// patience for that.
+/// Asks again after a pause while the service says it is busy, but waits no
+/// longer than `longest` seconds in all.
 fn patiently<T>(
-    patient: bool,
+    longest: u64,
     cancel: &AtomicBool,
     ask: &mut dyn FnMut() -> Result<T, Error>,
 ) -> Result<T, Error> {
-    let mut turn = 0;
+    let (mut turn, mut waited) = (0, 0);
     loop {
         let error = match ask() {
             Ok(it) => return Ok(it),
             Err(e) => e,
         };
-        if !patient && matches!(error, Error::RateLimited { .. }) {
-            return Err(error);
-        }
-        let Some(pause) = pause(&error, turn) else {
+        let pause = pause(&error, turn).filter(|p| waited + p <= longest);
+        let Some(pause) = pause else {
             return Err(error);
         };
         turn += 1;
+        waited += pause;
         for _ in 0..pause * 10 {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
@@ -559,20 +558,20 @@ fn patiently<T>(
 }
 
 /// Seconds before a busy service is asked again.
-const PAUSES: [u64; 3] = [1, 2, 4];
-/// Nobody waits longer for a list of photos. Commons counts the questions of
-/// a minute, ten for a program it does not know, and says when the next one
-/// begins: six pictures at once need two or three of them.
-const LONGEST_PAUSE: u64 = 60;
+const PAUSES: [u64; 3] = [2, 5, 10];
+/// Nobody waits longer for a service or a picture, in seconds.
+const LONGEST_WAIT: u64 = 10;
+/// Commons counts the questions of a minute and says when the next begins.
+const A_MINUTE: u64 = 60;
 
 /// Seconds after which a service that failed is asked once more, if at all.
 fn pause(error: &Error, turn: usize) -> Option<u64> {
-    let once = |s: u64| (turn == 0 && s <= LONGEST_PAUSE).then_some(s.max(1));
+    let once = |s: u64| (turn == 0 && s <= LONGEST_WAIT).then_some(s.max(1));
     match error {
         Error::RateLimited { retry_after: None } => PAUSES.get(turn).copied(),
         Error::RateLimited {
             retry_after: Some(s),
-        } => (turn < PAUSES.len() && *s <= LONGEST_PAUSE).then_some((*s).max(1)),
+        } => (turn < PAUSES.len() && *s <= A_MINUTE).then_some((*s).max(1)),
         Error::NoConnection
         | Error::ConnectionLost
         | Error::Timeout
@@ -611,14 +610,24 @@ pub fn find_photos(
                 PAGE.min(20),
                 query_escape(&words)
             );
-            json(&url, true, cancel).map(|v| read_openverse(&v))
+            json(&url, LONGEST_WAIT, cancel).map(|v| read_openverse(&v))
         }
     }
 }
 
-/// What Commons said, by the words. Whoever asks it holds this, so that the
-/// pictures of one file, whose widest words are often the same, ask once.
-static SAID: Mutex<Vec<(String, Vec<Photo>)>> = Mutex::new(Vec::new());
+/// What Commons said. Whoever asks it holds this, so that the pictures of one
+/// file, whose widest words are often the same, ask once.
+struct Said {
+    /// By the words.
+    photos: Vec<(String, Vec<Photo>)>,
+    /// Somebody waited for it in vain: until then the others do not.
+    quiet: Option<Instant>,
+}
+
+static SAID: Mutex<Said> = Mutex::new(Said {
+    photos: Vec::new(),
+    quiet: None,
+});
 /// As many answers are kept.
 const KEPT: usize = 40;
 /// Without patience nobody waits longer for others that ask.
@@ -642,18 +651,32 @@ fn ask_commons(words: &str, patient: bool, cancel: &AtomicBool) -> Result<Vec<Ph
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    if let Some((_, photos)) = said.iter().find(|(w, _)| *w == words) {
+    if let Some((_, photos)) = said.photos.iter().find(|(w, _)| *w == words) {
         return Ok(photos.clone());
+    }
+    let left = |until: Instant| until.checked_duration_since(Instant::now());
+    if let Some(left) = said.quiet.and_then(left) {
+        return Err(Error::RateLimited {
+            retry_after: Some(left.as_secs() + 1),
+        });
     }
     let search = query_escape(&format!("{words} filetype:bitmap"));
     let url = format!(
         "{COMMONS}&iiurlwidth={PREVIEW}&generator=search&gsrnamespace=6&gsrlimit={PAGE}&gsrsearch={search}"
     );
-    let photos = json(&url, patient, cancel).map(|v| read_commons(&v))?;
-    if said.len() >= KEPT {
-        said.remove(0);
+    let longest = if patient { A_MINUTE } else { 0 };
+    let photos = json(&url, longest, cancel).map(|v| read_commons(&v));
+    if let Err(Error::RateLimited { retry_after }) = &photos
+        && patient
+    {
+        let pause = retry_after.unwrap_or(A_MINUTE / 2).min(A_MINUTE);
+        said.quiet = Some(Instant::now() + Duration::from_secs(pause));
     }
-    said.push((words, photos.clone()));
+    let photos = photos?;
+    if said.photos.len() >= KEPT {
+        said.photos.remove(0);
+    }
+    said.photos.push((words, photos.clone()));
     Ok(photos)
 }
 
@@ -666,7 +689,9 @@ pub fn is_picture(bytes: &[u8]) -> bool {
 
 /// Openverse refuses to be asked for `image/*`; what comes is checked here.
 fn picture(url: &str, limit: usize, cancel: &AtomicBool) -> Result<Vec<u8>, Error> {
-    let bytes = patiently(true, cancel, &mut || get_bytes(url, "*/*", limit, cancel))?;
+    let bytes = patiently(LONGEST_WAIT, cancel, &mut || {
+        get_bytes(url, "*/*", limit, cancel)
+    })?;
     match is_picture(&bytes) {
         true => Ok(bytes),
         false => Err(Error::InvalidResponse {
@@ -938,7 +963,7 @@ mod tests {
     #[test]
     fn a_service_is_asked_again_only_when_that_may_help() {
         let limited = |retry_after| Error::RateLimited { retry_after };
-        assert_eq!(pause(&limited(None), 0), Some(1));
+        assert_eq!(pause(&limited(None), 0), Some(2));
         assert_eq!(pause(&limited(None), 3), None);
         assert_eq!(pause(&limited(Some(5)), 0), Some(5));
         // The minute may be used up again by the other pictures.
@@ -949,6 +974,24 @@ mod tests {
         assert_eq!(pause(&Error::NoConnection, 0), Some(1));
         assert_eq!(pause(&Error::NoConnection, 1), None);
         assert_eq!(pause(&Error::Cancelled, 0), None);
+    }
+
+    #[test]
+    fn nobody_waits_longer_than_is_allowed() {
+        let cancel = AtomicBool::new(false);
+        let mut asked = 0;
+        let mut ask = || -> Result<(), Error> {
+            asked += 1;
+            Err(Error::RateLimited {
+                retry_after: Some(1),
+            })
+        };
+        assert!(patiently(0, &cancel, &mut ask).is_err());
+        assert!(patiently(1, &cancel, &mut ask).is_err());
+        assert_eq!(asked, 1 + 2);
+        // Another failure does not wait at all then.
+        let mut lost = || -> Result<(), Error> { Err(Error::NoConnection) };
+        assert_eq!(patiently(0, &cancel, &mut lost), Err(Error::NoConnection));
     }
 
     #[test]
