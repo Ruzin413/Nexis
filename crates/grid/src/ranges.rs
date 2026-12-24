@@ -106,6 +106,16 @@ pub(crate) struct Others {
     takes: bool,
 }
 
+impl Others {
+    /// Those beside this selection.
+    pub(crate) fn list_of(&self, sheet: usize, sel: Selection) -> &[Rect] {
+        match self.of == (sheet, sel) {
+            true => &self.list,
+            false => &[],
+        }
+    }
+}
+
 impl SheetView {
     pub(crate) fn others(&self) -> &[Rect] {
         match self.others.of == (self.sheet, self.sel) {

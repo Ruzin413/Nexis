@@ -23,23 +23,23 @@ use super::table_design::prefix;
 /// Text boxes in shapes in text boxes, and so on.
 const MOST_DEEP: usize = 16;
 
-struct Carrier<'d> {
-    from: &'d Doc,
-    to: &'d mut Doc,
+pub(super) struct Carrier<'d> {
+    pub(super) from: &'d Doc,
+    pub(super) to: &'d mut Doc,
     /// Both are of one document: lists have the numbers they had, and markup
     /// that points into the file still does.
-    same: bool,
+    pub(super) same: bool,
     /// Markup stays, to be looked at again when it is known where it goes.
-    keep: bool,
+    pub(super) keep: bool,
     /// The markup of tables means the same in both.
-    markup: bool,
-    ops: Vec<DocOp>,
-    undo: Vec<DocOp>,
-    styles: HashMap<String, Option<String>>,
-    nums: HashMap<u32, Option<u32>>,
-    defs: HashMap<u32, u32>,
-    media: HashMap<String, String>,
-    deep: usize,
+    pub(super) markup: bool,
+    pub(super) ops: Vec<DocOp>,
+    pub(super) undo: Vec<DocOp>,
+    pub(super) styles: HashMap<String, Option<String>>,
+    pub(super) nums: HashMap<u32, Option<u32>>,
+    pub(super) defs: HashMap<u32, u32>,
+    pub(super) media: HashMap<String, String>,
+    pub(super) deep: usize,
 }
 
 /// What a copy brings to a document.
@@ -52,7 +52,7 @@ struct Carried {
 
 /// Whether markup uses nothing but Word's own words: other names would have to
 /// be declared, and relationships belong to one file.
-fn is_plain_markup(raw: &str) -> bool {
+pub(super) fn is_plain_markup(raw: &str) -> bool {
     let mut in_tag = false;
     let mut quote = None;
     let mut word = String::new();
@@ -79,8 +79,27 @@ fn is_plain_markup(raw: &str) -> bool {
     true
 }
 
+impl<'d> Carrier<'d> {
+    pub(super) fn new(from: &'d Doc, to: &'d mut Doc, (same, keep): (bool, bool)) -> Self {
+        Carrier {
+            markup: prefix(from) == "w:" && prefix(to) == "w:",
+            from,
+            to,
+            same,
+            keep,
+            ops: Vec::new(),
+            undo: Vec::new(),
+            styles: HashMap::new(),
+            nums: HashMap::new(),
+            defs: HashMap::new(),
+            media: HashMap::new(),
+            deep: 0,
+        }
+    }
+}
+
 impl Carrier<'_> {
-    fn add(&mut self, op: DocOp) -> bool {
+    pub(super) fn add(&mut self, op: DocOp) -> bool {
         match self.to.apply(&op) {
             Ok(back) => {
                 self.undo.push(back);
@@ -93,7 +112,7 @@ impl Carrier<'_> {
 
     /// The id that a style has here. One with the same name keeps the look it
     /// has here, as in Word; an unknown one comes in with those it is based on.
-    fn style(&mut self, id: &str) -> Option<String> {
+    pub(super) fn style(&mut self, id: &str) -> Option<String> {
         if let Some(known) = self.styles.get(id) {
             return known.clone();
         }
@@ -137,7 +156,7 @@ impl Carrier<'_> {
         None
     }
 
-    fn chars(&mut self, f: &CharFormat) -> CharFormat {
+    pub(super) fn chars(&mut self, f: &CharFormat) -> CharFormat {
         CharFormat {
             style: f.style.as_deref().and_then(|s| self.style(s)),
             origin: f.origin.clone().filter(|_| self.keep),
@@ -145,7 +164,7 @@ impl Carrier<'_> {
         }
     }
 
-    fn para_format(&mut self, f: &ParaFormat) -> ParaFormat {
+    pub(super) fn para_format(&mut self, f: &ParaFormat) -> ParaFormat {
         let list = f.list.map(|n| if n == 0 { Some(0) } else { self.num(n) });
         let list = list.flatten();
         ParaFormat {
@@ -160,7 +179,7 @@ impl Carrier<'_> {
         }
     }
 
-    fn num(&mut self, num: u32) -> Option<u32> {
+    pub(super) fn num(&mut self, num: u32) -> Option<u32> {
         if self.same && self.to.numbering.nums.contains_key(&num) {
             return Some(num);
         }
@@ -460,7 +479,7 @@ impl Carrier<'_> {
     }
 
     /// Copies of the blocks and of those in their cells, with new ids.
-    fn blocks<'b>(
+    pub(super) fn blocks<'b>(
         &mut self,
         ids: &[BlockId],
         block: &dyn Fn(BlockId) -> Option<&'b Block>,
@@ -499,20 +518,7 @@ impl Carrier<'_> {
 /// Copies of `blocks`, whose parts are in `from`, that fit `to`. What `to`
 /// lacks is in it afterwards; `undo` takes it out again, from its last on.
 fn carry(from: &Doc, blocks: &Fragment, to: &mut Doc, (same, keep): (bool, bool)) -> Carried {
-    let mut c = Carrier {
-        markup: prefix(from) == "w:" && prefix(to) == "w:",
-        from,
-        to,
-        same,
-        keep,
-        ops: Vec::new(),
-        undo: Vec::new(),
-        styles: HashMap::new(),
-        nums: HashMap::new(),
-        defs: HashMap::new(),
-        media: HashMap::new(),
-        deep: 0,
-    };
+    let mut c = Carrier::new(from, to, (same, keep));
     let own: HashMap<BlockId, &Block> = blocks.blocks.iter().map(|b| (b.0, &b.1)).collect();
     let mut out = Fragment::default();
     out.top = c.blocks(&blocks.top, &|id| own.get(&id).copied(), &mut out.blocks);

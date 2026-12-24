@@ -414,7 +414,10 @@ fn set_cells_proposes_and_later_reads_see_it() {
     );
     assert_eq!(
         total["overwrites"],
-        json!([{"cell": "B2", "old": 120}, {"cell": "C2", "old": "=B2*0.13"}])
+        json!([
+            {"cell": "B2", "old": 120, "is": "Tea, Amount"},
+            {"cell": "C2", "old": "=B2*0.13", "is": "Tea, Tax"},
+        ])
     );
     // B2 is already 100 for the formula next to it: 100 + 80.5 + 42.
     assert_eq!(total["formulas"][0]["value"], json!(222.5));

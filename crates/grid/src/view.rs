@@ -54,6 +54,9 @@ pub(crate) mod theme {
     pub const ARRAY: u32 = 0x2f75d6;
     /// Cells with a suggested change.
     pub const PENDING_FILL: u32 = 0xf3eafd;
+    /// Rows and columns a proposal takes out.
+    pub const GONE_FILL: u32 = 0xfdeaea;
+    pub const GONE_LINE: u32 = 0xc4314b;
     /// The corner of a cell with a note.
     pub const NOTE: u32 = 0xd13438;
     pub const COMMENT: u32 = 0x7a3e9d;
@@ -368,6 +371,10 @@ pub struct SheetView {
     pub(crate) lent: Option<(Box<crate::proposals::Proposals>, usize)>,
     /// Cells of the last frame that are not as in the workbook.
     pub(crate) tinted: Vec<CellRef>,
+    /// Those of rows and columns that would go.
+    pub(crate) struck: Vec<CellRef>,
+    /// Rows and columns in it that the workbook does not have yet.
+    pub(crate) unreal: Vec<Bounds<Pixels>>,
     /// Names of the installed fonts, lower case, once a frame needed them.
     pub(crate) fonts: std::cell::OnceCell<std::collections::HashSet<String>>,
     pub(crate) tiles: crate::table_patterns::Tiles,
@@ -449,6 +456,8 @@ impl SheetView {
             proposed: None,
             lent: None,
             tinted: Vec::new(),
+            struck: Vec::new(),
+            unreal: Vec::new(),
             fonts: Default::default(),
             tiles: Default::default(),
             heights: RowHeights::default(),
@@ -522,6 +531,8 @@ impl SheetView {
         self.pending.clear();
         self.proposed = None;
         self.tinted.clear();
+        self.struck.clear();
+        self.unreal.clear();
         self.traces.clear();
         self.ignored = Default::default();
         self.groups = Default::default();
@@ -1678,6 +1689,9 @@ impl SheetView {
             && (across || down)
         {
             return Hit::Bar(across, down);
+        }
+        if self.unreal.iter().any(|b| b.contains(&pos)) {
+            return Hit::Outside;
         }
         let button = self.buttons.iter().find(|(_, b)| b.contains(&pos));
         if let Some((button, _)) = button {
