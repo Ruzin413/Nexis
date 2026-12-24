@@ -391,6 +391,13 @@ used first; these come before anything rare:
    small Accept and Reject beside it, and a bar over the page leads through them (2 of
    7, before and after, all, none). A card in the chat jumps to its place. Nothing of
    it is in the file, in print or in undo before it is accepted
+   Layout from another file (the user, 2026-12-24: "if i say copy layout from this and
+   gave it a path will it do it?"): not yet, the AI sees only the open file. Wanted: a
+   path in the question, a file dropped on the chat or a paper clip; Nexis asks once
+   whether the AI may read it, then takes over its design (Word: styles, margins,
+   header and footer, table looks, cover; PowerPoint: master, layouts, colors, fonts;
+   Excel: column widths, styles, colors, print setup), never its text unless asked,
+   shown as a proposal on the page
    Faults seen on the way: "Insert a chart" is wider than the page when the chat is
    open, its left edge is cut off; while the numbers of a chart are edited the slide
    shrinks to 9 % in a low window
