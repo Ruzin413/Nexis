@@ -23,7 +23,7 @@ pub(super) struct Sentence {
 
 impl Sentence {
     pub fn new(cx: &mut Context<Gallery>) -> Sentence {
-        let words = cx.new(|cx| Prompt::search("Such as: a warm one for a bakery in Patan", cx));
+        let words = cx.new(|cx| Prompt::search("A warm one for a bakery", cx));
         cx.subscribe(&words, |this, _, key: &Pressed, cx| {
             if let Pressed::Enter = key {
                 this.describe(cx);
@@ -104,7 +104,10 @@ impl Gallery {
                         false => says,
                     });
                     if said.is_ok() {
-                        c.sentence.words.update(cx, |p, cx| p.set_text("", cx));
+                        c.sentence.words.update(cx, |p, cx| {
+                            p.set_text("", cx);
+                            p.set_placeholder("Darker, without the circles", cx);
+                        });
                     }
                     (c.sentence.making, c.sentence.said) = (None, Some(said));
                 }

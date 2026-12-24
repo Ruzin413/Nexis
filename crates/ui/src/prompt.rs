@@ -374,6 +374,12 @@ impl Prompt {
         }
     }
 
+    /// What stands there while it is empty.
+    pub fn set_placeholder(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.placeholder = text.into();
+        cx.notify();
+    }
+
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.text = text.to_owned();
         self.marked = None;

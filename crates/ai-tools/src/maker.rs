@@ -5,7 +5,7 @@
 
 use ed_ai_client::{ToolCall, ToolDefinition, ToolExecutor};
 use ed_model::slides::Presentation;
-use ed_slides::template::{self, DECORATIONS, Recipe, invent::FONT_PAIRS, ours};
+use ed_slides::template::{self, Block, DECORATIONS, Recipe, invent::FONT_PAIRS, ours};
 use serde_json::{Map, Value, json};
 
 use crate::args::Call;
@@ -65,6 +65,31 @@ fn join(into: &mut Value, new: Map<String, Value>) {
 
 fn is_color(text: &str) -> bool {
     text.len() == 6 && text.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Pages with places of their own show no block. A quote goes into them, any
+/// other block onto a page for contents.
+fn settle(recipe: &mut Recipe) {
+    for s in &mut recipe.slides {
+        let own = !matches!(s.page.as_str(), "content" | "only" | "two" | "");
+        match s.show.take() {
+            Some(Block::Quote(q)) if s.page == "quote" => {
+                if s.title.trim().is_empty() {
+                    s.title = q.text;
+                }
+                if s.text.trim().is_empty() {
+                    s.text = q.by;
+                }
+            }
+            Some(block) => {
+                if own {
+                    s.page = "content".into();
+                }
+                s.show = Some(block);
+            }
+            None => {}
+        }
+    }
 }
 
 /// What a recipe lacks or gets wrong that no drawing shows.
@@ -239,6 +264,7 @@ impl<'a> TemplateMaker<'a> {
                 *color = color.trim().trim_start_matches('#').to_uppercase();
             }
         }
+        settle(&mut recipe);
         let wrong = faults(&recipe);
         if !wrong.is_empty() {
             return Err(wrong.join(" "));
@@ -250,6 +276,24 @@ impl<'a> TemplateMaker<'a> {
         let mut problems: Vec<String> = made.notes;
         for (i, all) in seen.problems.iter().enumerate() {
             problems.extend(all.iter().map(|p| format!("Slide {}: {p}", i + 1)));
+        }
+        for (i, id) in made.pres.slide_ids().iter().enumerate() {
+            let slide = made.pres.slide(*id);
+            let mut shapes = slide.into_iter().flat_map(|s| &s.shapes);
+            // Numbers and dates are no contents.
+            let says = |s: &ed_model::slides::Shape| {
+                let small = s.placeholder.as_ref().is_some_and(|p| p.kind.is_footer());
+                let text = s.text().is_some_and(|t| !t.to_plain().trim().is_empty());
+                !small && (text || s.placeholder.is_none())
+            };
+            if !shapes.any(says) {
+                problems.push(format!("Slide {} is empty.", i + 1));
+            }
+        }
+        for (page, [x, y, w, h]) in template::covered_text(&recipe) {
+            problems.push(format!(
+                "On the page \u{201c}{page}\u{201d} decor lies behind the text at [{x:.0}, {y:.0}, {w:.0}, {h:.0}], so the text got a pale box. Move the decor away from there or make it quieter."
+            ));
         }
         problems.truncate(16);
         self.recipe = Some(recipe);
@@ -358,6 +402,29 @@ mod tests {
         assert_eq!((r.slides.len(), r.decor.len()), (3, 0));
         assert_eq!(r.pages, strategy.pages);
         assert_eq!(eyes.0, ["Tea shop", "Tea shop"]);
+    }
+
+    #[test]
+    fn no_sample_slide_is_empty() {
+        let mut eyes = Eyes::default();
+        let mut maker = TemplateMaker::new(&mut eyes, None, false);
+        let mut args = tea();
+        let slides = args["slides"].as_array_mut().unwrap();
+        slides.push(json!({"page": "quote", "title": "", "show": {"kind": "quote", "text": "The best tea", "by": "[A guest]"}}));
+        slides.push(json!({"page": "closing", "title": "Prices", "show": {"kind": "numbers", "items": [{"value": "120", "text": "rupees a cup"}]}}));
+        slides.push(json!({"page": "content", "title": ""}));
+        let done = maker.call(MAKE, &args.to_string()).unwrap();
+        assert!(
+            done["problems"].to_string().contains("Slide 6 is empty"),
+            "{done}"
+        );
+        assert!(!done["problems"].to_string().contains("no room"), "{done}");
+        let r = maker.into_recipe().unwrap();
+        assert_eq!(
+            (r.slides[3].title.as_str(), r.slides[3].text.as_str()),
+            ("The best tea", "[A guest]")
+        );
+        assert_eq!(r.slides[4].page, "content");
     }
 
     #[test]

@@ -71,6 +71,12 @@ pub fn make_with(recipe: &Recipe, set: usize, logo: Option<&Logo>) -> Result<Mad
     Ok(Made { pres, file, notes })
 }
 
+/// Where the ornaments of a recipe lie behind text, by the page: left, top,
+/// width, height.
+pub fn covered_text(recipe: &Recipe) -> Vec<(String, [f64; 4])> {
+    build::covered(recipe)
+}
+
 /// The sets of colors of a recipe, as readable themes: dark 1, light 1,
 /// dark 2, light 2, accents 1 to 6, link, followed link.
 pub fn color_sets(recipe: &Recipe) -> Vec<(String, crate::design::Colors)> {
