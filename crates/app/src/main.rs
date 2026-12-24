@@ -22,6 +22,7 @@ mod pdf_view;
 mod pictures;
 mod preferences;
 mod print;
+mod proposed;
 mod raster;
 mod sheet;
 mod show;

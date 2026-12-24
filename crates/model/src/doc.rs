@@ -1490,10 +1490,57 @@ pub(crate) struct Node {
     pub block: Block,
 }
 
+/// The blocks of a document by id. Copies of a document share those that
+/// none of them changed: a request to the AI and what it proposes take
+/// several copies, of documents with thousands of paragraphs.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Nodes(HashMap<BlockId, Arc<Node>>);
+
+impl Nodes {
+    pub fn get(&self, id: &BlockId) -> Option<&Node> {
+        self.0.get(id).map(|n| &**n)
+    }
+
+    /// To change it: other copies keep theirs.
+    pub fn get_mut(&mut self, id: &BlockId) -> Option<&mut Node> {
+        self.0.get_mut(id).map(Arc::make_mut)
+    }
+
+    pub fn insert(&mut self, id: BlockId, node: Node) {
+        self.0.insert(id, Arc::new(node));
+    }
+
+    pub fn remove(&mut self, id: &BlockId) -> Option<Node> {
+        self.0.remove(id).map(Arc::unwrap_or_clone)
+    }
+
+    pub fn contains_key(&self, id: &BlockId) -> bool {
+        self.0.contains_key(id)
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &Node> {
+        self.0.values().map(|n| &**n)
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    #[cfg(test)]
+    pub fn is_shared(&self, other: &Nodes, id: &BlockId) -> bool {
+        let both = self.0.get(id).zip(other.0.get(id));
+        both.is_some_and(|(a, b)| Arc::ptr_eq(a, b))
+    }
+}
+
 /// A formatted document. See the module notes.
 #[derive(Clone, Debug, Default)]
 pub struct Doc {
-    pub(crate) nodes: HashMap<BlockId, Node>,
+    pub(crate) nodes: Nodes,
     pub(crate) body: Vec<BlockId>,
     /// The table each cell belongs to.
     pub(crate) cells: HashMap<CellId, BlockId>,

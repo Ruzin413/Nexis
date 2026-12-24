@@ -58,7 +58,7 @@ pub(super) struct Bar {
 }
 
 /// A small text button.
-pub(super) fn button(
+pub(crate) fn button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     on: bool,

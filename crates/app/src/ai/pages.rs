@@ -66,7 +66,8 @@ struct Basis<D: Page> {
 }
 
 struct Batch<D: Page> {
-    snapshot: D,
+    /// As the request found it, until it ends.
+    snapshot: Option<D>,
     /// `None` until the request ends.
     list: Option<Suggestions<D>>,
 }
@@ -100,7 +101,7 @@ impl<D: Page> PageReview<D> {
     /// Starts a batch for a request working on `snapshot`.
     pub fn open_batch(&mut self, snapshot: D) -> usize {
         self.batches.push(Batch {
-            snapshot,
+            snapshot: Some(snapshot),
             list: None,
         });
         self.batches.len() - 1
@@ -172,7 +173,9 @@ impl<D: Page> PageReview<D> {
         }
         // Going through the suggestions in order shows which of them made
         // the content a later one is based on.
-        let mut doc = self.batches[batch].snapshot.clone();
+        let Some(mut doc) = self.batches[batch].snapshot.take() else {
+            return added;
+        };
         for (k, &i) in order.iter().enumerate() {
             let Some(s) = list.get(self.cards[i].id) else {
                 continue;

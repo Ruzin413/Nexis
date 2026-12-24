@@ -243,6 +243,7 @@ impl SheetView {
 
     /// The mouse is at `pos`, or not on the cells.
     pub(crate) fn hover(&mut self, pos: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        self.hover_proposed(pos, cx);
         let sheet = self.book.sheet(self.sheet);
         let on = match (pos, sheet) {
             (Some(pos), Some(s)) if !s.comments.is_empty() || !s.links.is_empty() => {
