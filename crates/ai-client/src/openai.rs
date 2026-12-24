@@ -10,6 +10,7 @@ use crate::client::{ApiError, Event, ModelInfo, Round, Stream, map_api_error};
 use crate::config::Config;
 use crate::error::Error;
 use crate::pictures::{Sent, sent};
+use crate::price::Price;
 use crate::provider::{AnswerLimit, Listing, StreamUsage};
 use crate::routing;
 use crate::web::{self, Searched};
@@ -58,6 +59,7 @@ pub(crate) fn request_body(
     tools: &[ToolDefinition],
     searches: u32,
     (name, longest): (AnswerLimit, u32),
+    most: Option<Price>,
 ) -> Result<String, Error> {
     let provider = &config.provider;
     let request = ChatRequest {
@@ -71,7 +73,7 @@ pub(crate) fn request_body(
         stream: true,
         max_tokens: (name == AnswerLimit::MaxTokens).then_some(longest),
         max_completion_tokens: (name == AnswerLimit::MaxCompletionTokens).then_some(longest),
-        routing: routing::request_fields(config),
+        routing: routing::request_fields(config, most),
         stream_options: (provider.stream_usage == StreamUsage::Ask).then_some(StreamOptions {
             include_usage: true,
         }),

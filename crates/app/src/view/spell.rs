@@ -238,11 +238,11 @@ impl DocumentView {
             cx.background_executor().timer(PAUSE).await;
             let work = view.update(cx, |v, _| {
                 let (checker, once) = v.checker()?;
-                let e = v.word()?;
+                let e = v.word_mut()?;
                 let shown = e.paragraphs_to_check().into_iter();
                 let texts = shown.filter_map(|b| {
-                    let raw = e.doc().paragraph(b)?.text.text.clone();
-                    Some((b, raw, e.proof_text(b)?))
+                    let (raw, proof) = e.proof_shown(b)?;
+                    Some((b, raw, proof))
                 });
                 Some((checker, once, texts.collect::<Vec<_>>(), v.proof.round))
             });

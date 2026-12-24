@@ -22,7 +22,7 @@ pub struct ViewPlace {
 }
 
 impl<S: Shaper> Core<S> {
-    fn place_now(&self) -> ViewPlace {
+    pub(super) fn place_now(&self) -> ViewPlace {
         let items = self.body.as_ref().map_or(&self.items, |b| &b.items);
         ViewPlace {
             first: items.get(self.scroll_item).map(|i| i.id),
@@ -35,7 +35,30 @@ impl<S: Shaper> Core<S> {
         }
     }
 
-    fn scroll_to(&mut self, place: &ViewPlace) {
+    /// Shows what another copy of the same document shows, which may have
+    /// blocks that this one has not.
+    pub(super) fn go_where(&mut self, other: &Self) {
+        let (items, heights) = match &other.body {
+            Some(b) => (&b.items, &b.heights),
+            None => (&other.items, &other.heights),
+        };
+        let from = other.scroll_item;
+        self.sync();
+        self.in_body(|c| {
+            let mut rest = items.iter().enumerate().skip(from);
+            let known = |(k, it): (usize, &super::core::Item)| Some((k, c.item_of(it.id)?));
+            let Some((k, i)) = rest.find_map(known) else {
+                c.scroll_item = c.items.len().saturating_sub(1);
+                c.scroll_off = 0.0;
+                return;
+            };
+            c.scroll_item = i;
+            c.scroll_off = other.scroll_off - (heights.prefix(k) - heights.prefix(from));
+        });
+        self.settle();
+    }
+
+    pub(super) fn scroll_to(&mut self, place: &ViewPlace) {
         self.in_body(|c| {
             let last = c.items.len().saturating_sub(1);
             let first = place.first.and_then(|b| c.item_of(b));
@@ -52,16 +75,18 @@ impl<S: Shaper> Core<S> {
 impl<S: Shaper> DocEditor<S> {
     /// Where the view is now, to begin another one with.
     pub fn view_place(&self) -> ViewPlace {
-        self.core.place_now()
+        self.face().place_now()
     }
 
     /// Goes to the place of another part of the same window, and leaves
     /// that of this one in `place`. Both parts have one selection.
     pub fn swap_scroll(&mut self, place: &mut ViewPlace) {
-        self.core.sync();
-        let now = self.core.place_now();
-        self.core.scroll_to(place);
-        *place = now;
+        self.seen(|e| {
+            e.core.sync();
+            let now = e.core.place_now();
+            e.core.scroll_to(place);
+            *place = now;
+        });
     }
 
     /// Goes to the place of another window with a selection of its own, and

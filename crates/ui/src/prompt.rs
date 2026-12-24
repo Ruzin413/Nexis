@@ -731,7 +731,10 @@ impl Render for Prompt {
             .w_full()
             .when(self.kind == Kind::Prompt, |d| {
                 let most = if self.levels { 420. } else { 180. };
-                d.min_h(px(44.)).max_h(px(self.most.unwrap_or(most)))
+                {
+                    let most = self.most.unwrap_or(most);
+                    d.min_h(px(most.min(44.))).max_h(px(most))
+                }
             })
             .when(self.kind != Kind::Prompt, |d| {
                 d.min_h(px(20.)).max_h(px(64.))

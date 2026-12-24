@@ -621,6 +621,44 @@ fn a_stale_word_suggestion_is_reported_and_comes_back_with_undo() {
 }
 
 #[test]
+fn the_page_shows_the_cards_that_wait() {
+    let server = fake::start(Duration::ZERO).unwrap();
+    let mut convo = Conversation::new(Kind::Word);
+    let mut e = word_editor(&["पहिलो", "Last"]);
+    run_word(&mut convo, &e, &server.base);
+    let ids = card_ids(&convo);
+    let show = |convo: &Conversation, e: &mut DocEditor<FakeShaper>| {
+        let (waiting, titles) = convo.word_review.waiting(e.doc()).unwrap();
+        e.show_proposals(waiting, || FakeShaper);
+        titles.into_iter().map(|t| t.0).collect::<Vec<u64>>()
+    };
+    let said = |d: &ed_model::doc::Doc| {
+        let all = d.body().iter().filter_map(|b| d.paragraph(*b));
+        all.map(|p| p.text.text.clone()).collect::<Vec<_>>()
+    };
+    // Every card has a place, in the order of the page.
+    assert_eq!(convo.word_review.open_cards(), ids);
+    let mut shown = show(&convo, &mut e);
+    shown.sort();
+    assert_eq!(shown, ids);
+    let page = said(e.shown_doc()).join("|");
+    assert!(page.contains("(revised)") && page.contains(fake::NEW_PARAGRAPH));
+    assert_eq!(said(e.doc()), ["पहिलो", "Last"]);
+    // An accepted one is text of the document, the other still waits.
+    accept_word(&mut convo, &mut e, ids[0]).unwrap();
+    assert!(e.proposals_are_stale());
+    assert_eq!(show(&convo, &mut e), [ids[1]]);
+    assert!(!e.proposals_are_stale());
+    assert_eq!(lines(&e), ["पहिलो (revised)", "Last"]);
+    assert_eq!(e.shown_doc().body().len(), 4);
+    // What is typed into the text of a proposal makes that one go.
+    convo.word_review.reject(ids[1]);
+    assert!(convo.word_review.waiting(e.doc()).is_none());
+    e.hide_proposals();
+    assert_eq!(said(e.shown_doc()), said(e.doc()));
+}
+
+#[test]
 fn word_suggestions_wait_for_those_they_build_on() {
     let mut e = word_editor(&["One two"]);
     let first = e.doc().body()[0];

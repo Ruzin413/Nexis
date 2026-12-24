@@ -253,6 +253,17 @@ fn with_words(first: &str, next: &str) -> String {
     }
 }
 
+/// Text without a bracket at its end that nothing opened.
+fn closed(text: &str) -> String {
+    let mut text = text.trim();
+    for (open, close) in [('{', '}'), ('[', ']'), ('(', ')')] {
+        while text.ends_with(close) && text.matches(close).count() > text.matches(open).count() {
+            text = text[..text.len() - close.len_utf8()].trim_end();
+        }
+    }
+    text.to_owned()
+}
+
 impl Block {
     /// Puts figures in order: the number large, all words beside it. Tells
     /// which of them have no words.
@@ -260,10 +271,25 @@ impl Block {
         let (items, alone) = match self {
             Block::Numbers(s) => (&mut s.items, true),
             Block::Board(s) => (&mut s.items, false),
+            Block::Timeline(s) => {
+                let silent = |i: &&Item| i.head.trim().is_empty() && i.text.trim().is_empty();
+                let when = |i: &Item| match i.date.trim() {
+                    "" => i.value.trim().to_owned(),
+                    date => date.to_owned(),
+                };
+                let tell = |i: &Item| {
+                    format!(
+                        "The time \u{201c}{}\u{201d} has no words that say what happens then. Send the slide again with a head for it, such as {{\"date\": \"5:30\", \"head\": \"Lamps are lit\"}}.",
+                        when(i)
+                    )
+                };
+                return s.items.iter().filter(silent).map(tell).collect();
+            }
             _ => return Vec::new(),
         };
         let mut bare = Vec::new();
         for item in items {
+            item.value = closed(&item.value);
             if alone {
                 // Only the number and one text are shown.
                 let head = std::mem::take(&mut item.head);

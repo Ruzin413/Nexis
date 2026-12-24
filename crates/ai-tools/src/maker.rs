@@ -233,7 +233,7 @@ impl<'a> TemplateMaker<'a> {
                     "count": number, "size": number, "width": number, "turn": number,
                     "corner": number, "hole": {"type": "number", "description": "Of a circle, 0 to 1."},
                     "strength": number, "step": number, "depth": number,
-                    "form": text, "text": text, "names": texts,
+                    "form": text, "text": {"type": "string", "description": "Only for letters."}, "names": {"type": "array", "items": text, "description": "Only for icons."},
                     "places": {"type": "array", "items": place, "description": "Left, top, size of each icon."}},
                     "required": ["kind", "on"]}},
                 "slides": {"type": "array", "items": {"type": "object", "properties": {
@@ -284,11 +284,19 @@ impl<'a> TemplateMaker<'a> {
         if !wrong.is_empty() {
             return Err(wrong.join(" "));
         }
+        let slides = recipe.slides.iter_mut().enumerate();
+        let bare = slides.filter_map(|(i, s)| Some((i, s.show.as_mut()?.tidy())));
+        let bare = bare.flat_map(|(i, all)| {
+            let one = move |p: String| format!("Slide {}: {p}", i + 1);
+            all.into_iter().map(one)
+        });
+        let bare: Vec<String> = bare.collect();
         let made = template::make(&recipe).map_err(|e| format!("It cannot be made: {e}."))?;
         self.tries += 1;
         let seen = self.eyes.made(&recipe, &made.pres, self.sees);
         let ids = made.pres.slide_ids();
         let mut problems: Vec<String> = made.notes;
+        problems.extend(bare);
         for (i, all) in seen.problems.iter().enumerate() {
             problems.extend(joined(all).iter().map(|p| format!("Slide {}: {p}", i + 1)));
         }
@@ -316,7 +324,9 @@ impl<'a> TemplateMaker<'a> {
         let mut out =
             json!({"made": true, "slides": ids.len(), "tries_left": MOST_TRIES - self.tries});
         out["problems"] = match problems.is_empty() {
-            true => json!("none found"),
+            true => {
+                json!("none found: answer the user now, unless the picture shows something wrong")
+            }
             false => json!(problems),
         };
         if let Some(picture) = seen.picture.filter(|_| self.sees) {

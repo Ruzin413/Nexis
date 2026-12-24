@@ -9,6 +9,7 @@ use ed_text::Shaper;
 
 use super::core::{Core, Geom, OPAQUE_HEIGHT};
 use super::objects_paint::{Depth, Drawn};
+use super::proposals::PROPOSED;
 use super::runs::{Changed, ObjectKind};
 use super::underline::UnderlineLook;
 use super::view_kinds::PageView;
@@ -471,7 +472,7 @@ impl<S: Shaper> Core<S> {
         let found = self
             .find
             .as_ref()
-            .filter(|_| active && !self.printing)
+            .filter(|_| active && !self.printing && !self.marked.contains(&id))
             .and_then(|f| f.hits.get(&id))
             .map_or(&[][..], Vec::as_slice);
         let spoken = self.spoken.as_ref().filter(|s| s.0 == id && !self.printing);
@@ -530,6 +531,11 @@ impl<S: Shaper> Core<S> {
                 }
             }
             let mut changed = reshaped || (last && mark.is_some());
+            let mut bar = CHANGE_BAR;
+            let own = format.is_some_and(|f| self.markup.is_proposed(f));
+            if own && (reshaped || last) {
+                bar = rgb(PROPOSED);
+            }
             if last && let Some((color, deleted)) = mark {
                 self.paint_mark(x(line.end), baseline, l.mark_size(), color, deleted, out);
             }
@@ -552,6 +558,9 @@ impl<S: Shaper> Core<S> {
                     continue;
                 };
                 changed |= paint.changed.is_some();
+                if paint.changed.is_some_and(Changed::is_proposed) {
+                    bar = rgb(PROPOSED);
+                }
                 if let Some(h) = paint.highlight {
                     out.back.push(Item::Rect {
                         rect: row(x(a), x(b)),
@@ -741,7 +750,7 @@ impl<S: Shaper> Core<S> {
                         y: y + line.height,
                     },
                     width: 1.5,
-                    color: CHANGE_BAR,
+                    color: bar,
                 });
             }
             if let Some(c) = &composition {

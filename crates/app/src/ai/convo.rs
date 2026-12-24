@@ -109,6 +109,8 @@ pub struct Conversation {
     pub review: Review,
     pub word_review: PageReview<Doc>,
     pub slides_review: PageReview<Presentation>,
+    /// The card whose change the user looks at in the document.
+    pub looked_at: Option<u64>,
     running: Option<Running>,
     /// The model went in circles: the next request asks for a short answer.
     shorter: bool,
@@ -128,6 +130,7 @@ impl Conversation {
             review: Review::default(),
             word_review: PageReview::default(),
             slides_review: PageReview::default(),
+            looked_at: None,
             running: None,
             retry: None,
             shorter: false,
@@ -200,6 +203,7 @@ impl Conversation {
             review: Review::default(),
             word_review: PageReview::default(),
             slides_review: PageReview::default(),
+            looked_at: None,
             running: None,
             retry: None,
             shorter: false,
@@ -762,6 +766,7 @@ impl Conversation {
             }),
             can_retry: self.retry.is_some(),
             pending: self.acceptable(),
+            looked_at: self.looked_at,
             model: model.to_owned().into(),
             ..ChatState::default()
         }

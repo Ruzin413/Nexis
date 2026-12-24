@@ -9,7 +9,7 @@ libraries do the window (GPUI), letter shapes (HarfRust, Skrifa), line breaks
 Fonts, icons, word lists and the definitions of the shapes also come from open
 sources; their licenses are in the repository.
 
-This is the list of everything done so far. State: 24 December 2026, 07:20.
+This is the list of everything done so far. State: 24 December 2026, 07:45.
 
 **What the words mean here**
 
@@ -102,6 +102,11 @@ in the test file, are not pressed.
   For Excel it makes tables with totals, pivot tables, dashboards, scenarios, goal seek,
   small charts in cells and the print setup. Tried: a wedding budget, a sales
   dashboard and a pivot table, all three right.
+- **Changes on the page (Word):** what the AI proposes stands in the text itself, new
+  words in purple, deleted ones struck through, with a tick and a cross beside each
+  change and a bar to go through them. Nothing of it is in the file before it is
+  accepted. Tried with a real model. Excel and PowerPoint still show it only in the
+  chat.
 - **Rules for the AI in each document,** written by the user and kept inside the file,
   also an `agent.md` in a folder and rules for all documents. Those of a stranger
   are used only after a yes.
@@ -114,9 +119,9 @@ in the test file, are not pressed.
   practice service.
 - **Web search** for the AI, off at first, with OpenRouter and Anthropic. Tried once
   for real: the population of Nepal by its last census came right, with a footnote.
-- **A limit for the money:** one question may cost about $0.05 at most (Settings > AI >
-  Limits changes it), an answer has a longest length, and one that goes in circles
-  is stopped. Once a third more than the limit was spent; that is being repaired.
+- **A limit for the money:** one question may cost at most $0.05 (Settings > AI >
+  Limits changes it), at the price of the dearest company that may do the work; an
+  answer has a longest length, and one that goes in circles is stopped.
 
 ## Word
 

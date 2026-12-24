@@ -18,6 +18,7 @@ use crate::doc::*;
 use crate::history::Document;
 
 mod align;
+mod waiting;
 
 use align::{Item, Same, align, alike, common, tidy};
 
@@ -1406,12 +1407,12 @@ fn settled(doc: &Doc) -> Cow<'_, Doc> {
     Cow::Owned(out)
 }
 
-fn merge(old: &Doc, new: &Doc, by: &Revision, combine: bool) -> Doc {
+fn merger<'a>(old: &'a Doc, new: &'a Doc, by: &Revision, combine: bool) -> Merger<'a> {
     let moved = Revision {
         moved: true,
         ..by.clone()
     };
-    let mut m = Merger {
+    Merger {
         old,
         new,
         out: new.clone(),
@@ -1425,7 +1426,11 @@ fn merge(old: &Doc, new: &Doc, by: &Revision, combine: bool) -> Doc {
         lists: HashMap::new(),
         comments: HashMap::new(),
         styles: HashSet::new(),
-    };
+    }
+}
+
+fn merge(old: &Doc, new: &Doc, by: &Revision, combine: bool) -> Doc {
+    let mut m = merger(old, new, by, combine);
     if combine {
         m.copy_comments();
     }

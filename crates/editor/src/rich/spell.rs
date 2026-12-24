@@ -242,10 +242,13 @@ impl<S: Shaper> DocEditor<S> {
 
     /// The place in the text a point of the page is nearest to.
     pub fn place_at(&mut self, at: Point) -> Pos {
-        self.core.settle();
-        let at = self.point_in_text(at, true);
-        let y = self.core.view_top() + f64::from(at.y);
-        self.core.hit(at.x, y).0
+        let p = self.seen(|e| {
+            e.core.settle();
+            let at = e.point_in_text(at, true);
+            let y = e.core.view_top() + f64::from(at.y);
+            e.core.hit(at.x, y).0
+        });
+        self.place_behind(p)
     }
 
     /// Whether a place is inside of what is selected.
