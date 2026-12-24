@@ -97,6 +97,7 @@ impl Trial {
         let shelf = Shelf::new(Place {
             folder: beside(&self.out, "templates"),
             base: file.base(),
+            given: Vec::new(),
         });
         let mut list = Suggestions::new();
         let calls = Some(&self.ask).filter(|a| a.ends_with(".json"));

@@ -8,12 +8,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, AnyView, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
-    Focusable, FollowMode, FontWeight, Image, List, ListAlignment, ListState, SharedString,
-    Stateful, Window, canvas, div, img, list, prelude::*, px, relative,
+    AnyElement, AnyView, App, ClickEvent, Context, Div, Entity, EventEmitter, ExternalPaths,
+    FocusHandle, Focusable, FollowMode, FontWeight, Image, List, ListAlignment, ListState,
+    SharedString, Stateful, Window, canvas, div, img, list, prelude::*, px, relative,
 };
 
 use crate::ai_web::WebState;
+pub use crate::chat_files::{FileAsk, FileUse, FilesState, GivenRow, RecentRow};
 pub use crate::chat_rules::RulesState;
 use crate::controls::{icon_button, muted, small_button};
 use crate::icons::icon;
@@ -160,6 +161,8 @@ pub struct ChatState {
     pub rules: RulesState,
     /// Whether the web is searched here.
     pub web: WebState,
+    /// Files the user gave for this chat.
+    pub files: FilesState,
 }
 
 /// A saved chat about the open file.
@@ -222,6 +225,8 @@ pub enum ChatEvent {
     Remember(u64, bool),
     /// Search the web in this chat, or not.
     Web(bool),
+    /// Something about the files of this chat.
+    File(FileAsk),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -242,6 +247,8 @@ pub struct Chat {
     pub(crate) rules: Entity<Prompt>,
     /// The model label's menu is open.
     switching: bool,
+    /// The menu of the paper clip is open.
+    pub(crate) clipping: bool,
     mode: Mode,
     pub(crate) state: ChatState,
     history: Vec<HistoryRow>,
@@ -288,6 +295,7 @@ impl Chat {
             prompt,
             rules,
             switching: false,
+            clipping: false,
             mode: Mode::Chat,
             state: ChatState::default(),
             history: Vec::new(),
@@ -329,6 +337,11 @@ impl Chat {
         self.mode = Mode::Chat;
         cx.emit(ChatEvent::NewChat);
         cx.notify();
+    }
+
+    /// What stands in the box for the question.
+    pub fn prompt_text(&self, cx: &App) -> String {
+        self.prompt.read(cx).text().to_owned()
     }
 
     /// Puts text back in the prompt, such as a message that could not be
@@ -893,7 +906,8 @@ impl Chat {
     fn asked(&self, alone: bool, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let below = self.below.as_ref().map(|b| b.0.clone());
         let rules = self.rules_question(cx);
-        if below.is_none() && rules.is_none() {
+        let file = self.file_question(cx);
+        if below.is_none() && rules.is_none() && file.is_none() {
             return None;
         }
         Some(
@@ -905,7 +919,7 @@ impl Chat {
                     false => d.max_h(relative(0.6)),
                 })
                 .overflow_y_scroll()
-                .child(column().children(below).children(rules)),
+                .child(column().children(below).children(rules).children(file)),
         )
     }
 
@@ -924,7 +938,7 @@ impl Chat {
             .rounded_md()
             .text_size(px(12.))
             .min_w_0()
-            .child(icon("paperclip", 12., theme::MUTED))
+            .child(icon("file-text", 12., theme::MUTED))
             .child(div().min_w_0().truncate().child(self.document.clone()));
         // A long name gets shorter; the signs beside it keep their place.
         let attached = div()
@@ -1014,6 +1028,8 @@ impl Chat {
                 .border_color(rgb(if focused { theme::FOCUS } else { theme::BORDER }))
                 .bg(rgb(theme::SURFACE))
                 .when(self.switching, |d| d.child(self.switch_menu(high, cx)))
+                .children(self.clip_menu(high, cx))
+                .children(self.file_chips(cx))
                 .child(
                     div()
                         .flex()
@@ -1029,6 +1045,7 @@ impl Chat {
                         .gap_1()
                         .text_size(px(12.))
                         .text_color(rgb(theme::MUTED))
+                        .children(self.clip_button(cx))
                         .child(self.rules_button(cx))
                         .child(self.web_button(cx))
                         .child(model),
@@ -1046,17 +1063,19 @@ impl Chat {
             .border_color(rgb(if focused { theme::FOCUS } else { theme::BORDER }))
             .bg(rgb(theme::SURFACE))
             .when(self.switching, |d| d.child(self.switch_menu(high, cx)))
+            .children(self.clip_menu(high, cx))
             .child(div().flex().child(attached))
+            .children(self.file_chips(cx))
             .child(self.prompt.clone())
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
                     .gap_2()
                     .text_size(px(12.))
                     .text_color(rgb(theme::MUTED))
-                    .child(model)
+                    .children(self.clip_button(cx))
+                    .child(div().flex_1().min_w_0().flex().child(model))
                     .child(send),
             )
     }
@@ -1318,6 +1337,13 @@ impl Render for Chat {
             .overflow_hidden()
             .bg(rgb(theme::PANEL))
             .text_size(px(13.))
+            .when(self.state.files.can, |d| {
+                d.drag_over::<ExternalPaths>(|style, _, _, _| style.bg(rgb(theme::SELECTED)))
+                    .on_drop(cx.listener(|_, paths: &ExternalPaths, _, cx| {
+                        let paths = paths.paths().to_vec();
+                        cx.emit(ChatEvent::File(FileAsk::Dropped(paths)));
+                    }))
+            })
             .child(measure)
             .child(
                 div()

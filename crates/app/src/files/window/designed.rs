@@ -64,6 +64,7 @@ impl Files {
         Place {
             folder: super::own::folder(&self.prefs),
             base: self.deck.base(),
+            given: Vec::new(),
         }
     }
 

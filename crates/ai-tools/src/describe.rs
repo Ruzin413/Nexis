@@ -26,6 +26,7 @@ pub fn describe_call(name: &str, arguments: &str) -> String {
     };
     match name {
         "get_outline" => "Looking over the workbook".to_owned(),
+        "take_layout" => "Taking over the layout".to_owned(),
         "read_range" => match text("range") {
             Some(range) => format!("Reading {range}"),
             None => "Reading cells".to_owned(),
@@ -154,6 +155,7 @@ pub fn describe_word_call(name: &str, arguments: &str) -> String {
         },
         "insert_table" => "Preparing a table".to_owned(),
         "design_document" | "design_tools" => "Preparing the design of the document".to_owned(),
+        "take_layout" => "Taking over the layout".to_owned(),
         "insert_object" => match args["kind"].as_str() {
             Some("contents") => "Preparing a table of contents".to_owned(),
             Some("chart") => "Preparing a chart".to_owned(),
@@ -180,6 +182,7 @@ pub fn describe_slides_call(name: &str, arguments: &str) -> String {
     let args: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
     match name {
         "get_outline" => "Looking over the slides".to_owned(),
+        "take_layout" => "Taking over the layout".to_owned(),
         "read_slide" => "Reading a slide".to_owned(),
         "find" => searching(&args),
         "add_slide" if args["slides"].as_array().is_some_and(|s| s.len() > 1) => {

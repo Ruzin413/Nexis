@@ -26,17 +26,12 @@ const LONGEST_HEADING: usize = 120;
 /// Levels that sizes are told apart in: the title and three headings.
 const LEVELS: [&str; 4] = ["Title", "heading 1", "heading 2", "heading 3"];
 /// Words that say which page it is; all others in a header are text.
-const PAGE_WORDS: [&str; 9] = [
-    "page",
-    "pages",
-    "of",
-    "p",
-    "pg",
-    "पृष्ठ",
-    "पाना",
-    "पेज",
-    "को",
-];
+const PAGE_WORDS: [&str; 9] = ["page", "pages", "of", "p", "pg", "पृष्ठ", "पाना", "पेज", "को"];
+/// Whether a word in a header or footer only says which page it is.
+pub fn is_page_word(word: &str) -> bool {
+    PAGE_WORDS.contains(&word.to_lowercase().as_str())
+}
+
 /// Fonts of before Unicode, which show Nepali letters for Latin ones: in
 /// any other font the text cannot be read.
 const OLD_NEPALI: [&str; 14] = [
@@ -155,7 +150,6 @@ fn drawn_headings(doc: &Doc) -> Vec<(BlockId, usize)> {
     let Some(last) = all.iter().rposition(is_text) else {
         return Vec::new();
     };
-    let first = all.first().map(|a| a.0);
     let all = &all[..last];
     let mut keys: BTreeMap<(u32, bool), usize> = BTreeMap::new();
     let stands_out = |k: &(u32, bool)| k.0 > body + 1 || (k.0 == body && k.1);
@@ -164,11 +158,11 @@ fn drawn_headings(doc: &Doc) -> Vec<(BlockId, usize)> {
     }
     // One bold line of the usual size is only a bold line.
     keys.retain(|k, count| k.0 > body + 1 || *count > 1);
-    let mut order: Vec<(u32, bool)> = keys.keys().rev().copied().collect();
+    let order: Vec<(u32, bool)> = keys.keys().rev().copied().collect();
     let mut from = 1;
     if let Some(top) = order.first()
         && keys[top] == 1
-        && all.first().is_some_and(|a| Some(a.0) == first && a.2 == *top)
+        && all.first().is_some_and(|a| a.2 == *top)
     {
         from = 0;
     }
@@ -177,11 +171,7 @@ fn drawn_headings(doc: &Doc) -> Vec<(BlockId, usize)> {
         Some((from + at).min(LEVELS.len() - 1))
     };
     let found = all.iter().filter(|a| a.3);
-    let found = found
-        .filter_map(|a| Some((a.0, level(&a.2)?)))
-        .collect::<Vec<_>>();
-    order.clear();
-    found
+    found.filter_map(|a| Some((a.0, level(&a.2)?))).collect()
 }
 
 /// What of a format can stand in a style in its place.
@@ -242,17 +232,10 @@ fn style_id<'d>(doc: &'d Doc, f: &'d ParaFormat, usual: &'d str) -> &'d str {
 /// [`take_look`]. Only its look counts from here on.
 pub fn ready_to_copy(doc: &Doc) -> Doc {
     let mut out = doc.clone();
+    let found = drawn_headings(&out);
     for (level, name) in LEVELS.iter().enumerate() {
-        // Those of an earlier turn are not looked at again.
-        if level > 0 {
-            break;
-        }
-        let found = drawn_headings(&out);
-        for (level, _) in LEVELS.iter().enumerate() {
-            let of: Vec<BlockId> = found.iter().filter(|f| f.1 == level).map(|f| f.0).collect();
-            name_heading(&mut out, LEVELS[level], &of);
-        }
-        let _ = name;
+        let of = found.iter().filter(|f| f.1 == level).map(|f| f.0);
+        name_heading(&mut out, name, &of.collect::<Vec<_>>());
     }
     let normal = default_id(&out);
     let mut used: BTreeMap<String, Vec<BlockId>> = BTreeMap::new();
@@ -356,7 +339,11 @@ pub fn look_of(like: &Doc) -> LookOf {
         header: header.is_some(),
         footer: footer.is_some(),
         page_numbers: numbers(header) || numbers(footer),
-        tables: like.body().iter().filter(|b| like.table(**b).is_some()).count(),
+        tables: like
+            .body()
+            .iter()
+            .filter(|b| like.table(**b).is_some())
+            .count(),
         theme: like.theme.clone(),
     }
 }
@@ -455,7 +442,6 @@ fn words_in(p: &Paragraph) -> Vec<std::ops::Range<usize>> {
         }
         // Words before and after the numbers go with the signs around them.
         let (first, last) = (fields[0], fields[fields.len() - 1] + OBJECT.len_utf8());
-        let known = |word: &str| PAGE_WORDS.contains(&word.to_lowercase().as_str());
         let words = |a: usize, b: usize| {
             let mut found: Vec<(usize, usize)> = Vec::new();
             for (i, c) in inner[a..b].char_indices() {
@@ -466,7 +452,7 @@ fn words_in(p: &Paragraph) -> Vec<std::ops::Range<usize>> {
                     _ => {}
                 }
             }
-            found.retain(|w| !known(&inner[w.0..w.1]));
+            found.retain(|w| !is_page_word(&inner[w.0..w.1]));
             found
         };
         if let Some(w) = words(0, first).last() {
@@ -515,6 +501,18 @@ fn without_words(doc: &mut Doc, place: HeaderPlace) -> bool {
         seen |= !p.text.objects.is_empty() || look.borders.is_some() || look.shading.is_some();
     }
     seen
+}
+
+/// A theme that names no font for Devanagari keeps that of the old one.
+pub fn with_own_nepali(mut new: Theme, old: &Theme) -> Theme {
+    for (new, old) in [(&mut new.major, &old.major), (&mut new.minor, &old.minor)] {
+        if new.cs.is_empty() && !new.scripts.contains_key("Deva") {
+            new.cs.clone_from(&old.cs);
+            let font = old.scripts.get("Deva").cloned();
+            new.scripts.extend(font.map(|f| ("Deva".to_owned(), f)));
+        }
+    }
+    new
 }
 
 /// Whether a header says something of its own.
@@ -573,7 +571,11 @@ impl TableModel {
         let get = |name: &str| property(t.origin.as_deref(), "tblPr", name);
         let of_row = |r: usize| -> Vec<(&'static str, String)> {
             // The second cell: the first may be a heading of its own.
-            let cells = t.rows.get(r).map(|r| r.cells.as_slice()).unwrap_or_default();
+            let cells = t
+                .rows
+                .get(r)
+                .map(|r| r.cells.as_slice())
+                .unwrap_or_default();
             let Some(cell) = cells.get(1).or(cells.first()) else {
                 return Vec::new();
             };
@@ -630,7 +632,10 @@ impl Taker<'_> {
             .map(|s| (s.kind, s.name.to_lowercase()))
             .collect();
         let mut out: BTreeSet<String> = more.collect();
-        out.extend(from.default_style(StyleKind::Paragraph).map(|s| s.id.clone()));
+        out.extend(
+            from.default_style(StyleKind::Paragraph)
+                .map(|s| s.id.clone()),
+        );
         for id in from.blocks_in_order() {
             let Some(p) = from.paragraph(id) else {
                 continue;
@@ -638,7 +643,10 @@ impl Taker<'_> {
             out.extend(p.format.style.clone());
         }
         let same = |s: &&Style| names.contains(&(s.kind, s.name.to_lowercase()));
-        let all = from.styles.values().filter(|s| s.kind != StyleKind::Numbering);
+        let all = from
+            .styles
+            .values()
+            .filter(|s| s.kind != StyleKind::Numbering);
         let (same, others): (Vec<&Style>, Vec<&Style>) = all.partition(same);
         out.extend(same.iter().map(|s| s.id.clone()));
         let offered = others.iter().filter(|s| s.in_gallery);
@@ -741,7 +749,9 @@ impl Taker<'_> {
             name: own.as_ref().map_or(&theirs.name, |s| &s.name).clone(),
             based_on: based_on.filter(|b| *b != id),
             next,
-            is_default: own.as_ref().map_or(theirs.is_default && first, |s| s.is_default),
+            is_default: own
+                .as_ref()
+                .map_or(theirs.is_default && first, |s| s.is_default),
             para,
             chars,
             origin,
@@ -897,7 +907,9 @@ impl Taker<'_> {
             let ids = from.children(Container::Header(*place));
             let ids = ids.unwrap_or_default().to_vec();
             let mut blocks = Fragment::default();
-            blocks.top = self.c.blocks(&ids, &|id| from.block(id), &mut blocks.blocks);
+            blocks.top = self
+                .c
+                .blocks(&ids, &|id| from.block(id), &mut blocks.blocks);
             if blocks.top.is_empty() {
                 continue;
             }
@@ -1029,10 +1041,10 @@ impl Taker<'_> {
         let width = self.c.to.page.text_width();
         let p = prefix(self.c.to);
         for id in self.c.to.body().to_vec() {
-            let Some(t) = self.c.to.table(id) else {
+            let Some(old) = self.c.to.table(id).cloned() else {
                 continue;
             };
-            let mut new = t.clone();
+            let mut new = old.clone();
             if let Some(m) = model {
                 self.dress(&mut new, m, &p);
             }
@@ -1041,7 +1053,7 @@ impl Taker<'_> {
             if whole > width || (whole - old_width).abs() < old_width / 20 {
                 scale(&mut new, width, &p);
             }
-            if new == *t {
+            if new == old {
                 continue;
             }
             if let Some(m) = model {
@@ -1092,8 +1104,7 @@ impl Taker<'_> {
                     let of = ("tc", "tcPr");
                     let origin = cell.origin.as_deref();
                     let new = new.map(|n| n.1.as_str());
-                    cell.origin =
-                        Some(with_property(origin, p, of, &CELL_ORDER, name, new).into());
+                    cell.origin = Some(with_property(origin, p, of, &CELL_ORDER, name, new).into());
                 }
             }
         }
@@ -1250,8 +1261,9 @@ pub fn take_look(own: &Doc, like: &Doc, meant: &[(BlockId, String)]) -> Looked {
         c: Carrier::new(like, &mut to, (false, false)),
         notes: Vec::new(),
     };
-    if like.theme != own.theme {
-        t.c.add(DocOp::SetTheme(Box::new(like.theme.clone())));
+    let theme = with_own_nepali(like.theme.clone(), &own.theme);
+    if theme != own.theme {
+        t.c.add(DocOp::SetTheme(Box::new(theme)));
     }
 
     // Which paragraphs get which style there, by its id.
@@ -1259,7 +1271,11 @@ pub fn take_look(own: &Doc, like: &Doc, meant: &[(BlockId, String)]) -> Looked {
     let mut unknown = BTreeSet::new();
     let named = |name: &str| {
         let name = name.trim();
-        let all = || like.styles.values().filter(|s| s.kind == StyleKind::Paragraph);
+        let all = || {
+            like.styles
+                .values()
+                .filter(|s| s.kind == StyleKind::Paragraph)
+        };
         let by_name = all().find(|s| s.name.eq_ignore_ascii_case(name));
         let found = by_name.or_else(|| all().find(|s| s.id.eq_ignore_ascii_case(name)));
         found.map(|s| s.id.clone())

@@ -123,6 +123,9 @@ mod table_design;
 mod table_edit;
 #[cfg(test)]
 mod table_tests;
+mod take_look;
+#[cfg(test)]
+mod take_look_tests;
 #[cfg(test)]
 mod tests;
 mod tools;
@@ -185,6 +188,9 @@ pub use spell::{ProofText, UNCHECKED};
 pub use styles::StyleLook;
 pub use table_design::{TableDesign, TablePart};
 pub use table_edit::{BorderPen, CellBorders, ColumnLine, TableState};
+pub use take_look::{
+    LookOf, Looked, StyleUse, is_page_word, look_of, ready_to_copy, take_look, with_own_nepali,
+};
 pub use tools::{Brush, Counts, LinkState, link_address};
 pub use underline::UnderlineLook;
 pub use view_kinds::PageView;

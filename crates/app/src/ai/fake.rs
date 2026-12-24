@@ -361,6 +361,15 @@ fn step(body: &str, results: &[Value]) -> Step {
         template_from_a_sentence()
     } else if offers("design_document") && question(body).contains("design this") {
         document_steps(results)
+    } else if offers("take_layout") && question(body).contains("layout") {
+        // In every kind of file.
+        vec![
+            Step::Tool("take_layout", json!({"file": 1})),
+            Step::Say([
+                "I proposed the look of the other file. ",
+                "Your words stay.",
+            ]),
+        ]
     } else if offers("insert_paragraphs") && question(body).contains("many changes") {
         many_steps(results)
     } else if offers("insert_paragraphs") {

@@ -3,11 +3,12 @@
 //! proposed. Sheets are drawn and checked the same way.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use ed_ai_client::serde_json::{Value, json};
 use ed_ai_tools::{
-    MakePivot, MakeTable, PrintArgs, Range, ScenarioOf, SheetHands, SheetLooks, SheetSeen,
-    SheetTask, SheetWorked, TotalOf,
+    MakePivot, MakeTable, PrintArgs, Range, ScenarioOf, SheetHands, SheetLayout, SheetLooks,
+    SheetSeen, SheetTask, SheetWorked, TotalOf,
 };
 use ed_grid::format::show;
 use ed_grid::nav::cell_name;
@@ -26,6 +27,8 @@ use ed_ui::chat::Drawing;
 
 use super::dashboard;
 use super::eyes::{SMALL, WHITE, card_picture};
+use super::given::{Look, Read};
+use super::sheet_like;
 use crate::canvas::{Area, Artist, Canvas};
 use crate::print::source::FromMedia;
 use crate::view::objects_drawn::png;
@@ -60,6 +63,38 @@ const USUAL_WIDTH: f64 = 9.14;
 #[derive(Default)]
 pub struct SheetWork {
     artist: Artist,
+    /// Files whose look can be taken over.
+    files: Vec<Arc<Read>>,
+}
+
+impl SheetWork {
+    pub fn with_files(files: Vec<Arc<Read>>) -> SheetWork {
+        SheetWork {
+            files,
+            ..SheetWork::default()
+        }
+    }
+
+    fn take_layout(&self, wb: &Workbook, t: &SheetLayout) -> Result<SheetWorked, String> {
+        let file = t.file.checked_sub(1).and_then(|i| self.files.get(i));
+        let file = file.ok_or("There is no file with this number.")?;
+        let (ops, notes) = match &file.look {
+            Look::Sheet(like) => sheet_like::take(wb, like, &t.matches)?,
+            other => {
+                let note = "Only its colors and fonts could be taken over, as it is no workbook.";
+                (sheet_like::dress(wb, other.theme()), vec![note.to_owned()])
+            }
+        };
+        let about = match notes.is_empty() {
+            true => json!({}),
+            false => json!({"tell_the_user": notes}),
+        };
+        Ok(SheetWorked {
+            ops,
+            about,
+            found: None,
+        })
+    }
 }
 
 pub(super) fn words(e: BookError) -> String {
@@ -991,6 +1026,9 @@ impl SheetHands for SheetWork {
     }
 
     fn work(&mut self, wb: &Workbook, task: &SheetTask) -> Result<SheetWorked, String> {
+        if let SheetTask::Layout(t) = task {
+            return self.take_layout(wb, t);
+        }
         let mut book = Book::from_workbook(wb.clone());
         let about = match task {
             SheetTask::Table(r, t) => table(&mut book, r, t)?,
@@ -1022,6 +1060,7 @@ impl SheetHands for SheetWork {
             SheetTask::Print(sheet, t, area) => {
                 print(&mut book, *sheet, t, area.as_ref().map(rect))?
             }
+            SheetTask::Layout(_) => json!({}),
         };
         let ops = book.into_ops().map_err(|e| format!("{e}."))?;
         Ok(SheetWorked {

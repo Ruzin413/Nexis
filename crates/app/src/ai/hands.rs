@@ -3,13 +3,15 @@
 //! be proposed. Pages are drawn and checked the same way.
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 use ed_ai_tools::{
-    DesignTask, Looks, ObjectKind, ObjectTask, PageTask, PagesSeen, TableTask, WordHands, WordTask,
-    Worked,
+    DesignTask, LayoutTask, Looks, ObjectKind, ObjectTask, PageTask, PagesSeen, TableTask,
+    WordHands, WordTask, Worked,
 };
 use ed_editor::rich::{
     Cover, DocEditor, NumberLook, NumberPlace, SetupScope, TableDesign, TablePart, style_sets,
+    take_look, with_own_nepali,
 };
 use ed_model::doc::{
     Align, Block, BlockId, Color as DocColor, Columns, Container, Doc, FontRef, Fragment,
@@ -25,6 +27,7 @@ use ed_text::TextShaper;
 use ed_ui::chat::Drawing;
 
 use super::eyes::{SMALL, WHITE, card_picture};
+use super::given::{Look, Read};
 use crate::canvas::{Area, Artist, Canvas};
 use crate::print::source::FromMedia;
 use crate::view::objects_drawn::png;
@@ -77,6 +80,46 @@ const MOST_PROBLEMS: usize = 12;
 #[derive(Default)]
 pub struct Hands {
     artist: Artist,
+    /// Files whose look can be taken over.
+    files: Vec<Arc<Read>>,
+}
+
+impl Hands {
+    pub fn with_files(files: Vec<Arc<Read>>) -> Hands {
+        Hands {
+            files,
+            ..Hands::default()
+        }
+    }
+
+    fn take_layout(&self, doc: &Doc, t: &LayoutTask) -> Result<Worked, String> {
+        let file = t.file.checked_sub(1).and_then(|i| self.files.get(i));
+        let file = file.ok_or("There is no file with this number.")?;
+        let like = match &file.look {
+            Look::Word(like) => like,
+            other => {
+                let theme = with_own_nepali(other.theme(), &doc.theme);
+                let ops = match doc.theme == theme {
+                    true => Vec::new(),
+                    false => vec![DocOp::SetTheme(Box::new(theme))],
+                };
+                let note = "Only its colors and fonts could be taken over, as it is no text.";
+                return Ok(Worked {
+                    ops,
+                    notes: vec![note.into()],
+                });
+            }
+        };
+        let meant = t.matches.iter().flat_map(|m| {
+            let blocks = m.blocks.iter();
+            blocks.map(|b| (BlockId(*b), m.style.clone()))
+        });
+        let looked = take_look(doc, like, &meant.collect::<Vec<_>>());
+        Ok(Worked {
+            ops: looked.ops,
+            notes: looked.notes,
+        })
+    }
 }
 
 type Editor = DocEditor<TextShaper>;
@@ -723,6 +766,7 @@ impl WordHands for Hands {
                 Vec::new()
             }
             WordTask::Object(t) => insert(doc, t, CHART)?,
+            WordTask::Layout(t) => return self.take_layout(doc, t),
             other => {
                 let mut e = editor(doc.clone())?;
                 match other {
@@ -737,7 +781,7 @@ impl WordHands for Hands {
                         go_to(&mut e, BlockId(t.table));
                         design_table(&mut e, t)?;
                     }
-                    WordTask::Object(_) => {}
+                    WordTask::Object(_) | WordTask::Layout(_) => {}
                 }
                 e.into_ops()
             }

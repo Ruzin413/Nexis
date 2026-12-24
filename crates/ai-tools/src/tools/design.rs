@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use super::{Call, Tools, list, object, text, texts, used_extent};
 use crate::address::{Range, cell_name, parse_cell, parse_range, range_name, sheet_arg};
+use crate::files::take_layout;
 
 /// Looks at a sheet in one request; each is paid for in every round.
 const MAX_LOOKS: usize = 4;
@@ -257,6 +258,33 @@ pub enum SheetTask {
     /// The values and the cells for the sparklines.
     Sparks(String, Range, Range),
     Print(usize, PrintArgs, Option<Range>),
+    /// The look of a file the user gave.
+    Layout(SheetLayout),
+}
+
+/// A column here that looks like one there, by their headings.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ColumnMatch {
+    pub here: String,
+    pub there: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SheetMatch {
+    /// A sheet here, and the one there it is to look like.
+    pub sheet: String,
+    pub like: String,
+    pub columns: Vec<ColumnMatch>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SheetLayout {
+    /// Its number, from 1.
+    pub file: usize,
+    pub matches: Vec<SheetMatch>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -436,6 +464,7 @@ impl SheetTask {
                 let name = wb.sheets.get(*sheet).map_or("", |s| &s.name);
                 format!("Set up {name} for printing")
             }
+            SheetTask::Layout(_) => "Take over the layout of the other file".into(),
         }
     }
 }
@@ -465,6 +494,60 @@ impl<'a> Tools<'a> {
         self
     }
 
+    /// So many files were given for this chat.
+    pub fn with_files(mut self, files: usize) -> Self {
+        self.files = files;
+        self
+    }
+
+    pub(crate) fn has_files(&self) -> bool {
+        self.files > 0 && self.hands.is_some()
+    }
+
+    pub(super) fn layout_definition(&self) -> ToolDefinition {
+        let pair = object(
+            json!({"here": {"type": "string"}, "there": {"type": "string"}}),
+            &["here", "there"],
+        );
+        let one = object(
+            json!({"sheet": {"type": "string"}, "like": {"type": "string"},
+                   "columns": {"type": "array", "items": pair}}),
+            &["sheet"],
+        );
+        take_layout(
+            self.files,
+            "Theme, cell styles, looks of headings, rows and totals, column widths, number formats, frozen rows and print setup come from it; sheets and columns of the same name belong together, else those at the same place.",
+            json!({
+                "type": "array",
+                "description": "Only where names differ: a sheet here, the sheet there it is to look like, and headings that mean the same.",
+                "items": one,
+            }),
+        )
+    }
+
+    pub(super) fn take_layout(&mut self, layout: SheetLayout) -> Result<Value, String> {
+        if !(1..=self.files).contains(&layout.file) {
+            return Err(format!(
+                "There is no file {}. The user gave {}.",
+                layout.file, self.files
+            ));
+        }
+        let hands = self.hands.as_mut().ok_or("This cannot be done here.")?;
+        let task = SheetTask::Layout(layout);
+        let done = hands.work(&self.scratch, &task)?;
+        let mut about = match done.about {
+            Value::Object(about) => Value::Object(about),
+            _ => json!({}),
+        };
+        if done.ops.is_empty() {
+            about["note"] = json!("It looks so already. No suggestion was made.");
+            return Ok(about);
+        }
+        let label = task.label(&self.scratch);
+        let id = self.propose(label.clone(), done.ops)?;
+        Ok(self.proposed(id, &label, about))
+    }
+
     /// The request speaks of more than cells: the tools for it go along from
     /// the start. Others would pay for them in every round.
     pub fn about(mut self, request: &str) -> Self {
@@ -475,6 +558,9 @@ impl<'a> Tools<'a> {
     /// The tools of this request.
     pub fn tools(&self) -> Vec<ToolDefinition> {
         let mut all = super::definitions();
+        if self.has_files() {
+            all.push(self.layout_definition());
+        }
         if let Some(hands) = &self.hands {
             match self.design {
                 true => all.extend(definitions(&hands.looks())),

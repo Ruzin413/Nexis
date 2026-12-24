@@ -7,7 +7,7 @@ use ed_model::slides::{Presentation, Shape};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::SlideTools;
+use super::{Dressed, SlideTools};
 use crate::rewrite::{fresh_ids, short};
 use crate::tools::NoArgs;
 
@@ -99,6 +99,10 @@ pub trait TemplateShelf {
     /// What gives `pres` the design of a template. `pres` gets the pictures
     /// the design needs and stays as it is otherwise.
     fn dress(&self, id: &str, pres: &mut Presentation) -> Result<Vec<SlideOp>, String>;
+    /// The same with a file the user gave for the chat, by its number.
+    fn dress_like(&self, file: usize, _: &mut Presentation) -> Result<Dressed, String> {
+        Err(format!("There is no file {file}."))
+    }
     /// Keeps `pres` as a new template and returns its id.
     fn save(&self, about: &TemplateAbout, pres: &Presentation) -> Result<String, String>;
 }
