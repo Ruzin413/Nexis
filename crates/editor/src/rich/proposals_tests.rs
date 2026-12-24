@@ -160,10 +160,13 @@ fn the_text_in_view_stays_when_proposals_come_and_go() {
     let mut e = text(300);
     e.set_viewport(600.0);
     let ids = e.doc().body().to_vec();
+    e.lay_out_all();
     let at = Pos::new(ids[150], 0);
     e.select_range(at, at);
+    e.scroll_by(150.0);
     e.display_list();
     let y = e.caret_box().y;
+    assert!((0.0..600.0).contains(&y), "{y}");
     let ops: Vec<Vec<DocOp>> = (0..20)
         .map(|i| line(ids[i * 5], 5000 + i as u64, "One more line"))
         .collect();

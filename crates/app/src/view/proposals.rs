@@ -9,9 +9,8 @@ use ed_ui::names::Named;
 use ed_ui::theme::{self, rgb};
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, Context, Div, Element, ElementId, Entity,
-    EventEmitter, GlobalElementId, InspectorElementId, IntoElement, KeyBinding, LayoutId,
-    MouseButton, Pixels, SharedString, Style, Window, actions, div, fill, point, prelude::*, px,
-    relative, size,
+    EventEmitter, GlobalElementId, InspectorElementId, KeyBinding, LayoutId, MouseButton, Pixels,
+    SharedString, Style, Window, actions, div, fill, point, prelude::*, px, relative, size,
 };
 
 use super::bar::button;
@@ -428,14 +427,6 @@ impl Element for ProposalLayer {
                 m.paint(window, cx);
             }
         });
-    }
-}
-
-impl IntoElement for ProposalLayer {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
     }
 }
 

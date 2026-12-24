@@ -147,6 +147,17 @@ fn calm(text: &str, set: &Set) -> String {
     }
 }
 
+/// Text often stands on a glow, which is there to be faint.
+const GLOW: u32 = 25;
+
+fn faint(color: &mut String) {
+    if let Some((plain, see)) = color.split_once('@')
+        && see.parse::<u32>().is_ok_and(|n| n > GLOW)
+    {
+        *color = format!("{plain}@{GLOW}");
+    }
+}
+
 /// Makes a recipe sound. `dark`: its background has to be.
 pub fn settle(recipe: &mut Recipe, dark: bool) {
     if dark && let Some(i) = recipe.colors.iter().position(is_dark) {
@@ -178,6 +189,10 @@ pub fn settle(recipe: &mut Recipe, dark: bool) {
     };
     for d in &mut recipe.decor {
         fix(&mut d.color, "accent1");
+        if d.kind == "glow" {
+            faint(&mut d.color);
+            d.strength = d.strength.map(|s| s.min(f64::from(GLOW) / 100.0));
+        }
         d.colors.iter_mut().for_each(|c| fix(c, "accent1"));
         match &mut d.gradient {
             Some(Back::One(c)) => fix(c, "accent1"),
@@ -283,7 +298,13 @@ mod tests {
             colors: vec!["text".into(), "FFFFFF".into()],
             ..Default::default()
         });
+        r.decor.push(super::super::Decor {
+            kind: "glow".into(),
+            color: "accent3@45".into(),
+            ..Default::default()
+        });
         settle(&mut r, true);
+        assert_eq!(r.decor[1].color, "accent3@25");
         assert_eq!(r.back["*"], one("back"));
         assert_eq!(r.back["title"], one("accent2"));
         assert_eq!(r.back["content"], one("back"));

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use gpui::{
     AnyElement, AnyView, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
     Focusable, FollowMode, FontWeight, Image, List, ListAlignment, ListState, SharedString,
-    Stateful, Window, div, img, list, prelude::*, px, relative,
+    Stateful, Window, canvas, div, img, list, prelude::*, px, relative,
 };
 
 use crate::ai_web::WebState;
@@ -231,7 +231,9 @@ enum Mode {
 }
 
 pub struct Chat {
-    /// The height the box for the question may have in this window.
+    /// The height of the whole chat, as it was drawn last.
+    high: f32,
+    /// The height the box for the question may have in it.
     question_most: f32,
     pub(crate) prompt: Entity<Prompt>,
     /// The page with the instructions, once it was opened.
@@ -279,6 +281,7 @@ impl Chat {
         let rules = cx.new(|cx| Prompt::new(crate::chat_rules::HINT, cx).keeps_enter());
         cx.observe(&rules, |_, _, cx| cx.notify()).detach();
         Self {
+            high: 600.,
             question_most: 0.,
             prompt,
             rules,
@@ -893,7 +896,7 @@ impl Chat {
     }
 
     fn composer(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let high = height(window);
+        let high = self.high;
         let focused = self.prompt.focus_handle(cx).is_focused(window);
         let running = self.state.running;
         let can_send = !running && !self.prompt.read(cx).is_empty();
@@ -983,6 +986,40 @@ impl Chat {
                     cx.notify();
                 }
             }));
+        if high < TIGHT {
+            // The question and its button in one line, the rest below.
+            return div()
+                .m_1()
+                .p_1()
+                .flex()
+                .flex_none()
+                .flex_col()
+                .gap_1()
+                .rounded_lg()
+                .border_1()
+                .border_color(rgb(if focused { theme::FOCUS } else { theme::BORDER }))
+                .bg(rgb(theme::SURFACE))
+                .when(self.switching, |d| d.child(self.switch_menu(high, cx)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(div().flex_1().min_w_0().child(self.prompt.clone()))
+                        .child(send),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_size(px(12.))
+                        .text_color(rgb(theme::MUTED))
+                        .child(self.rules_button(cx))
+                        .child(self.web_button(cx))
+                        .child(model),
+                );
+        }
         div()
             .m_3()
             .p_2()
@@ -1050,7 +1087,7 @@ impl Chat {
             );
         div()
             .id("switch-menu")
-            .max_h(px((high * 0.35).clamp(80., 300.)))
+            .max_h(px((high * 0.45).clamp(60., 300.)))
             .overflow_y_scroll()
             .border_b_1()
             .border_color(rgb(theme::BORDER))
@@ -1061,7 +1098,7 @@ impl Chat {
     /// Shows the page with the instructions for this document.
     pub fn show_rules(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.state.rules.own.to_string();
-        let most = (height(window) * 0.45).clamp(80., 340.);
+        let most = (self.high * 0.6).clamp(60., 340.);
         self.rules.update(cx, |p, cx| {
             p.set_most(Some(most), cx);
             p.set_text(&text, cx);
@@ -1138,16 +1175,18 @@ impl Chat {
     }
 }
 
-/// Below this a window is low: an ordinary laptop with large letters.
-const LOW: f32 = 640.;
+/// Below this the chat is low: an ordinary laptop with large letters.
+const LOW: f32 = 440.;
+/// Below this everything around the question gives way to the conversation.
+const TIGHT: f32 = 360.;
 
-fn height(window: &Window) -> f32 {
-    f32::from(window.viewport_size().height)
-}
-
-/// How high the box for the question gets before it scrolls.
-fn question_height(window: f32) -> f32 {
-    ((window - 330.) * 0.5).clamp(44., 180.)
+/// How high the box for the question gets before it scrolls, in a chat so
+/// high.
+fn question_height(chat: f32) -> f32 {
+    match chat < TIGHT {
+        true => ((chat - 110.) * 0.35).clamp(22., 60.),
+        false => ((chat - 130.) * 0.5).clamp(44., 180.),
+    }
 }
 
 /// Contents of something that scrolls: they keep their height, as they are
@@ -1193,9 +1232,9 @@ impl Render for Chat {
         {
             window.focus(&focus.clone(), cx);
         }
-        // In a low window the question box takes less, so that something of
+        // In a low chat the question box takes less, so that something of
         // the conversation stays in sight.
-        let high = height(window);
+        let high = self.high;
         let most = question_height(high);
         if self.question_most != most {
             self.question_most = most;
@@ -1237,12 +1276,35 @@ impl Render for Chat {
                 d.child(history).child(new_chat).child(settings)
             })
             .child(close);
+        let own = cx.entity().downgrade();
+        let measure = canvas(
+            move |bounds, window, cx| {
+                let now = f32::from(bounds.size.height);
+                let same = |c: &Self| (c.high - now).abs() < 1.;
+                if own.read_with(cx, |c, _| same(c)).unwrap_or(true) {
+                    return;
+                }
+                // Not while it is being drawn.
+                window.defer(cx, move |_, cx| {
+                    let _ = own.update(cx, |c, cx| {
+                        c.high = now;
+                        cx.notify();
+                    });
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
         let panel = div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
+            .overflow_hidden()
             .bg(rgb(theme::PANEL))
             .text_size(px(13.))
+            .child(measure)
             .child(
                 div()
                     .flex()
@@ -1287,12 +1349,13 @@ mod tests {
     fn the_question_leaves_room_for_the_conversation() {
         // As always in a window of ordinary size, one line at the least.
         assert_eq!(question_height(800.), 180.);
-        assert_eq!(question_height(420.), 45.);
-        assert_eq!(question_height(200.), 44.);
-        // The title and ribbon take about 200 pixels, the signs around the
-        // box 110: something is left at every height.
-        for high in [420., 480., 560., 640., 700.] {
-            assert!(high - 200. - 110. - question_height(high) >= 60., "{high}");
+        assert_eq!(question_height(300.), 60.);
+        assert_eq!(question_height(150.), 22.);
+        // The title and what is around the question: something is left at
+        // every height a window can have.
+        for high in [170., 200., 300., 359., 360., 560.] {
+            let around = if high < TIGHT { 36. + 44. } else { 36. + 110. };
+            assert!(high - around - question_height(high) >= 60., "{high}");
         }
     }
 }
