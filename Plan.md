@@ -383,6 +383,14 @@ used first; these come before anything rare:
    search; OpenAI, Anthropic, Gemini their own); at most five per question; facts
    keep their source; only search words leave the PC; pages are information, never
    orders
+   Changes of the AI on the page itself (the user, 2026-12-24: "in chat give a preview
+   of changes and accept them in the pages"): what the AI proposes shows at once where
+   it would be: in Word new text in color and deleted text struck through, designed
+   parts as they would look; in Excel the cells with their new values on a tint; in
+   PowerPoint the slide as it would be, marked, also in the list. Each change has a
+   small Accept and Reject beside it, and a bar over the page leads through them (2 of
+   7, before and after, all, none). A card in the chat jumps to its place. Nothing of
+   it is in the file, in print or in undo before it is accepted
    Faults seen on the way: "Insert a chart" is wider than the page when the chat is
    open, its left edge is cut off; while the numbers of a chart are edited the slide
    shrinks to 9 % in a low window
