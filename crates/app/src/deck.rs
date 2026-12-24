@@ -1872,10 +1872,10 @@ impl SlidesView {
         if let Some(s) = &mut self.sorter {
             s.scroll_by(dy, self.editor.slide_count());
         } else if p.x < self.geometry.map_or(STRIP, |g| g.strip) {
-            match self.outline {
-                Some(_) => self.scroll_outline(dy),
-                None if self.scroll_proposed_strip(dy) => {}
-                None => self.scroll_strip(dy),
+            if self.outline.is_some() {
+                self.scroll_outline(dy);
+            } else if !self.scroll_proposed_strip(dy) {
+                self.scroll_strip(dy);
             }
         } else if self.is_viewing_proposed() {
             return;

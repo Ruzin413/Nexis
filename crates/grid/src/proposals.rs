@@ -8,8 +8,8 @@
 //! shows until there is a new one.
 
 use gpui::{
-    Bounds, Context, IntoElement, MouseButton, ParentElement, Pixels, Point, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, point, prelude::*, px, rgb,
+    Bounds, Context, IntoElement, MouseButton, ParentElement, Pixels, Point, SharedString, Styled,
+    Window, div, point, prelude::*, px, rgb,
 };
 
 use ed_model::sheet::CellRef;

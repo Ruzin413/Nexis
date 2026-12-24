@@ -191,15 +191,26 @@ pub(crate) fn left(there: &Copied, ending: &str) -> Option<Vec<u8>> {
         // It is in the head of the page or of the picture.
         let all = &all[..all.len().min(8192)];
         let at = all.windows(start.len()).position(|w| w == start)?;
-        Some(digits(&all[at + start.len()..]))
+        Some((at, digits(&all[at + start.len()..])))
+    };
+    // In a picture the check sum comes right after it, which may begin with
+    // a digit; how long the piece is stands before it.
+    let in_picture = |all: &[u8]| {
+        let (at, mark) = after(all, PNG_MARK)?;
+        let long = all.get(at.checked_sub(4)?..at)?.try_into().ok()?;
+        let long = u32::from_be_bytes(long) as usize;
+        let long = long.checked_sub(PNG_MARK.len() - 4)?;
+        Some(mark.get(..long)?.to_owned())
     };
     let html = there.html.as_deref();
-    let mark = html.and_then(|h| after(h, MARK.as_bytes())).or_else(|| {
-        there.item.entries().iter().find_map(|e| match e {
-            ClipboardEntry::Image(i) => after(&i.bytes, PNG_MARK),
-            _ => None,
-        })
-    })?;
+    let mark = html
+        .and_then(|h| Some(after(h, MARK.as_bytes())?.1))
+        .or_else(|| {
+            there.item.entries().iter().find_map(|e| match e {
+                ClipboardEntry::Image(i) => in_picture(&i.bytes),
+                _ => None,
+            })
+        })?;
     let file = file_of_mark(&mark, ending)?;
     let size = std::fs::metadata(&file).ok()?.len();
     if size > MOST_PART {
@@ -487,6 +498,20 @@ mod tests {
             ..Copied::default()
         };
         assert_eq!(left(&there, "docx").as_deref(), Some(&b"all"[..]));
+        // Whatever the check sum after the mark begins with.
+        for n in 0..300 {
+            let mark = format!("{mark}{n}");
+            let other = file_of_mark(&mark, "docx").unwrap();
+            std::fs::write(&other, b"x").unwrap();
+            let png = crate::view::with_text(super::png(&p, 1.0), &format!("Nexis\0{mark}"));
+            let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, png);
+            let there = Copied {
+                item: ClipboardItem::new_image(&image),
+                ..Copied::default()
+            };
+            assert!(left(&there, "docx").is_some(), "{mark}");
+            std::fs::remove_file(&other).unwrap();
+        }
         std::fs::remove_file(&file).unwrap();
         assert_eq!(left(&there, "docx"), None);
         for wrong in ["../../x", "", "-", "C:/a", "1/2"] {
