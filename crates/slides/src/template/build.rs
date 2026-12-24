@@ -1238,6 +1238,18 @@ pub(super) fn placeholder_text(text: &str, size: Option<f64>, style: &Style) -> 
     text.split('\n').map(line).collect()
 }
 
+/// The places on each page where text lies on an ornament and got a pale box
+/// to be read.
+pub(super) fn covered(recipe: &Recipe) -> Vec<(String, [f64; 4])> {
+    let (style, _) = style_of(recipe);
+    let all = Builder::new(recipe, &style, None).layouts;
+    let on = |l: &Layout| {
+        let places = l.draw.behind.iter().map(|b| [b.0, b.1, b.2, b.3]);
+        places.map(|p| (l.key.clone(), p)).collect::<Vec<_>>()
+    };
+    all.iter().flat_map(on).collect()
+}
+
 /// A presentation from a recipe, with what was made smaller or left out.
 pub(super) fn make(
     recipe: &Recipe,

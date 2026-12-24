@@ -339,3 +339,25 @@ fn a_logo_is_on_the_pages() {
         std::fs::write(file, bytes).unwrap();
     }
 }
+
+#[test]
+fn ornaments_behind_text_are_told() {
+    // Ours have none.
+    for o in super::ours::all() {
+        assert_eq!(super::covered_text(&o.recipe), [], "{}", o.id);
+    }
+    let mut recipe = super::ours::all()[0].recipe.clone();
+    recipe.decor.push(super::Decor {
+        kind: "tiles".into(),
+        on: vec!["closing".into()],
+        at: Some([0.0, 0.0, 1280.0, 720.0]),
+        colors: vec!["accent1".into(), "back".into(), "text".into()],
+        size: Some(60.0),
+        ..Default::default()
+    });
+    let told = super::covered_text(&recipe);
+    assert!(
+        !told.is_empty() && told.iter().all(|t| t.0 == "closing"),
+        "{told:?}"
+    );
+}

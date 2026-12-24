@@ -27,6 +27,7 @@ mod measure;
 pub mod ours;
 mod package;
 mod recipe;
+mod settle;
 #[cfg(test)]
 mod tests;
 
@@ -39,6 +40,7 @@ pub use change::{Redesign, design_ops};
 pub use decor::{KINDS as DECORATIONS, is_known as is_decoration};
 pub use insert::new_slide;
 pub use recipe::{Back, ColorSet, Decor, Fonts, Frame, Look, Page, Place, Recipe, Slide};
+pub use settle::{is_dark, readable, settle};
 
 /// A presentation with the package to save it from.
 pub struct Made {
@@ -69,6 +71,12 @@ pub struct Logo {
 pub fn make_with(recipe: &Recipe, set: usize, logo: Option<&Logo>) -> Result<Made, TemplateError> {
     let (pres, file, notes) = build::make(recipe, logo, set)?;
     Ok(Made { pres, file, notes })
+}
+
+/// Where the ornaments of a recipe lie behind text, by the page: left, top,
+/// width, height.
+pub fn covered_text(recipe: &Recipe) -> Vec<(String, [f64; 4])> {
+    build::covered(recipe)
 }
 
 /// The sets of colors of a recipe, as readable themes: dark 1, light 1,

@@ -5,6 +5,7 @@
     python tools/ai_trial.py <nexis.exe> --tasks budget,sales    workbooks (.xlsx)
     python tools/ai_trial.py <nexis.exe> --tasks bakery,monsoon,tihar    templates (.potx)
     python tools/ai_trial.py <nexis.exe> --file deck.pptx --ask "Change slide 2: make it shorter"
+    python tools/ai_trial.py <nexis.exe> --file bakery.recipe.json --ask "Darker"    changes a template
     python tools/ai_trial.py <nexis.exe> --calls calls.json [--kind docx|xlsx]   plays tool calls back, free of cost
 
 It uses the key "openrouter-test-key" of the Credential Manager, never prints it, and ends
@@ -149,7 +150,7 @@ def main():
             (ask, given), kind = SHEET[task], "xlsx"
             file = records(a.exe, out) if given else None
         if a.ask:
-            ask, fits, kind = a.ask, None, Path(a.file).suffix.lstrip(".") if a.file else a.kind
+            ask, fits, kind = a.ask, None, a.kind if not a.file else "potx" if a.file.endswith(".json") else Path(a.file).suffix.lstrip(".")
         cells = []
         for model in models:
             short = re.sub(r"[^\w.-]+", "-", model.split("/")[-1])

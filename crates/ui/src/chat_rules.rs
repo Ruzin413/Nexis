@@ -93,10 +93,16 @@ impl Chat {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .px_4()
-            .py_3()
+            .child(self.rules_page(used, kept, cx))
+    }
+
+    fn rules_page(&self, used: String, kept: &'static str, cx: &mut Context<Self>) -> Div {
+        let state = &self.state.rules;
+        div()
             .flex()
             .flex_col()
+            .px_4()
+            .py_3()
             .gap_3()
             .child("What the AI must follow in everything it does in this document:")
             .child(div().flex().child(crate::controls::field(self.rules.clone())))

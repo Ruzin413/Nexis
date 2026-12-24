@@ -5,7 +5,7 @@
 
 use ed_ai_client::{ToolCall, ToolDefinition, ToolExecutor};
 use ed_model::slides::Presentation;
-use ed_slides::template::{self, DECORATIONS, Recipe, invent::FONT_PAIRS, ours};
+use ed_slides::template::{self, Block, DECORATIONS, Recipe, invent::FONT_PAIRS, ours};
 use serde_json::{Map, Value, json};
 
 use crate::args::Call;
@@ -23,9 +23,9 @@ You design a presentation template in an office editor, from what the user says 
 
 Begin with the design in the list whose form fits best, as base: what you leave out stays as it is there. Then make it this user's own: always name, about (for whom and what for), good_for, style, language, colors and slides; fonts, back, look and decor when they should differ. When a template is given as present, change only what the user asks for.
 
-colors: one to four sets, the first is the one used; each has text on back (dark on light, or light on dark), text2 for less important words, back2 a little off back for boxes, and six accents that belong together: the first two carry the design. RRGGBB. Take colors from the subject, not blue by habit.
+colors: one to four sets, the first is the one used. Give each a back and one to six accents that belong together, as RRGGBB; the first two accents carry the design. Take them from the subject, not blue by habit. For a dark template back is dark, such as 0B1A22. Nexis works out text, boxes and everything else from them, with enough contrast.
 
-A slide is 1280 x 720; at is left, top, width, height. In decor and back a color is text, back, text2, back2 or accent1 to accent6; ~80 behind it is 80 % lighter, !25 darker, @30 only 30 % opaque. decor lies behind the text and must leave it quiet: strong forms on title, section and closing, little on pages with content (inside), at the edges. A list of decor replaces all there is, an empty one takes it away.
+A slide is 1280 x 720; at is left, top, width, height. In decor and back write no RRGGBB: a color is text, back, text2, back2 or accent1 to accent6; ~80 behind it is 80 % lighter, !25 darker, @30 only 30 % opaque. decor lies behind the text and must leave it quiet: strong forms on title, section and closing, little on pages with content (inside), at the edges. Those have back or back2 behind them. A list of decor replaces all there is, an empty one takes it away.
 
 slides: six to nine samples with real words about the user's subject, not placeholder text: a title page, pages that show different blocks, a closing page. Titles say something. Names, dates and figures you make up stand as samples in [brackets]. Only letters of the languages the user writes.";
 
@@ -43,6 +43,8 @@ pub struct TemplateMaker<'a> {
     made: bool,
     tries: usize,
     pictures: Vec<Vec<u8>>,
+    /// The user asked for a dark one.
+    dark: bool,
 }
 
 /// These are put together field by field, all others are taken whole.
@@ -63,8 +65,58 @@ fn join(into: &mut Value, new: Map<String, Value>) {
     }
 }
 
-fn is_color(text: &str) -> bool {
-    text.len() == 6 && text.chars().all(|c| c.is_ascii_hexdigit())
+/// Whether a request asks for a dark design.
+fn wants_dark(request: &str) -> bool {
+    let text = request.to_lowercase();
+    let letter = |c: char| c.is_alphanumeric() || ('\u{900}'..='\u{97f}').contains(&c);
+    let mut words = text.split(|c: char| !letter(c));
+    let said = words.any(|w| matches!(w, "dark" | "night" | "अँध्यारो" | "कालो" | "रात"));
+    let not = [
+        "not dark",
+        "not too dark",
+        "less dark",
+        "no dark",
+        "without dark",
+    ];
+    said && !not.iter().any(|n| text.contains(n))
+}
+
+/// Many faults of one kind on a slide are one fault.
+fn joined(all: &[String]) -> Vec<String> {
+    let hard = |p: &&String| p.contains("is hard to read");
+    let (faint, others): (Vec<&String>, Vec<&String>) = all.iter().partition(hard);
+    let mut out: Vec<String> = others.into_iter().cloned().collect();
+    match faint.as_slice() {
+        [] => {}
+        [one] => out.push((*one).clone()),
+        [one, more @ ..] => out.push(format!("{one} The same for {} more there.", more.len())),
+    }
+    out
+}
+
+/// Pages with places of their own show no block. A quote goes into them, any
+/// other block onto a page for contents.
+fn arrange(recipe: &mut Recipe) {
+    for s in &mut recipe.slides {
+        let own = !matches!(s.page.as_str(), "content" | "only" | "two" | "");
+        match s.show.take() {
+            Some(Block::Quote(q)) if s.page == "quote" => {
+                if s.title.trim().is_empty() {
+                    s.title = q.text;
+                }
+                if s.text.trim().is_empty() {
+                    s.text = q.by;
+                }
+            }
+            Some(block) => {
+                if own {
+                    s.page = "content".into();
+                }
+                s.show = Some(block);
+            }
+            None => {}
+        }
+    }
 }
 
 /// What a recipe lacks or gets wrong that no drawing shows.
@@ -72,20 +124,6 @@ fn faults(r: &Recipe) -> Vec<String> {
     let mut out = Vec::new();
     if r.name.trim().is_empty() || r.about.trim().is_empty() {
         out.push("Give it a name, and in about for whom and what for it is.".into());
-    }
-    let sets = r.colors.iter().flat_map(|s| {
-        let four = [&s.text, &s.back, &s.text2, &s.back2];
-        four.into_iter().chain(&s.accents)
-    });
-    let wrong: Vec<&str> = sets.map(String::as_str).filter(|c| !is_color(c)).collect();
-    if !wrong.is_empty() {
-        out.push(format!(
-            "These are no colors: {}. Write them as RRGGBB, without #.",
-            wrong.into_iter().take(5).collect::<Vec<_>>().join(", ")
-        ));
-    }
-    if r.colors.iter().any(|s| s.accents.len() < 6) {
-        out.push("Each set of colors needs six accents.".into());
     }
     let unknown = r.decor.iter().map(|d| d.kind.as_str());
     let unknown: Vec<&str> = unknown.filter(|k| !template::is_decoration(k)).collect();
@@ -112,6 +150,7 @@ impl<'a> TemplateMaker<'a> {
             made: false,
             tries: 0,
             pictures: Vec::new(),
+            dark: false,
         }
     }
 
@@ -121,7 +160,8 @@ impl<'a> TemplateMaker<'a> {
     }
 
     /// The message of the request, with what there is to begin with.
-    pub fn message(&self, request: &str) -> String {
+    pub fn message(&mut self, request: &str) -> String {
+        self.dark = wants_dark(request);
         let design = |o: &ours::Ours| {
             let r = &o.recipe;
             json!({"id": o.id, "for": r.good_for, "looks": r.style, "language": r.language,
@@ -171,9 +211,9 @@ impl<'a> TemplateMaker<'a> {
                 "style": {"type": "string", "description": "How it looks, in a few words."},
                 "language": {"type": "string", "enum": ["en", "ne"]},
                 "colors": {"type": "array", "items": {"type": "object", "properties": {
-                    "name": text, "text": text, "back": text, "text2": text, "back2": text, "accents": texts}}},
+                    "name": text, "back": text, "accents": texts}}},
                 "fonts": {"type": "object", "properties": {"head": one_of(&fonts(0)), "body": one_of(&fonts(1))}},
-                "back": {"type": "object", "description": "What is behind title, section, closing or * for all: a color, or {from, to, angle}.",
+                "back": {"type": "object", "description": "What is behind title, section, closing or * for all: back, back2, accent1 and so on, or {from, to, angle}.",
                     "properties": {"title": {}, "section": {}, "closing": {}, "*": {}}},
                 "look": {"type": "object", "properties": {
                     "title": {"type": "number", "description": "Points, 28 to 40."},
@@ -233,12 +273,13 @@ impl<'a> TemplateMaker<'a> {
         let mut recipe: Recipe = serde_json::from_value(value).map_err(|e| {
             format!("This cannot be read: {e}. Give only the fields that are described.")
         })?;
-        for c in &mut recipe.colors {
-            let four = [&mut c.text, &mut c.back, &mut c.text2, &mut c.back2];
-            for color in four.into_iter().chain(&mut c.accents) {
-                *color = color.trim().trim_start_matches('#').to_uppercase();
-            }
+        arrange(&mut recipe);
+        let mut accents = recipe.colors.iter().flat_map(|s| &s.accents);
+        if accents.all(|a| a.trim().is_empty()) {
+            return Err("Give colors at least a back and one accent, as RRGGBB.".into());
         }
+        // The model chooses colors; that all can be read is up to Nexis.
+        template::settle(&mut recipe, self.dark);
         let wrong = faults(&recipe);
         if !wrong.is_empty() {
             return Err(wrong.join(" "));
@@ -249,7 +290,25 @@ impl<'a> TemplateMaker<'a> {
         let ids = made.pres.slide_ids();
         let mut problems: Vec<String> = made.notes;
         for (i, all) in seen.problems.iter().enumerate() {
-            problems.extend(all.iter().map(|p| format!("Slide {}: {p}", i + 1)));
+            problems.extend(joined(all).iter().map(|p| format!("Slide {}: {p}", i + 1)));
+        }
+        for (i, id) in made.pres.slide_ids().iter().enumerate() {
+            let slide = made.pres.slide(*id);
+            let mut shapes = slide.into_iter().flat_map(|s| &s.shapes);
+            // Numbers and dates are no contents.
+            let says = |s: &ed_model::slides::Shape| {
+                let small = s.placeholder.as_ref().is_some_and(|p| p.kind.is_footer());
+                let text = s.text().is_some_and(|t| !t.to_plain().trim().is_empty());
+                !small && (text || s.placeholder.is_none())
+            };
+            if !shapes.any(says) {
+                problems.push(format!("Slide {} is empty.", i + 1));
+            }
+        }
+        for (page, [x, y, w, h]) in template::covered_text(&recipe) {
+            problems.push(format!(
+                "On the page \u{201c}{page}\u{201d} decor lies behind the text at [{x:.0}, {y:.0}, {w:.0}, {h:.0}], so the text got a pale box. Move the decor away from there or make it quieter."
+            ));
         }
         problems.truncate(16);
         self.recipe = Some(recipe);
@@ -350,6 +409,7 @@ mod tests {
             (r.fonts.head.as_str(), &r.fonts.body),
             ("Georgia", &strategy.fonts.body)
         );
+        // What can be read stays as it was chosen.
         assert_eq!(
             (r.colors[0].text.as_str(), r.colors[0].accents[0].as_str()),
             ("1F2A1C", "3F7D20")
@@ -358,6 +418,29 @@ mod tests {
         assert_eq!((r.slides.len(), r.decor.len()), (3, 0));
         assert_eq!(r.pages, strategy.pages);
         assert_eq!(eyes.0, ["Tea shop", "Tea shop"]);
+    }
+
+    #[test]
+    fn no_sample_slide_is_empty() {
+        let mut eyes = Eyes::default();
+        let mut maker = TemplateMaker::new(&mut eyes, None, false);
+        let mut args = tea();
+        let slides = args["slides"].as_array_mut().unwrap();
+        slides.push(json!({"page": "quote", "title": "", "show": {"kind": "quote", "text": "The best tea", "by": "[A guest]"}}));
+        slides.push(json!({"page": "closing", "title": "Prices", "show": {"kind": "numbers", "items": [{"value": "120", "text": "rupees a cup"}]}}));
+        slides.push(json!({"page": "content", "title": ""}));
+        let done = maker.call(MAKE, &args.to_string()).unwrap();
+        assert!(
+            done["problems"].to_string().contains("Slide 6 is empty"),
+            "{done}"
+        );
+        assert!(!done["problems"].to_string().contains("no room"), "{done}");
+        let r = maker.into_recipe().unwrap();
+        assert_eq!(
+            (r.slides[3].title.as_str(), r.slides[3].text.as_str()),
+            ("The best tea", "[A guest]")
+        );
+        assert_eq!(r.slides[4].page, "content");
     }
 
     #[test]
@@ -375,10 +458,7 @@ mod tests {
                 with("decor", json!([{"kind": "unicorn", "on": ["title"]}])),
                 "rect, outline",
             ),
-            (
-                with("colors", json!([{"text": "red", "back": "FFFFFF"}])),
-                "RRGGBB",
-            ),
+            (with("colors", json!([{"back": "FFFFFF"}])), "one accent"),
             (with("slides", json!([])), "six to nine"),
             (with("name", json!("")), "name"),
             (json!({}), "different"),
@@ -403,7 +483,7 @@ mod tests {
     #[test]
     fn what_is_sent_stays_small() {
         let mut eyes = Eyes::default();
-        let maker = TemplateMaker::new(&mut eyes, None, false);
+        let mut maker = TemplateMaker::new(&mut eyes, None, false);
         let all = serde_json::to_string(&TemplateMaker::definitions()).unwrap();
         let message = maker.message("Something for a tea shop");
         assert!(
@@ -414,5 +494,38 @@ mod tests {
         );
         assert!(message.contains("\"lesson-ne\"") && message.ends_with("tea shop"));
         assert!(TEMPLATE_PROMPT.len() < 3_000, "{}", TEMPLATE_PROMPT.len());
+    }
+
+    /// The talk about the monsoon came out turquoise although dark was asked
+    /// for, and each text was a fault of its own.
+    #[test]
+    fn dark_is_dark_and_faults_are_few() {
+        for (text, dark) in [
+            ("Something dark for a talk about the monsoon", true),
+            ("A night sky", true),
+            ("कालो पृष्ठभूमि", true),
+            ("A darkroom course", false),
+            ("Bright, not too dark", false),
+        ] {
+            assert_eq!(wants_dark(text), dark, "{text}");
+        }
+        let mut eyes = Eyes::default();
+        let mut maker = TemplateMaker::new(&mut eyes, None, false);
+        maker.message("Something dark, with rain");
+        let mut args = tea();
+        args["colors"] = json!([{"back": "F1F4F2", "accents": ["2AA79B"]},
+            {"back": "0B1A22", "accents": ["4FD8CC"]}]);
+        args["back"] = json!({"*": "0B1A22", "title": "4FD8CC"});
+        maker.call(MAKE, &args.to_string()).unwrap();
+        let r = maker.into_recipe().unwrap();
+        assert!(template::is_dark(&r.colors[0]), "{:?}", r.colors[0]);
+        assert_eq!(r.back["*"], template::Back::One("back".into()));
+        let hard = |id: u8| format!("The text of \u{201c}A\u{201d} (id {id}) is hard to read.");
+        let all = joined(&[hard(1), "It is empty.".into(), hard(2), hard(3)]);
+        assert_eq!(all.len(), 2);
+        assert!(
+            all[1].contains("(id 1)") && all[1].ends_with("for 2 more there."),
+            "{all:?}"
+        );
     }
 }

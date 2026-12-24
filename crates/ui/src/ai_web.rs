@@ -159,7 +159,7 @@ impl Chat {
         let pages = pages.iter().map(|(title, url)| {
             div()
                 .min_w_0()
-                .child(div().truncate().child(title.clone()))
+                .child(div().line_clamp(2).child(title.clone()))
                 .child(
                     div()
                         .truncate()
