@@ -9,7 +9,7 @@ libraries do the window (GPUI), letter shapes (HarfRust, Skrifa), line breaks
 Fonts, icons, word lists and the definitions of the shapes also come from open
 sources; their licenses are in the repository.
 
-This is the list of everything done so far. State: 24 December 2026, 01:20.
+This is the list of everything done so far. State: 24 December 2026, 07:20.
 
 **What the words mean here**
 
@@ -105,15 +105,18 @@ in the test file, are not pressed.
 - **Rules for the AI in each document,** written by the user and kept inside the file,
   also an `agent.md` in a folder and rules for all documents. Those of a stranger
   are used only after a yes.
+- **A template from one sentence:** All templates > Create a template > Describe it. One
+  goes on by hand or with another sentence. Tried for real: a bakery and a talk about
+  the monsoon came out well in 1.5 and 3.5 minutes, for Tihar once well and once not.
 - **Pictures:** Nexis always asks where one comes from: the user's own, an icon or
   drawing, a free photo from Wikimedia Commons or Openverse with its credit, or
   painted by an AI, with the price shown before. Painting was tried only with a
   practice service.
 - **Web search** for the AI, off at first, with OpenRouter and Anthropic. Tried once
   for real: the population of Nepal by its last census came right, with a footnote.
-- **A limit for the money:** one question may cost at most $0.05 (Settings > AI >
+- **A limit for the money:** one question may cost about $0.05 at most (Settings > AI >
   Limits changes it), an answer has a longest length, and one that goes in circles
-  is stopped; tried only with a practice service.
+  is stopped. Once a third more than the limit was spent; that is being repaired.
 
 ## Word
 
