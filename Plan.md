@@ -401,8 +401,8 @@ used first; these come before anything rare:
    Faults seen on the way: "Insert a chart" is wider than the page when the chat is
    open, its left edge is cut off; while the numbers of a chart are edited the slide
    shrinks to 9 % in a low window
-   Nepali text in a font without Nepali letters: Word takes Kokila beside a serif font
-   (Cambria) and Mangal beside Calibri; we always take Mangal, so lines are longer
+   Nepali text of files that do not mark it (`w:cs`), older files of Nexis among them:
+   Word takes Kokila beside a serif font and Mangal beside Calibri, we always Mangal
    An array formula of old Excel files in one cell (`t="array" ref="I1"` without
    `cm`) fills its neighbours here; Excel shows only its first value [formula]
    A template creator (the user, the same day), by hand or with AI: a template is a

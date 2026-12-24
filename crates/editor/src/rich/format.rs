@@ -237,14 +237,14 @@ impl<S: Shaper> Core<S> {
             effs.iter().all(|e| f(e) == first).then_some(first)
         };
         CharState {
-            bold: all(&|e| e.bold),
-            italic: all(&|e| e.italic),
+            bold: all(&|e| if e.complex { e.bold_cs } else { e.bold }),
+            italic: all(&|e| if e.complex { e.italic_cs } else { e.italic }),
             underline: all(&|e| e.underline != Underline::None),
             strike: all(&|e| e.strike),
-            size: same(&|e| e.size.to_string())
+            size: same(&|e| if e.complex { e.size_cs } else { e.size }.to_string())
                 .and_then(|s| s.parse::<f32>().ok())
                 .map(|h| h / 2.0),
-            font: same(&|e| e.font.clone()),
+            font: same(&|e| if e.complex { &e.font_cs } else { &e.font }.clone()),
             color: effs[0]
                 .color
                 .filter(|_| same(&|e| format!("{:?}", e.color)).is_some()),
@@ -565,8 +565,16 @@ impl<S: Shaper> DocEditor<S> {
         );
     }
 
+    /// A font with Nepali letters is for these too. One without them leaves
+    /// them in the font they have, for else Word would choose one itself.
     pub fn set_font(&mut self, name: &str) {
-        self.format_chars("Font", &[CharProp::Font(Some(FontRef::Name(name.into())))]);
+        let font = Some(FontRef::Name(name.into()));
+        let mut props = vec![CharProp::Font(font.clone())];
+        let core = &mut self.core;
+        if core.fonts.has_devanagari(&core.shaper, name) {
+            props.push(CharProp::FontCs(font));
+        }
+        self.format_chars("Font", &props);
     }
 
     /// 0xRRGGBB, or `None` for automatic.
