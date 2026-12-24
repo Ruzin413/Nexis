@@ -110,10 +110,28 @@ pub fn window_failed(why: &str) -> ! {
     retry_or_give_up(report)
 }
 
-/// The command line made no sense: say so instead of ending in silence.
+/// The command line made no sense: say so instead of ending in silence. A
+/// program that called this one reads it, and needs no box on the screen.
 pub fn bad_options(why: &str) -> ! {
-    tell(&format!("Nexis could not start: {why}"));
+    let words = format!("Nexis could not start: {why}");
+    match is_read() {
+        true => eprintln!("{words}"),
+        false => tell(&words),
+    }
     std::process::exit(2);
+}
+
+/// Whether what goes to the error output arrives somewhere. After a double
+/// click there is none in Windows.
+#[cfg(windows)]
+fn is_read() -> bool {
+    use std::os::windows::io::AsRawHandle;
+    !std::io::stderr().as_raw_handle().is_null()
+}
+
+#[cfg(not(windows))]
+fn is_read() -> bool {
+    std::io::IsTerminal::is_terminal(&std::io::stderr())
 }
 
 /// Started where no window can be shown, as on a server.

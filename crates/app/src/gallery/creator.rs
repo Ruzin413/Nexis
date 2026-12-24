@@ -16,6 +16,7 @@ use gpui::{
 };
 
 use super::page::ask_about;
+use super::sentence::Sentence;
 use super::*;
 
 /// The colors one can begin with, around the circle.
@@ -46,23 +47,26 @@ pub(super) enum Ornament {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Choices {
     /// Into [`ours::all`].
-    base: usize,
+    pub base: usize,
+    /// What the AI made, in place of the design at `base`.
+    pub own: Option<Arc<Recipe>>,
     colors: Option<Vec<ColorSet>>,
-    set: usize,
+    pub set: usize,
     fonts: Option<usize>,
     behind: Behind,
     ornament: Ornament,
-    corner: Option<f64>,
+    pub corner: Option<f64>,
     fill: Option<&'static str>,
     /// Slides that are not wanted.
     skip: BTreeSet<usize>,
-    logo: Option<Arc<Logo>>,
+    pub logo: Option<Arc<Logo>>,
 }
 
 impl Choices {
     pub fn of(base: usize) -> Choices {
         Choices {
             base: base.min(ours::all().len().saturating_sub(1)),
+            own: None,
             colors: None,
             set: 0,
             fonts: None,
@@ -75,8 +79,37 @@ impl Choices {
         }
     }
 
-    fn design(&self) -> &'static Recipe {
-        &ours::all()[self.base].recipe
+    fn design(&self) -> &Recipe {
+        match &self.own {
+            Some(own) => own,
+            None => &ours::all()[self.base].recipe,
+        }
+    }
+
+    /// The template with the set of colors in use as its first.
+    pub fn recipe_in_use(&self) -> Recipe {
+        let mut recipe = self.recipe();
+        let set = self.set.min(recipe.colors.len().saturating_sub(1));
+        if !recipe.colors.is_empty() {
+            recipe.colors.rotate_left(set);
+        }
+        recipe
+    }
+
+    /// Goes on from what the AI made; a logo stays.
+    pub fn take(&mut self, recipe: Recipe) {
+        let logo = self.logo.take();
+        *self = Choices {
+            own: Some(Arc::new(recipe)),
+            logo,
+            ..Choices::of(self.base)
+        };
+    }
+
+    /// Whether anything was chosen, by hand or by the AI, that a sentence
+    /// may be about.
+    pub fn is_begun(&self) -> bool {
+        *self != Choices::of(self.base)
     }
 
     fn sets(&self) -> &[ColorSet] {
@@ -125,6 +158,7 @@ pub(super) struct Creator {
     /// The slide shown large.
     at: usize,
     color: Entity<Prompt>,
+    pub sentence: Sentence,
 }
 
 impl Gallery {
@@ -150,11 +184,13 @@ impl Gallery {
             }
         })
         .detach();
+        let sentence = Sentence::new(cx);
         self.chosen = None;
         self.creator = Some(Creator {
             choices: Choices::of(base),
             at: 0,
             color,
+            sentence,
         });
         self.redraft();
         window.focus(&self.focus, cx);
@@ -173,7 +209,7 @@ impl Gallery {
     }
 
     /// The slides are drawn anew; until then the old ones stay.
-    fn redraft(&mut self) {
+    pub(super) fn redraft(&mut self) {
         let Some(c) = &mut self.creator else {
             return;
         };
@@ -343,7 +379,7 @@ impl Gallery {
             .cloned()
             .collect();
         for (i, e) in ours.iter().enumerate() {
-            let on = i == ch.base;
+            let on = i == ch.base && ch.own.is_none();
             designs.push(
                 div()
                     .id(("design", i))
@@ -455,6 +491,11 @@ impl Gallery {
             .border_r_1()
             .border_color(rgb(theme::BORDER))
             .bg(rgb(theme::SURFACE))
+            .child(Self::part("Describe it").child(self.sentence_part(
+                &c.sentence,
+                ch.is_begun(),
+                cx,
+            )))
             .child(Self::part("Start from a design").child(Self::wrap(designs)))
             .child(self.color_part(c, cx))
             .child(Self::part("Fonts").child(Self::wrap(fonts)))
@@ -571,10 +612,18 @@ impl Gallery {
         let Some(Source::Draft(draft)) = self.draft.as_ref().map(|e| e.source.clone()) else {
             return;
         };
-        let about = About {
-            name: "My template".into(),
-            language: draft.recipe.language.clone(),
-            ..About::default()
+        // The AI writes what its template is for; the user may change it.
+        let own = self
+            .creator
+            .as_ref()
+            .is_some_and(|c| c.choices.own.is_some());
+        let about = match own {
+            true => draft.recipe.about(),
+            false => About {
+                name: "My template".into(),
+                language: draft.recipe.language.clone(),
+                ..About::default()
+            },
         };
         let folder = self.folder.clone();
         let this = cx.entity().downgrade();

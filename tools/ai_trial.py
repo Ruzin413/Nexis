@@ -3,7 +3,9 @@
     python tools/ai_trial.py <nexis.exe> [--out folder] [--models a,b] [--tasks trek,steps]
     python tools/ai_trial.py <nexis.exe> --tasks report,plan     documents (.docx)
     python tools/ai_trial.py <nexis.exe> --tasks budget,sales    workbooks (.xlsx)
+    python tools/ai_trial.py <nexis.exe> --tasks bakery,monsoon,tihar    templates (.potx)
     python tools/ai_trial.py <nexis.exe> --file deck.pptx --ask "Change slide 2: make it shorter"
+    python tools/ai_trial.py <nexis.exe> --file bakery.recipe.json --ask "Darker"    changes a template
     python tools/ai_trial.py <nexis.exe> --calls calls.json [--kind docx|xlsx]   plays tool calls back, free of cost
 
 It uses the key "openrouter-test-key" of the Credential Manager, never prints it, and ends
@@ -51,6 +53,13 @@ SHEET = {
                "The number of guests can change. Show how much each part takes, and what happens with 150 or 300 guests.", False),
     "sales": ("Make a dashboard of these sales for my boss: how much in all, the best shop, sales by month and by product.", True),
     "pivot": ("Which product sells best in which shop? Make a clear overview, and set the list up for printing.", True),
+}
+
+# Templates from a sentence (.potx, and the same as .pptx).
+TEMPLATE = {
+    "bakery": "A warm template for a small bakery in Patan that shows its bread to cafes.",
+    "monsoon": "Something for a school talk about the monsoon, dark, with rain, for class 9.",
+    "tihar": "नेपालीमा तिहारको कार्यक्रमका लागि रङ्गीन टेम्प्लेट, सयपत्री फूल र दियो जस्तो।",
 }
 
 
@@ -119,7 +128,7 @@ def main():
     p.add_argument("--tasks", default=",".join([*DESIGN, *CHOICE]))
     p.add_argument("--most", type=float, default=0.005)
     p.add_argument("--calls")
-    p.add_argument("--kind", default="pptx", choices=["pptx", "docx", "xlsx"])
+    p.add_argument("--kind", default="pptx", choices=["pptx", "docx", "xlsx", "potx"])
     p.add_argument("--file", help="a file to work on, with --ask")
     p.add_argument("--ask")
     a = p.parse_args()
@@ -135,11 +144,13 @@ def main():
     for task in tasks:
         ask, fits = CHOICE.get(task, (DESIGN.get(task, WORD.get(task)), None))
         kind, file = "docx" if task in WORD else "pptx", a.file
+        if task in TEMPLATE:
+            ask, kind = TEMPLATE[task], "potx"
         if task in SHEET:
             (ask, given), kind = SHEET[task], "xlsx"
             file = records(a.exe, out) if given else None
         if a.ask:
-            ask, fits, kind = a.ask, None, Path(a.file).suffix.lstrip(".") if a.file else a.kind
+            ask, fits, kind = a.ask, None, a.kind if not a.file else "potx" if a.file.endswith(".json") else Path(a.file).suffix.lstrip(".")
         cells = []
         for model in models:
             short = re.sub(r"[^\w.-]+", "-", model.split("/")[-1])

@@ -366,7 +366,8 @@ fn column_notes(page: &mut Parts, size: f32, out: &mut Notes) {
         }
         let wide = rule.from + page.width * 0.55;
         let is_across = |chunk: &Chunk| {
-            chunk.y > rule.at && (chunk.x0 - rule.from).abs() < 12.0 && chunk.x1 >= wide
+            // The first line starts behind the number of its note.
+            chunk.y > rule.at && (chunk.x0 - rule.from).abs() < 30.0 && chunk.x1 >= wide
         };
         if page
             .lines

@@ -454,7 +454,7 @@ fn text_counts_utf16_units() {
     assert_eq!(ev("=SEARCH(\"B\",\"a😀b\")"), n(4.0));
 }
 
-/// Longer names of sheets are an error in Excel 2016 too.
+/// Longer names of sheets are an error in Excel too.
 #[test]
 fn address_takes_sheets_of_255_letters() {
     let length = |n: u32| ev(&format!("=LEN(ADDRESS(1,1,1,1,REPT(\"क\",{n})))"));

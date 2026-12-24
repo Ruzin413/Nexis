@@ -10,7 +10,7 @@ use std::ops::Range;
 
 use gpui::{
     Div, ElementId, FontStyle, FontWeight, HighlightStyle, InteractiveText, SharedString,
-    StrikethroughStyle, StyledText, UnderlineStyle, div, prelude::*, px,
+    StrikethroughStyle, StyledText, UnderlineStyle, div, prelude::*, px, relative,
 };
 
 use crate::theme::{self, rgb};
@@ -729,6 +729,9 @@ pub fn draw(blocks: &[Block], id: usize) -> Div {
     column
 }
 
+/// Columns that can be read beside each other in the panel.
+const MOST_COLUMNS: usize = 4;
+
 struct Parts {
     id: usize,
     next: usize,
@@ -783,8 +786,7 @@ impl Parts {
                     .border_1()
                     .border_color(rgb(theme::BORDER))
                     .bg(rgb(theme::SURFACE))
-                    .overflow_x_scroll()
-                    .whitespace_nowrap()
+                    // A long formula goes on in the next line.
                     .font_family(CODE_FONT)
                     .text_size(px(12.))
                     .child(code.clone()),
@@ -794,7 +796,56 @@ impl Parts {
         }
     }
 
+    /// A table with too many columns for the panel, one entry below the
+    /// other: its first cell, and each other one after its heading.
+    fn stacked(&mut self, rows: &[Vec<Rich>]) -> Div {
+        let Some((heads, rows)) = rows.split_first() else {
+            return div();
+        };
+        let entries: Vec<Div> = rows
+            .iter()
+            .map(|row| {
+                let mut cells = row.iter().zip(heads);
+                let name = cells
+                    .next()
+                    .map(|(cell, _)| self.text(cell).font_weight(FontWeight::SEMIBOLD));
+                let others: Vec<Div> = cells
+                    .map(|(cell, head)| {
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                self.text(head)
+                                    .w(relative(0.4))
+                                    .flex_none()
+                                    .text_color(rgb(theme::MUTED)),
+                            )
+                            .child(self.text(cell).flex_1())
+                    })
+                    .collect();
+                div().flex().flex_col().children(name).children(others)
+            })
+            .collect();
+        let entries = entries.into_iter().enumerate().map(|(i, entry)| {
+            entry
+                .px_2()
+                .py_1()
+                .when(i > 0, |d| d.border_t_1().border_color(rgb(theme::BORDER)))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(theme::BORDER))
+            .text_size(px(12.))
+            .children(entries)
+    }
+
     fn table(&mut self, aligns: &[Align], rows: &[Vec<Rich>]) -> Div {
+        if aligns.len() > MOST_COLUMNS && rows.len() > 1 {
+            return self.stacked(rows);
+        }
         let rows = rows.iter().enumerate().map(|(i, row)| {
             let cells = row
                 .iter()
@@ -833,7 +884,7 @@ impl Parts {
                     div()
                         .flex()
                         .flex_col()
-                        .min_w(px(84. * aligns.len() as f32))
+                        .min_w(px(60. * aligns.len() as f32))
                         .children(rows),
                 ),
         )

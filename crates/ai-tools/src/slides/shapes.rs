@@ -1265,6 +1265,7 @@ impl SlideTools<'_> {
             n => format!("Move {n} slides"),
         };
         let order: Vec<u64> = copy.slide_ids().iter().map(|id| id.0).collect();
+        ops.extend(self.open_deck(&mut copy));
         self.propose(label, ops, Vec::new(), json!({"slides_in_order": order}))
     }
 

@@ -2,7 +2,8 @@
 
 use ed_formula::column_name;
 use ed_model::sheet::{
-    Anchor, CellRef, CellValue, ChartPart, Corner, DrawingKind, Sheet, SheetDrawing, SheetPart,
+    Anchor, CellRef, CellValue, ChartPart, Corner, DrawingKind, PageSetup, Sheet, SheetDrawing,
+    SheetPart,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -200,6 +201,9 @@ impl Tools<'_> {
             }
         }
         let mut names = Vec::new();
+        // Where the last chart of this call in a row ends: its sheet, row
+        // and right edge.
+        let mut end: Option<(usize, u32, i64)> = None;
         for ((chart, (on, place, xml, about)), i) in args.charts.iter().zip(made).zip(lists) {
             let all = &mut changed[i].1;
             let kind = DrawingKind::Chart(ChartPart {
@@ -219,7 +223,20 @@ impl Tools<'_> {
                 let mut names = (1..).map(|i| format!("Chart {i}"));
                 names.find(free).unwrap_or_default()
             });
-            let anchor = anchor.unwrap_or_else(|| at_cell(free_cell(&wb.sheets[on], all)));
+            let mut anchor = anchor.unwrap_or_else(|| at_cell(free_cell(&wb.sheets[on], all)));
+            // Charts that are to stand beside each other do, with neither a
+            // hole between them nor one over the other.
+            if let Anchor::Cell { from, width, .. } = &mut anchor {
+                let row = from.cell.row;
+                let beside = end.filter(|(sheet, r, right)| {
+                    (*sheet, *r) == (on, row) && left_of(&wb.sheets[on], from) > right - SIZE.0
+                });
+                if let Some((.., right)) = beside.filter(|_| chart.replaces.is_none()) {
+                    *from = corner_at(&wb.sheets[on], right + GAP);
+                    from.cell.row = row;
+                }
+                end = Some((on, row, left_of(&wb.sheets[on], from) + *width));
+            }
             let stands = match anchor {
                 Anchor::Cells { from, .. } | Anchor::Cell { from, .. } => cell_name(from.cell),
                 Anchor::Sheet { .. } => String::new(),
@@ -229,7 +246,11 @@ impl Tools<'_> {
         }
         let ops: Vec<_> = changed
             .into_iter()
-            .flat_map(|(sheet, list)| self.changed_parts(sheet, [SheetPart::Drawings(list)]))
+            .flat_map(|(sheet, list)| {
+                let page = self.page_for(sheet, &list);
+                let parts = std::iter::once(SheetPart::Drawings(list)).chain(page);
+                self.changed_parts(sheet, parts)
+            })
             .collect();
         let several = |n: usize, one: &str| match n {
             1 => format!("a {one}"),
@@ -266,6 +287,25 @@ impl Tools<'_> {
         let label = what.join("; ");
         let id = self.propose(label.clone(), ops)?;
         Ok(self.proposed(id, &label, json!({ "charts": names })))
+    }
+
+    /// A sheet that is all new is printed one page wide; the user's own is
+    /// left as it is.
+    fn page_for(&self, sheet: usize, charts: &[SheetDrawing]) -> Option<SheetPart> {
+        let s = self.scratch.sheets.get(sheet)?;
+        let own = s.cells.keys().any(|at| !self.marks.cell(sheet, *at));
+        if own || s.page != PageSetup::default() {
+            return None;
+        }
+        let right = |d: &SheetDrawing| match d.anchor {
+            Anchor::Cell { from, width, .. } => left_of(s, &from) + width,
+            _ => 0,
+        };
+        let mut page = PageSetup::default();
+        // More than an upright page is wide, about 17 cm.
+        page.landscape = charts.iter().map(right).max().unwrap_or(0) > 6_200_000;
+        (page.fit.on, page.fit.wide, page.fit.tall) = (true, 1, 0);
+        Some(SheetPart::PageSetup(Box::new(page)))
     }
 
     /// The sheet of the data, the chart and what is in it.
@@ -418,6 +458,38 @@ impl Tools<'_> {
 struct About {
     refs: Vec<String>,
     series: Vec<Value>,
+}
+
+/// Between charts beside each other, in EMU.
+const GAP: i64 = 120_000;
+
+/// The width of a column in EMU: seven pixels for a character and five more.
+fn width_of(s: &Sheet, col: u32) -> i64 {
+    match s.col_widths.get(&col) {
+        _ if s.hidden_cols.contains(col) => 0,
+        Some(chars) => ((chars * 7.0).round() as i64 + 5) * 9_525,
+        None => CELL.0,
+    }
+}
+
+/// How far a place is from the left edge of the sheet.
+fn left_of(s: &Sheet, at: &Corner) -> i64 {
+    let before = (0..at.cell.col).map(|col| width_of(s, col)).sum::<i64>();
+    before + at.dx
+}
+
+/// The place so far from the left edge, in the first row.
+fn corner_at(s: &Sheet, mut x: i64) -> Corner {
+    let mut col = 0;
+    while col + 1 < ed_model::sheet_ops::MAX_COLS && x >= width_of(s, col) {
+        x -= width_of(s, col);
+        col += 1;
+    }
+    Corner {
+        cell: CellRef { row: 0, col },
+        dx: x.min(width_of(s, col)),
+        dy: 0,
+    }
 }
 
 fn at_cell(cell: CellRef) -> Anchor {

@@ -190,6 +190,17 @@ fn is_centered(a: &Line, b: &Line) -> bool {
     (middle(a) - middle(b)).abs() < 1.2 && (a.x0 - b.x0).abs() > 2.5
 }
 
+/// `Table 1: ...` and the like, which starts a text of its own.
+fn is_caption(text: &str) -> bool {
+    let mut words = text.split_whitespace();
+    let is_name = matches!(words.next(), Some("Table" | "Figure" | "Fig."));
+    let number = words.next().and_then(|word| word.strip_suffix([':', '.']));
+    is_name
+        && number.is_some_and(|number| {
+            number.starts_with(|c: char| c.is_ascii_digit()) && number.len() < 6
+        })
+}
+
 /// Whether it ends with a line to write on.
 fn ends_open(line: &Line) -> bool {
     let last = line.chunks.last().and_then(|chunk| chunk.runs.last());
@@ -362,7 +373,11 @@ fn paragraph(mut lines: Vec<Line>, (left, right): (f32, f32)) -> Para {
         Align::Right => last.x0 - left,
         _ => right - from_right - last.x1,
     };
-    let pitch = (count > 1).then(|| (last.y - lines[0].y) / (count - 1) as f32);
+    // A box or dots a little off their line are none of their own.
+    let steps = lines.windows(2);
+    let steps = steps.filter(|pair| pair[1].y - pair[0].y > pair[1].size * 0.5);
+    let steps = steps.count();
+    let pitch = (steps > 0).then(|| (last.y - lines[0].y) / steps as f32);
     let is_full = room < last.size * 4.5;
     for line in &mut lines {
         line.chunks.retain(|chunk| !chunk.runs.is_empty());
@@ -472,6 +487,9 @@ impl Para {
         let start = first.chunks.first().and_then(|chunk| chunk.runs.first());
         let same_look = look(last) == start.map(|run| (run.look.family.clone(), run.look.bold));
         let text = first.text();
+        if is_caption(&text) {
+            return false;
+        }
         let starts_small = text.chars().next().is_some_and(char::is_lowercase);
         let before = last.text();
         let ends = before.trim_end_matches(['"', '”', '’', ')']);

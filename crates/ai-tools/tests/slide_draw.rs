@@ -811,3 +811,75 @@ fn sentences_without_headings_leave_no_empty_boxes() {
         assert!(texts.iter().all(|t| !t.is_empty()), "{kind}: {texts:?}");
     }
 }
+
+/// The calls of a lesson that opened with a page of contents: the slide to
+/// replace and what is to stand there came as two entries.
+#[test]
+fn a_deck_opens_with_a_title_page_however_it_comes_there() {
+    let layout = |tools: &SlideTools, i: usize| {
+        let pres = tools.scratch();
+        let slide = pres.slide(pres.slide_ids()[i]).unwrap();
+        (
+            pres.layouts[&slide.layout].name.clone(),
+            slide.title().unwrap_or_default(),
+        )
+    };
+    let opens = (
+        "Title Slide".to_owned(),
+        "How a plant makes its food".to_owned(),
+    );
+    let cards = json!({"kind": "cards", "items": [{"head": "Sunlight"}, {"head": "Water"}]});
+    let page = json!({"title": "How a plant makes its food", "content": [["Class 8 Science"]]});
+
+    let (pres, _) = ed_pptx::blank().unwrap();
+    let old = pres.slide_ids()[0].0;
+    let mut list = Suggestions::new();
+    let mut tools = SlideTools::new(pres.clone(), &mut list, "AI").about("A lesson, four slides");
+    let args = json!({"slides": [{"replace": old}, {"title": "What a leaf needs", "show": cards},
+        {"title": "Two steps", "show": cards}]});
+    let made = tools.call("add_slide", &args.to_string()).unwrap();
+    assert!(
+        made["not_made"][0]
+            .as_str()
+            .unwrap()
+            .contains("still empty"),
+        "{made}"
+    );
+    let args = json!({"slides": [{"replace": old}, page]});
+    let made = tools.call("add_slide", &args.to_string()).unwrap();
+    assert!(made.get("not_made").is_none(), "{made}");
+    assert_eq!(layout(&tools, 0), opens);
+    assert_eq!(tools.scratch().slide_ids().len(), 3);
+
+    // As it came in the trial: made at the end, moved to the front.
+    let mut list = Suggestions::new();
+    let mut tools = SlideTools::new(pres, &mut list, "AI").about("A lesson, four slides");
+    let args = json!({"slides": [{"title": "What a leaf needs", "show": cards}, {"title": "Two steps", "show": cards}]});
+    tools.call("add_slide", &args.to_string()).unwrap();
+    let made = tools
+        .call("add_slide", &json!({"slides": [page]}).to_string())
+        .unwrap();
+    assert_eq!(layout(&tools, 2).0, "Title and Content");
+    tools
+        .call(
+            "move_slides",
+            &json!({"slides": [made["slide"]], "after": 0}).to_string(),
+        )
+        .unwrap();
+    assert_eq!(layout(&tools, 0), opens);
+    let first = tools
+        .scratch()
+        .slide(tools.scratch().slide_ids()[0])
+        .unwrap();
+    let texts: Vec<String> = first
+        .shapes
+        .iter()
+        .filter_map(|s| Some(s.text()?.to_plain()))
+        .collect();
+    assert_eq!(texts, ["How a plant makes its food", "Class 8 Science"]);
+    // A slide with real contents is no title page.
+    tools
+        .call("delete_slide", &json!({"slide": made["slide"]}).to_string())
+        .unwrap();
+    assert_eq!(layout(&tools, 0).1, "What a leaf needs");
+}

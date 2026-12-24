@@ -871,6 +871,16 @@ impl Builder {
                             text.append(own_text);
                             borders(&mut format, para);
                             self.mark_contents(index, &mut text, &mut format);
+                            // A title above a picture stays with it.
+                            let is_title = para.lines.len() == 1
+                                && placed.get(index + 1).is_some_and(|next| {
+                                    matches!(next.item, Item::Shown(_))
+                                        && next.page == own.page
+                                        && next.gap.is_some_and(|gap| gap < 30.0)
+                                });
+                            if is_title {
+                                format.keep_next = Some(true);
+                            }
                             let gap = own.gap.filter(|_| !is_new_page);
                             above = self.space(&mut format, para, role, gap, above);
                             format

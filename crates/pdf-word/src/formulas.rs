@@ -464,6 +464,8 @@ fn take_insets(sheet: &mut Sheet) {
         }
     }
     spots.extend(sums(sheet));
+    spots.extend(nested(sheet));
+    let spots = joined(spots);
     let mut gone = vec![false; sheet.across.len()];
     for spot in spots {
         if take_inset(sheet, &spot) {
@@ -542,6 +544,93 @@ fn sums(sheet: &Sheet) -> Vec<Spot> {
     out
 }
 
+/// Exponents and indices that have indices of their own. Text has only one
+/// step up or down.
+fn nested(sheet: &Sheet) -> Vec<Spot> {
+    let mut out: Vec<Spot> = Vec::new();
+    let gap = |a: &Piece, b: &Piece| (a.x0 - b.x1).max(b.x0 - a.x1);
+    for small in &sheet.pieces {
+        let from = sheet
+            .pieces
+            .partition_point(|p| p.y < small.y - small.size * 3.0);
+        let near = sheet.pieces[from..].iter();
+        let near: Vec<&Piece> = near
+            .take_while(|other| other.y < small.y + small.size * 3.0)
+            .collect();
+        // What it stands at, and the line that this stands at.
+        let step = |own: &Piece, larger: &Piece| {
+            let off = (larger.y - own.y).abs();
+            own.size < larger.size * 0.85
+                && (larger.size * 0.04..larger.size * 0.6).contains(&off)
+                && gap(own, larger) < 1.5
+        };
+        // Sums and roots stand off the line themselves.
+        let is_plain = |own: &Piece| {
+            let mut texts = own.letters.iter().map(|l| letter_text(&sheet.text, l));
+            !texts.any(|text| text.contains(|c| c == ROOT || TALL.contains(c)))
+        };
+        let holds = |middle: &Piece, line: &Piece| step(middle, line) && is_plain(line);
+        let middle = near
+            .iter()
+            .find(|middle| step(small, middle) && near.iter().any(|line| holds(middle, line)));
+        let Some(middle) = middle else { continue };
+        let Some(line) = near.iter().find(|line| holds(middle, line)) else {
+            continue;
+        };
+        let (mut start, mut end) = (small.x0.min(middle.x0), small.x1.max(middle.x1));
+        let is_known =
+            |spot: &Spot| (spot.y - line.y).abs() < 0.3 && spot.x0 <= start && spot.x1 >= end - 0.1;
+        if out.iter().any(is_known) {
+            continue;
+        }
+        loop {
+            let next = near.iter().find(|other| {
+                other.size < line.size * 0.85
+                    && (other.y - line.y).abs() < line.size * 0.72
+                    && other.x0 < end + 1.5
+                    && other.x1 > start - 1.5
+                    && (other.x0 < start || other.x1 > end)
+            });
+            let Some(next) = next else { break };
+            (start, end) = (start.min(next.x0), end.max(next.x1));
+        }
+        // The letter that has them.
+        let on_line = near.iter().filter(|own| (own.y - line.y).abs() < 0.3);
+        let letters = on_line.flat_map(|own| &own.letters);
+        let base = letters.filter(|letter| {
+            (letter.x1 - start).abs() < 2.0 && !sheet.is_space(letter) && letter.x0 < start
+        });
+        let start = base.map(|letter| letter.x0).fold(start, f32::min);
+        out.push(Spot {
+            y: line.y,
+            size: line.size,
+            x0: start,
+            x1: end,
+            rules: Vec::new(),
+        });
+    }
+    out
+}
+
+/// Makes one of the places that touch.
+fn joined(mut spots: Vec<Spot>) -> Vec<Spot> {
+    spots.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x0.total_cmp(&b.x0)));
+    let mut out: Vec<Spot> = Vec::with_capacity(spots.len());
+    for spot in spots {
+        let known = out.iter_mut().rev().find(|known| {
+            (known.y - spot.y).abs() < 0.3 && known.x0 < spot.x1 + 0.3 && known.x1 > spot.x0 - 0.3
+        });
+        match known {
+            Some(known) => {
+                (known.x0, known.x1) = (known.x0.min(spot.x0), known.x1.max(spot.x1));
+                known.rules.extend(spot.rules);
+            }
+            None => out.push(spot),
+        }
+    }
+    out
+}
+
 fn take_inset(sheet: &mut Sheet, spot: &Spot) -> bool {
     let is_in = |piece: &Piece, letter: &Letter| {
         let middle = (letter.x0 + letter.x1) / 2.0;
@@ -583,7 +672,20 @@ fn take_inset(sheet: &mut Sheet, spot: &Spot) -> bool {
     };
     own.sort_by(|a, b| a.0.total_cmp(&b.0));
     let letters: Vec<(char, bool)> = own.iter().map(|own| (own.1, own.2)).collect();
-    if letters.len() > 40 || words(&letters) > 0 {
+    // Names as small as an index are no words of the text.
+    let is_large = |piece: &&Piece| piece.size > spot.size * 0.85;
+    let large = sheet.pieces.iter().filter(is_large).map(|piece| {
+        let own = piece.letters.iter().filter(|letter| is_in(piece, letter));
+        let chars = own.flat_map(|letter| {
+            let look = sheet.looks.get(usize::from(letter.look));
+            let is_formula = look.is_some_and(|look| look.is_formula);
+            letter_text(&sheet.text, letter)
+                .chars()
+                .map(move |c| (c, is_formula))
+        });
+        words(&chars.collect::<Vec<_>>())
+    });
+    if letters.len() > 40 || large.sum::<usize>() > 0 {
         return false;
     }
     let mut out = Vec::with_capacity(sheet.pieces.len() + 2);
@@ -824,6 +926,48 @@ mod tests {
         assert!(sheet.formulas[0].is_inset);
         assert!(sheet.pieces.iter().all(|piece| piece.y == 700.0));
         assert_eq!(sheet.pieces.len(), 4);
+    }
+
+    #[test]
+    fn exponents_with_indices_are_pictures() {
+        let mut sheet = page();
+        put(
+            &mut sheet,
+            (108.0, 300.0),
+            10.0,
+            false,
+            "The matrices are in",
+        );
+        put(&mut sheet, (208.0, 300.0), 10.0, true, "R");
+        // d with "model" below it, times d with k below it, above the line.
+        put(&mut sheet, (213.0, 296.4), 7.0, true, "d");
+        put(&mut sheet, (216.5, 297.5), 5.0, false, "model");
+        put(&mut sheet, (229.0, 296.4), 7.0, true, "×d");
+        put(&mut sheet, (236.0, 297.5), 5.0, true, "k");
+        put(&mut sheet, (240.0, 300.0), 10.0, false, "and no others");
+        // One step is text as before.
+        put(&mut sheet, (108.0, 312.0), 10.0, false, "of size d");
+        put(&mut sheet, (153.0, 313.5), 7.0, true, "k");
+        take(&mut sheet);
+        assert_eq!(sheet.formulas.len(), 1);
+        assert_eq!(sheet.formulas[0].text, "Rdmodel×dk");
+        assert!(sheet.formulas[0].is_inset);
+        assert_eq!(sheet.pieces.len(), 5);
+    }
+
+    #[test]
+    fn a_root_over_a_name_is_a_picture() {
+        let mut sheet = page();
+        put(&mut sheet, (108.0, 300.0), 10.0, false, "those weights by");
+        put(&mut sheet, (190.0, 292.2), 10.0, true, "√");
+        put(&mut sheet, (195.0, 300.0), 10.0, true, "d");
+        put(&mut sheet, (200.0, 301.5), 7.0, false, "model");
+        put(&mut sheet, (218.0, 300.0), 10.0, false, ".");
+        sheet.across = vec![rule(292.0, 195.0, 217.8)];
+        take(&mut sheet);
+        assert_eq!(sheet.formulas.len(), 1);
+        assert_eq!(sheet.formulas[0].text, "√dmodel");
+        assert_eq!(sheet.pieces.len(), 3);
     }
 
     #[test]

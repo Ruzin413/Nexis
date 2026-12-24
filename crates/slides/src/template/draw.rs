@@ -611,6 +611,9 @@ pub(super) struct Draw<'s> {
     pub items: Vec<String>,
     pub charts: Vec<ChartData>,
     /// What was made smaller or left out.
+    /// Texts that could not be read on what lies behind them and got a pale
+    /// box.
+    pub behind: Vec<Box4>,
     pub notes: Vec<String>,
     next: u32,
     page: Fill,
@@ -629,6 +632,7 @@ impl<'s> Draw<'s> {
             items: Vec::new(),
             charts: Vec::new(),
             notes: Vec::new(),
+            behind: Vec::new(),
             next: 2,
             page,
             seen: Vec::new(),
@@ -1054,6 +1058,7 @@ impl<'s> Draw<'s> {
         let panel = Paint::fill(c("back@88"), "Behind the text");
         let corner = self.style.look.corner;
         self.rect((x - 16.0, y - 10.0, w + 32.0, h + 20.0), corner, panel);
+        self.behind.push(at);
         c("tx1")
     }
 

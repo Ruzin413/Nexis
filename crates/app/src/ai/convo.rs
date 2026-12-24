@@ -423,6 +423,8 @@ impl Conversation {
             RunEvent::Remember(rule) => {
                 self.items.push(Item::Remember(rule.into(), None));
             }
+            // Only in the gallery.
+            RunEvent::Recipe(_) => {}
             RunEvent::Drawn(drawing) => {
                 let from = r.from.min(self.items.len());
                 let is_drawing = |i: &Item| matches!(i, Item::Drawing(_));

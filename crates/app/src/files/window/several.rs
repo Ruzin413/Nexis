@@ -34,6 +34,8 @@ impl Files {
     ) {
         let (print, leaves) = print::pane(&shell, window, cx);
         let templates = gallery::place(&shell, own::folder(&self.prefs), window, cx);
+        let assistant = self.assistant.downgrade();
+        templates.update(cx, |t, _| t.know_assistant(assistant));
         self.add_window_with(shell, print, templates, leaves, window, cx);
         self.one_or_more(cx);
         // Keys go to the window they are pressed in, before anything else.
