@@ -511,7 +511,11 @@ impl Conversation {
             Suggested::Nothing => Vec::new(),
         };
         for (id, picture) in pictures {
-            self.slides_review.set_picture(batch, id, picture);
+            match self.kind {
+                Kind::Excel => self.review.set_picture(batch, id, picture),
+                Kind::Word => self.word_review.set_picture(batch, id, picture),
+                _ => self.slides_review.set_picture(batch, id, picture),
+            }
         }
         self.items.extend(cards.into_iter().map(Item::Card));
         // So many steps that Nexis ended it: what was done is kept, and the

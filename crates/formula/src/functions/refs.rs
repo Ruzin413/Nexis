@@ -3,9 +3,13 @@
 use super::{FnResult, num, val};
 use crate::array::Array;
 use crate::ast::{Expr, sheet_needs_quotes};
+use crate::coerce::utf16_len;
 use crate::eval::{Eval, Operand, find_name, unquoted};
 use crate::parser::parse;
 use crate::value::{Area, CellAddr, ErrorKind, MAX_COLS, MAX_ROWS, Value, column_name};
+
+/// The longest sheet, with its workbook, that ADDRESS takes in Excel.
+const MAX_SHEET_TEXT: usize = 255;
 
 fn position(ev: &Eval, args: &[Expr], by_row: bool) -> FnResult {
     let cell = ev.ctx.cell;
@@ -117,6 +121,9 @@ pub fn address(ev: &Eval, args: &[Expr]) -> FnResult {
         return val(cell);
     };
     let sheet = ev.text(sheet)?;
+    if utf16_len(&sheet) > MAX_SHEET_TEXT {
+        return Err(ErrorKind::Value);
+    }
     // The name of a workbook in front does not call for quotes.
     let own = match sheet.strip_prefix('[').and_then(|s| s.split_once(']')) {
         Some((_, own)) => own,

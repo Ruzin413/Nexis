@@ -471,6 +471,7 @@ impl Maker<'_> {
         for (i, (p, source)) in parts.iter().enumerate() {
             let left = 1 + i as u32 * wide;
             let text = match (p.formula.trim(), source) {
+                (_, Some(_)) if p.by.is_some() => String::new(),
                 ("", Some(r)) => {
                     let col = column(self.book, r, p.value.as_deref().unwrap_or_default())?;
                     let name = self
@@ -493,9 +494,39 @@ impl Maker<'_> {
                 }
                 (text, _) => formula(text)?,
             };
-            let note = match p.note.trim().starts_with('=') {
+            let mut note = match p.note.trim().starts_with('=') {
                 true => formula(&p.note)?,
                 false => plain(&p.note),
+            };
+            // The name of the best one, such as a shop, over its number.
+            let text = match (&p.by, source) {
+                (Some(_), Some(r)) => {
+                    let all = DashPart {
+                        top: Some(40),
+                        ..p.clone()
+                    };
+                    let (sheet, cells) = self.grouped(&all, r, 40)?;
+                    let name = self.book.sheet(sheet).map(|s| s.name.clone());
+                    let name = name.unwrap_or_default();
+                    let column = |col: u32| {
+                        let cells = Rect {
+                            top: cells.top + 1,
+                            left: col,
+                            right: col,
+                            ..cells
+                        };
+                        absolute(&name, cells)
+                    };
+                    let (names, values) = (column(cells.left), column(cells.right));
+                    let words = match note.as_str() {
+                        "" => String::new(),
+                        words if words.starts_with('=') => String::new(),
+                        words => format!("&\" {}\"", words.replace('"', "\"\"")),
+                    };
+                    note = format!("=TEXT(MAX({values}),\"#,##0\"){words}");
+                    format!("=INDEX({names},MATCH(MAX({values}),{values},0))")
+                }
+                _ => text,
             };
             let Colors { accent, pale, .. } = self.colors;
             let card = |s: &mut Style| {
@@ -678,7 +709,7 @@ impl Maker<'_> {
             sized: true,
         };
         self.book
-            .add_chart_of(self.sheet, source, kind, &p.title, anchor)
+            .add_chart_of(self.sheet, source, kind, Some(&p.title), anchor)
             .map(|_| ())
             .map_err(|e| format!("\u{201c}{}\u{201d}: {e}.", p.title))
     }
@@ -742,10 +773,18 @@ pub(super) fn make(
         pale: apply_tint(theme[4], 0.88),
         line: 0xD9_D9_D9,
     };
+    // A table of one line is a number with a name.
+    let one = |p: &DashPart| {
+        let kind = match p.kind {
+            PartKind::Table if p.by.is_some() && p.top == Some(1) => PartKind::Number,
+            kind => kind,
+        };
+        DashPart { kind, ..p.clone() }
+    };
     let parts: Vec<(DashPart, Option<Range>)> = d
         .items
         .iter()
-        .cloned()
+        .map(one)
         .zip(sources.iter().copied())
         .collect();
     let sheet = new_sheet(book, d.name.as_deref().unwrap_or("Dashboard"))?;

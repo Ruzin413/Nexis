@@ -64,7 +64,7 @@ pub use cells::{CellTable, CellValue};
 use build::Target;
 use ed_render::Item;
 use layout::Parts;
-use page::Area;
+use page::{Area, Inset};
 use styles::{Outline, squeezed};
 use tags::Tags;
 
@@ -106,6 +106,7 @@ struct Read {
     is_scanned: bool,
     drawings: usize,
     drawn_words: usize,
+    formulas: usize,
     is_unread: bool,
     samples: fonts::Samples,
     /// The families of the fonts on the page.
@@ -181,6 +182,7 @@ fn read(document: &Arc<Document>, options: &Options, progress: Progress) -> Resu
         lost.scanned += usize::from(page.is_scanned);
         lost.drawings += page.drawings;
         lost.drawn_words += page.drawn_words;
+        lost.formulas += page.formulas;
         lost.unread += usize::from(page.is_unread);
         samples.join(page.samples);
         families.extend(page.families);
@@ -216,10 +218,7 @@ fn read(document: &Arc<Document>, options: &Options, progress: Progress) -> Resu
     // Page 1 may come after a preface with numbers of its own.
     let restart = headers.iter().map(|own| own.offset).min().unwrap_or(0);
     let restart = usize::try_from(-restart).ok().filter(|page| *page > 0);
-    let (sections, mut placed) = flow::flow(flat.collect(), restart);
-    let formulas = formulas::take(&mut placed);
-    lost.formulas = formulas.len();
-    cut_formulas(document, options, pages.start, &formulas, &mut media)?;
+    let (sections, placed) = flow::flow(flat.collect(), restart);
     Ok(Whole {
         sections,
         placed,
@@ -259,28 +258,103 @@ fn page_color(pages: &[Parts]) -> Option<u32> {
     counter.most().flatten()
 }
 
-/// Paints the pages with formulas, and cuts these out.
+/// Cuts the formulas of a page out of its picture, and says how many.
 fn cut_formulas(
-    document: &Arc<Document>,
-    options: &Options,
-    start: usize,
-    formulas: &[formulas::Formula],
+    painted: &Picture,
+    page: usize,
+    sheet: &mut page::Sheet,
     media: &mut BTreeMap<String, Media>,
-) -> Result<(), Error> {
-    if formulas.is_empty() {
-        return Ok(());
+) -> usize {
+    let mut insets: HashMap<u32, Inset> = HashMap::new();
+    let mut count = 0;
+    for (number, formula) in std::mem::take(&mut sheet.formulas).into_iter().enumerate() {
+        let area = fitted(painted, formula.area, formula.limit).unwrap_or(formula.area);
+        let Some(file) = cut(painted, area) else {
+            continue;
+        };
+        let inset = Inset {
+            page: page as u32,
+            number: number as u32,
+            width: area.width(),
+            height: area.height(),
+            below: area.y1,
+        };
+        media.insert(inset.key(), file);
+        count += 1;
+        if formula.is_inset {
+            insets.insert(inset.number, inset);
+        } else {
+            sheet.shown.push(page::Shown {
+                area,
+                picture: Some(inset.key()),
+                text: formula.text,
+                is_under: false,
+                beside: Vec::new(),
+            });
+        }
     }
-    let mut renderer = renderer(document, options);
-    for own in formulas.chunk_by(|a, b| a.page == b.page) {
-        let view = renderer.page(start + own[0].page, DRAWING_SCALE)?;
-        let painted = renderer.paint(&view);
-        for formula in own {
-            if let Some(picture) = cut(&painted, formula.area) {
-                media.insert(formula.key.clone(), picture);
+    for piece in &mut sheet.pieces {
+        for letter in &mut piece.letters {
+            if let Some(own) = &mut letter.extras.inset
+                && let Some(known) = insets.get(&own.number)
+            {
+                *own = Inset {
+                    below: known.below - piece.y,
+                    ..*known
+                };
             }
         }
     }
-    Ok(())
+    count
+}
+
+/// Moves the top and bottom of `area` to where its ink ends, but not over
+/// `limit`.
+fn fitted(picture: &Picture, area: Area, limit: Area) -> Option<Area> {
+    let Picture::Rgba {
+        width,
+        height,
+        pixels,
+    } = picture
+    else {
+        return None;
+    };
+    let scale = DRAWING_SCALE as f32;
+    let at = |v: f32, max: u32| (v * scale).clamp(0.0, max as f32) as usize;
+    let (x0, x1) = (at(area.x0, *width), at(area.x1, *width));
+    let (least, most) = (at(limit.y0, *height), at(limit.y1, *height));
+    let is_clear = |y: usize| {
+        let row = y * *width as usize;
+        let Some(row) = pixels.get((row + x0) * 4..(row + x1) * 4) else {
+            return true;
+        };
+        let Some(first) = row.get(..4) else {
+            return true;
+        };
+        let mut pixels = row.chunks_exact(4);
+        pixels.all(|own| own.iter().zip(first).all(|(a, b)| a.abs_diff(*b) < 24))
+    };
+    let (mut y0, mut y1) = (at(area.y0, *height), at(area.y1, *height));
+    while y0 > least && !is_clear(y0) {
+        y0 -= 1;
+    }
+    while y1 < most && !is_clear(y1) {
+        y1 += 1;
+    }
+    while y0 + 1 < y1 && is_clear(y0) {
+        y0 += 1;
+    }
+    while y1 > y0 + 1 && is_clear(y1) {
+        y1 -= 1;
+    }
+    let room = 0.8;
+    Some(Area {
+        y0: (y0 as f32 / scale - room)
+            .max(limit.y0.min(area.y0))
+            .max(0.0),
+        y1: ((y1 + 1) as f32 / scale + room).min(limit.y1.max(area.y1)),
+        ..area
+    })
 }
 
 /// The boxes to tick of a form by their pages, and whether they are ticked.
@@ -547,12 +621,24 @@ fn read_page(
         });
     }
     sheet.shown.retain(|shown| shown.picture.is_some());
+    let mut formulas = 0;
+    if !sheet.formulas.is_empty() {
+        let painted = match painted {
+            Some(painted) => painted,
+            None => {
+                let view = renderer.page(page, DRAWING_SCALE)?;
+                renderer.paint(&view)
+            }
+        };
+        formulas = cut_formulas(&painted, page, &mut sheet, &mut media);
+    }
     Ok(Read {
         parts: layout::parts(sheet),
         media,
         is_scanned,
         drawings,
         drawn_words,
+        formulas,
         is_unread,
         samples,
         families,

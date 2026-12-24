@@ -16,12 +16,12 @@ use std::collections::{BTreeMap, HashSet};
 
 use ed_ai_tools::quote_sheet;
 use ed_grid::format::general_number;
-use ed_grid::nav::{Rect, cell_name};
+use ed_grid::nav::{Rect, cell_name, has_content};
 use ed_grid::{AcceptError, Book, PendingCell};
 use ed_model::sheet::{Cell, CellRef, CellValue, Workbook};
 use ed_model::sheet_ops::{Axis, MAX_COLS, MAX_ROWS, SheetOp, SheetTarget, SheetValue};
 use ed_model::suggest::{Inspect, Proposed, Suggestion, SuggestionId, Suggestions};
-use ed_ui::chat::{Card, CardRow, CardState};
+use ed_ui::chat::{Card, CardRow, CardState, Drawing};
 
 /// Changed cells listed on a card; the rest are counted.
 const ROWS_SHOWN: usize = 5;
@@ -47,6 +47,7 @@ struct Tracked {
     /// not accepted yet.
     needs: Vec<SuggestionId>,
     structural: bool,
+    picture: Option<Drawing>,
 }
 
 /// The cards of one conversation. A card's id is its index.
@@ -80,8 +81,17 @@ impl Review {
             expected,
             needs: Vec::new(),
             structural: false,
+            picture: None,
         });
         (self.cards.len() - 1) as u64
+    }
+
+    /// How a suggestion of the batch would look.
+    pub fn set_picture(&mut self, batch: usize, id: SuggestionId, picture: Drawing) {
+        let mut all = self.cards.iter_mut();
+        if let Some(c) = all.find(|c| c.batch == batch && c.id == id) {
+            c.picture = Some(picture);
+        }
     }
 
     /// The request ended with these suggestions. Returns the cards made for
@@ -452,7 +462,9 @@ impl Review {
                 .into_iter()
                 .filter_map(|key| {
                     let (old, new) = &seen[&key];
-                    (old != new).then(|| (key.1, old.clone(), new.clone()))
+                    // A picture shows what is new; what goes is told.
+                    let told = c.picture.is_none() || old.as_ref().is_some_and(has_content);
+                    (old != new && told).then(|| (key.1, old.clone(), new.clone()))
                 })
                 .collect();
             more = changed.len().saturating_sub(ROWS_SHOWN);
@@ -471,7 +483,7 @@ impl Review {
             title: c.label.clone().into(),
             rows,
             more,
-            picture: None,
+            picture: c.picture.clone(),
             state: c.state,
             message: c.message.clone().map(Into::into),
         })

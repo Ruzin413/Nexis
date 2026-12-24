@@ -13,6 +13,18 @@ pub struct PageParts {
     pub text: Vec<TextPart>,
     /// Everything else, with the size of the page.
     pub view: PageView,
+    /// What came onto the page as a whole, such as a figure of another
+    /// program.
+    pub figures: Vec<Figure>,
+}
+
+/// A form that the page draws.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Figure {
+    /// Left, top, right and bottom.
+    pub area: [f64; 4],
+    /// How many lines, areas and pictures it has.
+    pub drawn: usize,
 }
 
 /// Text that one operator of the page shows.
@@ -46,10 +58,14 @@ pub(super) struct Marked {
 impl Renderer {
     /// Takes the page at `index`, counted from 0, apart.
     pub fn parts(&mut self, index: usize) -> Result<PageParts, Error> {
-        let mut text = Vec::new();
-        let view = self.draw(index, 1.0, Some(&mut text))?;
+        let (mut text, mut figures) = (Vec::new(), Vec::new());
+        let view = self.draw(index, 1.0, Some((&mut text, &mut figures)))?;
         reorder(&mut text);
-        Ok(PageParts { text, view })
+        Ok(PageParts {
+            text,
+            view,
+            figures,
+        })
     }
 }
 

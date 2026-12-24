@@ -92,3 +92,22 @@ fn links_and_bookmarks_lead_to_places() {
     assert_eq!(titles, [(0, "One"), (1, "क")]);
     assert_eq!(marks[0].goal, Some(to(0, None, Some(90.0))));
 }
+
+#[test]
+fn figures_are_known_by_their_forms() {
+    let form = "<</Type/XObject/Subtype/Form/BBox[0 0 50 40]/Length 57>>\nstream\n\
+        0 0 10 10 re f 20 0 10 10 re f 0 20 10 10 re f 3 3 1 1 re \nendstream";
+    let bodies = [
+        "<</Type/Catalog/Pages 2 0 R>>",
+        "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents 4 0 R\
+         /Resources<</XObject<</X 5 0 R>>>>>>",
+        "<</Length 45>>\nstream\n0 0 5 5 re f q 2 0 0 1 10 20 cm /X Do Q      \nendstream",
+        form,
+    ];
+    let parts = parts(pdf(&bodies, "/Root 1 0 R"));
+    assert_eq!(parts.figures.len(), 1);
+    // Twice as wide, and counted from the top of the page.
+    assert_eq!(parts.figures[0].area, [10.0, 40.0, 110.0, 80.0]);
+    assert_eq!(parts.figures[0].drawn, 3);
+}

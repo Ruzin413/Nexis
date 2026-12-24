@@ -505,6 +505,33 @@ fn take_floats(blocks: Vec<Block>, sides: (f32, f32)) -> Vec<Block> {
     blocks.into_iter().flatten().collect()
 }
 
+/// Makes one of pictures that stand beside one another.
+fn side_by_side(blocks: Vec<Block>) -> Vec<Block> {
+    let mut out: Vec<Block> = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        if let (Some(Block::Shown(last)), Block::Shown(next)) = (out.last_mut(), &block) {
+            let (a, b) = (last.area, next.area);
+            let common = a.y1.min(b.y1) - a.y0.max(b.y0);
+            let is_apart = |own: &Shown| own.area.x1 < b.x0 + 2.0 || own.area.x0 > b.x1 - 2.0;
+            let is_row = common > a.height().min(b.height()) * 0.5
+                && (last.beside.is_empty() && is_apart(last)
+                    || !last.beside.is_empty() && last.beside.iter().all(is_apart));
+            if is_row {
+                if last.beside.is_empty() {
+                    let first = last.clone();
+                    last.beside.push(first);
+                }
+                last.beside.push(next.clone());
+                last.beside.sort_by(|a, b| a.area.x0.total_cmp(&b.area.x0));
+                last.area = a.join(&b);
+                continue;
+            }
+        }
+        out.push(block);
+    }
+    out
+}
+
 /// A frame around text as a table with one cell.
 fn framed(boxed: Boxed) -> Table {
     let area = boxed.area;
@@ -529,7 +556,7 @@ fn framed(boxed: Boxed) -> Table {
 }
 
 fn column_items(blocks: Vec<Block>, sides: (f32, f32), pitches: &Pitches) -> Vec<Item> {
-    let blocks = take_floats(blocks, sides);
+    let blocks = side_by_side(take_floats(blocks, sides));
     let mut items = Vec::new();
     let mut lines = Vec::new();
     for block in blocks {
@@ -686,6 +713,11 @@ fn add_rows(last: &mut Table, next: Table) {
     last.has_heading |= repeats;
     let rows = last.grid.ys.len() - 1;
     let mut next = next;
+    // The next part may stand in another column.
+    let right = last.grid.xs[0] - next.grid.xs[0];
+    if right.abs() > 0.01 {
+        next.move_right(right);
+    }
     if let Some(pairs) = divided_row(last, &next, skip) {
         for (above, below) in pairs {
             let mut lines = std::mem::take(&mut next.cells[below]);

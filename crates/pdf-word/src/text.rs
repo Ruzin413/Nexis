@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use ed_model::doc::{TabAlign, TabLeader, TabStop};
+use ed_model::doc::{LINE_BREAK, TabAlign, TabLeader, TabStop};
 
 use crate::layout::{Line, Run};
 use crate::page::{Extras, Look};
@@ -99,7 +99,19 @@ impl Text {
 
     /// Adds a character to what is there, or in front of `next`.
     fn push_char(&mut self, c: char) {
-        if let Some(last) = self.bits.last_mut() {
+        // A space behind a small raised or lowered letter is as wide as all.
+        let plain = self
+            .bits
+            .last()
+            .filter(|last| c == ' ' && last.extras.rise != 0);
+        let plain = plain.and_then(|_| self.bits.iter().rfind(|bit| bit.extras.rise == 0));
+        if let Some(look) = plain.map(|bit| bit.look.clone()) {
+            self.bits.push(Bit {
+                text: c.into(),
+                look,
+                extras: Extras::default(),
+            });
+        } else if let Some(last) = self.bits.last_mut() {
             last.text.push(c);
         }
     }
@@ -115,7 +127,12 @@ impl Text {
         for (index, line) in para.lines.iter().enumerate() {
             let is_wide = para.align == Align::Justify && index + 1 < count;
             if index > 0 {
-                out.next_line(&para.lines[index - 1], line, words);
+                let above = &para.lines[index - 1];
+                if para.is_broken(above, line, sides) {
+                    out.push_char(LINE_BREAK);
+                } else {
+                    out.next_line(above, line, words);
+                }
             }
             let mut end = 0.0;
             for (at, chunk) in line.chunks.iter().enumerate() {

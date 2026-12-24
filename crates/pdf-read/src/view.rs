@@ -33,7 +33,7 @@ use crate::{Error, filter, xref};
 
 use paint::{KnownMask, Pattern, PatternPaint, SoftMask};
 use parts::Marked;
-pub use parts::{PageParts, TextPart};
+pub use parts::{Figure, PageParts, TextPart};
 
 /// How deep forms, patterns and Type 3 glyphs may lie in one another.
 const MAX_DEPTH: usize = 12;
@@ -175,7 +175,7 @@ impl Renderer {
         &mut self,
         index: usize,
         scale: f64,
-        texts: Option<&mut Vec<TextPart>>,
+        texts: Option<(&mut Vec<TextPart>, &mut Vec<Figure>)>,
     ) -> Result<PageView, Error> {
         let document = self.document.clone();
         let page = document.page(index)?;
@@ -196,6 +196,7 @@ impl Renderer {
             pending_clip: None,
             marked: Vec::new(),
             texts: texts.is_some().then(Vec::new),
+            figures: Vec::new(),
             unsupported: BTreeSet::new(),
             glyphs: 0,
             used_fonts: BTreeSet::new(),
@@ -221,10 +222,11 @@ impl Renderer {
         };
         let resources = Rc::new(PageResources::new(page.resources.clone()));
         let mut truncated = drawer.run(&content, &resources).is_err();
+        let figures = std::mem::take(&mut drawer.figures);
         truncated |= drawer.draw_annotations(&page, base).is_err();
         drawer.drop_unused_pictures();
         if let (Some(to), Some(found)) = (texts, drawer.texts.take()) {
-            *to = found;
+            (*to.0, *to.1) = (found, figures);
         }
         let requests = drawer.used_fonts.iter();
         let requests = requests.filter_map(|&font| drawer.renderer.fonts[font].request.clone());
@@ -439,6 +441,15 @@ struct Form {
     uncolored: bool,
 }
 
+/// How many items there are, those in layers too.
+fn count(items: &[Item]) -> usize {
+    let of = |item: &Item| match item {
+        Item::Layer(layer) => count(&layer.items),
+        _ => 1,
+    };
+    items.iter().map(of).sum()
+}
+
 struct Drawer<'a> {
     document: &'a Document,
     renderer: &'a mut Renderer,
@@ -458,6 +469,8 @@ struct Drawer<'a> {
     marked: Vec<Marked>,
     /// The text, when it is not to be drawn.
     texts: Option<Vec<TextPart>>,
+    /// The forms that the page draws itself.
+    figures: Vec<Figure>,
     unsupported: BTreeSet<&'static str>,
     glyphs: usize,
     used_fonts: BTreeSet<usize>,
@@ -947,6 +960,7 @@ impl Drawer<'_> {
         let text = (self.text_matrix, self.line_matrix, self.color_locked);
         self.state.matrix = multiply(matrix, state.matrix);
         let base = std::mem::replace(&mut self.base, self.state.matrix);
+        let drawn = self.canvas.items.len();
         if let Some(bounds) = &form.bounds {
             self.clip_to(bounds);
         }
@@ -954,6 +968,21 @@ impl Drawer<'_> {
             self.color_locked |= form.uncolored;
             let own = form.resources.as_ref().unwrap_or(resources);
             self.run(&form.content, own)?;
+        }
+        if let Some(bounds) = form.bounds.as_ref().filter(|_| self.depth == 1) {
+            let corners = [
+                (bounds.x0, bounds.y0),
+                (bounds.x1, bounds.y0),
+                (bounds.x0, bounds.y1),
+                (bounds.x1, bounds.y1),
+            ];
+            let corners = corners.map(|(x, y)| apply(self.base, x, y));
+            let least = |axis: usize| corners.iter().map(|p| p[axis]).fold(f64::MAX, f64::min);
+            let most = |axis: usize| corners.iter().map(|p| p[axis]).fold(f64::MIN, f64::max);
+            self.figures.push(Figure {
+                area: [least(0), least(1), most(0), most(1)],
+                drawn: count(self.canvas.items.get(drawn..).unwrap_or_default()),
+            });
         }
         self.state = state;
         self.saved = saved;

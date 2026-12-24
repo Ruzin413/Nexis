@@ -853,6 +853,10 @@ impl<'s> Draw<'s> {
     }
 
     pub fn text(&mut self, at: Box4, words: Words) {
+        // An entry without a heading leaves no empty box.
+        if words.text.trim().is_empty() {
+            return;
+        }
         let p = Paint {
             name: words.name,
             words: Some(words),

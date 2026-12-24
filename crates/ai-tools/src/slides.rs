@@ -615,7 +615,8 @@ impl<'a> SlideTools<'a> {
                     new.notes.clone_from(&was.notes);
                 }
             }
-            new.opens = i == 0 && index == 0 && count > 1;
+            // A deck of one slide needs no title page.
+            new.opens = index == 0 && (count > 1 || order.len() > 1);
             let built = match new.show.is_some() {
                 true => self.block_slide(new, index, at),
                 false => self.new_slide(new, index, at),

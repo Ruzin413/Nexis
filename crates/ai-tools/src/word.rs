@@ -882,11 +882,10 @@ impl<'a> WordTools<'a> {
                 if several && line.trim().is_empty() {
                     continue;
                 }
-                let line = match std::mem::take(&mut page_break) {
-                    true => format!("{PAGE_BREAK}{line}"),
-                    false => line.to_owned(),
-                };
-                let mut p = Paragraph::new(&line, format.clone());
+                let mut p = Paragraph::new(line, format.clone());
+                if std::mem::take(&mut page_break) {
+                    p.format.page_break_before = Some(true);
+                }
                 if item.style.is_none() {
                     for s in &mut p.text.spans {
                         s.format = chars.clone();
@@ -1106,15 +1105,13 @@ impl<'a> WordTools<'a> {
                 let list = list_props(&self.scratch, &p.format, num, level.min(8));
                 props.splice(0..0, list);
             }
+            if i == 0 && args.page_break_before && !p.text.text.starts_with(PAGE_BREAK) {
+                props.push(ParaProp::PageBreakBefore(Some(true)));
+            }
             let mut new = p.format.clone();
             props.iter().for_each(|prop| new.apply(prop));
             if new != p.format {
                 ops.push(DocOp::FormatParagraph { block: *id, props });
-            }
-            if i == 0 && args.page_break_before && !p.text.text.starts_with(PAGE_BREAK) {
-                let format = format_for(&p.text, &(0..0));
-                let at = Pos::new(*id, 0);
-                ops.push(DocOp::insert_text(at, &PAGE_BREAK.to_string(), format));
             }
         }
         if ops.len() == made {

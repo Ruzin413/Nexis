@@ -2,13 +2,15 @@
 
 use std::collections::HashMap;
 
-use ed_model::doc::{BlockId, Container, Doc, Pos};
-use ed_model::doc_ops::DocOp;
+use ed_model::doc::{BlockId, Container, Doc, OBJECT, PAGE_BREAK, Pos};
+use ed_model::doc_ops::{DocOp, DocTarget};
+use ed_model::suggest::Inspect;
 use ed_text::Shaper;
 
 use super::DocEditor;
 use super::core::{Core, Geom};
 use super::edit::Plan;
+use super::para::ParaLayout;
 
 /// Undo merge key: the table and then its page numbers are one step.
 const CONTENTS: u64 = 4;
@@ -24,7 +26,18 @@ impl<S: Shaper> Core<S> {
                 let id = c.items[i].id;
                 let top = c.item_top(i);
                 let first = match &c.items[i].geom {
-                    Some(Geom::Para) => c.layouts.get(&id).map_or(0.0, |l| l.lines[0].top),
+                    Some(Geom::Para) => {
+                        // Its words may begin after a page break, and that
+                        // after a bookmark.
+                        let text = c.doc.paragraph(id).map_or("", |p| &p.text.text);
+                        let words =
+                            text.len() - text.trim_start_matches([PAGE_BREAK, OBJECT]).len();
+                        let line = |l: &ParaLayout| {
+                            let of = l.lines.iter().find(|l| l.end > words);
+                            of.or(l.lines.first()).map_or(0.0, |l| l.top)
+                        };
+                        c.layouts.get(&id).map_or(0.0, |l| line(l))
+                    }
                     _ => 0.0,
                 };
                 let label = c.strip_number(c.strip_of(top + first as f64)).to_string();
@@ -126,6 +139,51 @@ impl<S: Shaper> DocEditor<S> {
         self.refresh_step("Update fields", info);
         self.refresh_fields("Update fields");
         self.history.end_merge();
+    }
+
+    /// Whether something in the document counts pages of others.
+    fn has_contents(&self) -> bool {
+        let fields = self.core.doc.fields();
+        fields.iter().any(|f| f.name() == "TOC")
+    }
+
+    /// Whether what a table of contents says is right, or there is none. One
+    /// that the user left old, or changed by hand, stays as it is.
+    pub fn contents_are_right(&mut self) -> bool {
+        if self.contents_wait || !self.has_contents() {
+            return true;
+        }
+        self.lay_out_all();
+        let labels = self.core.page_labels();
+        let page = |p: Pos| labels.get(&p.block).cloned();
+        self.core.doc.update_fields(&page).is_empty()
+    }
+
+    /// Brings a table of contents up to date after the last step, as part
+    /// of it: what the step brought in may have moved the headings. For one
+    /// that was right before. Not where that would change what is in
+    /// `busy`, on which suggestions still wait.
+    pub fn renew_contents(&mut self, busy: &[DocTarget]) {
+        let keep = self.history.steps();
+        if keep == 0 || !self.has_contents() {
+            return;
+        }
+        let label = self.history.undo_label().unwrap_or_default().to_owned();
+        // A table that gets longer moves the headings once more.
+        for _ in 0..2 {
+            self.lay_out_all();
+            let labels = self.core.page_labels();
+            let page = |p: Pos| labels.get(&p.block).cloned();
+            let doc = &self.core.doc;
+            let ops = doc.update_fields(&page);
+            let waits = |op: &DocOp| doc.targets(op).iter().any(|t| busy.contains(t));
+            self.contents_wait = ops.iter().any(waits);
+            if ops.is_empty() || self.contents_wait || !self.refresh_step(&label, ops) {
+                break;
+            }
+        }
+        self.history.end_merge();
+        self.history.join_steps(keep - 1, label);
     }
 
     fn refresh_fields(&mut self, label: &str) {

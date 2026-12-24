@@ -763,6 +763,11 @@ fn what_a_model_leaves_out_of_a_slide_is_understood() {
     let done = tools.call("add_slide", &args.to_string()).unwrap();
     assert_eq!(done["number"], 3, "{done}");
     assert!(!says(&done, "promises") && !says(&done, "same"), "{done}");
+    // The first of several slides opens them, also when it is made anew.
+    let first = tools.scratch().slide_ids()[0].0;
+    let args = json!({"slides": [{"content": [["Class 8 Science"]], "replace": first}]});
+    tools.call("add_slide", &args.to_string()).unwrap();
+    assert_eq!(layout(&tools, 0), "Title Slide");
     let pres = tools.scratch();
     let slide = pres.slide(pres.slide_ids()[2]).unwrap();
     assert_eq!(slide.title().as_deref(), Some("Four steps in the leaf"));
@@ -788,4 +793,21 @@ fn a_figure_of_many_words_is_divided() {
         notes.contains("+90%") && notes.contains("no words"),
         "{notes}"
     );
+}
+
+#[test]
+fn sentences_without_headings_leave_no_empty_boxes() {
+    let (pres, _) = ed_pptx::blank().unwrap();
+    for kind in ["list", "cards", "steps"] {
+        let show = json!({"kind": kind, "items": [{"text": "Plants use sunlight."}, {"text": "Leaves are green."}]});
+        let args = json!({"slides": [{"title": "Light", "show": show}]});
+        let (new, _) = run(&pres, &[("add_slide", args)]);
+        let slide = new.slide(new.slide_ids()[0]).unwrap();
+        let shapes = slide.shapes.iter().flat_map(|s| s.flattened());
+        let texts: Vec<String> = shapes
+            .filter(|s| s.name.starts_with("Heading"))
+            .filter_map(|s| Some(s.text()?.to_plain()))
+            .collect();
+        assert!(texts.iter().all(|t| !t.is_empty()), "{kind}: {texts:?}");
+    }
 }

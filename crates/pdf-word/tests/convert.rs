@@ -727,3 +727,77 @@ fn margins_that_change_from_page_to_page_are_no_indents() {
     let indents: Vec<_> = paragraphs.filter_map(|p| p.format.indent_left).collect();
     assert!(indents.is_empty(), "{indents:?}");
 }
+
+#[test]
+fn a_table_that_goes_on_in_the_next_column_keeps_its_places() {
+    // Two rows at the end of the left column and two at the top of the right.
+    let mut content = String::new();
+    let long = "Words that fill a column of the page";
+    for (left, top) in [(60.0, 600.0), (330.0, 72.0)] {
+        for y in [top, top + 24.0, top + 48.0] {
+            content += &format!("{left} {} 220 0.5 re f\n", 792.0 - y);
+        }
+        for x in [left, left + 110.0, left + 220.0] {
+            content += &format!("{x} {} 0.5 48 re f\n", 792.0 - top - 48.0);
+        }
+        for (row, y) in [top + 15.0, top + 39.0].into_iter().enumerate() {
+            let name = format!("Kind {}", row + left as usize);
+            content += &line("F", 10.0, left + 6.0, y, &name);
+            content += &line("F", 10.0, left + 116.0, y, "The owner of it");
+        }
+    }
+    for row in 0..40 {
+        content += &line("F", 10.0, 60.0, 72.0 + row as f32 * 13.0, long);
+        content += &line("F", 10.0, 330.0, 140.0 + row as f32 * 13.0, long);
+    }
+    let doc = made(&[content]);
+    let mut found = 0;
+    for block in doc.body() {
+        let Some(Block::Table(table)) = doc.block(*block) else {
+            continue;
+        };
+        let cells = table.rows.iter().flat_map(|row| &row.cells);
+        for paragraph in cells.flat_map(|cell| &cell.blocks) {
+            let Some(Block::Paragraph(own)) = doc.block(*paragraph) else {
+                continue;
+            };
+            found += 1;
+            let left = own.format.indent_left.unwrap_or(0);
+            assert!(left.abs() < 100, "{left}: {}", own.text.text);
+        }
+    }
+    assert_eq!(found, 8);
+}
+
+#[test]
+fn texts_side_by_side_in_a_cell_are_not_mixed() {
+    let mut content = String::new();
+    for y in [100.0, 180.0, 200.0] {
+        content += &format!("72 {} 460 0.5 re f\n", 792.0 - y);
+    }
+    for x in [72.0, 472.0, 532.0] {
+        content += &format!("{x} {} 0.5 100 re f\n", 792.0 - 200.0);
+    }
+    content += &line("F", 10.0, 78.0, 112.0, "Step 3:");
+    content += &line("F", 10.0, 78.0, 127.0, "Credits");
+    for (row, text) in [
+        "If the income is less",
+        "than twice as much as",
+        "that of others, go on",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        content += &line("F", 10.0, 160.0, 112.0 + row as f32 * 12.0, text);
+    }
+    content += &line("F", 10.0, 480.0, 112.0, "3");
+    content += &line("F", 10.0, 78.0, 194.0, "Total");
+    let found = tables(&open(&[content]), &Options::default(), &|_| true).unwrap();
+    let text = |text: &str| CellValue::Text(text.into());
+    assert_eq!(found[0].rows[0][0], text("Step 3: Credits"));
+    let CellValue::Text(own) = &found[0].rows[0][1] else {
+        panic!("{:?}", found[0].rows);
+    };
+    assert!(own.starts_with("If the income is less"), "{own}");
+    assert!(own.ends_with("go on"), "{own}");
+}

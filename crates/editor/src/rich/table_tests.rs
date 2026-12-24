@@ -276,6 +276,27 @@ fn shading_lines_and_designs_are_painted() {
 }
 
 #[test]
+fn a_design_follows_the_theme_of_the_document() {
+    let mut e = with_table(3, 2);
+    e.set_cursor_visible(false);
+    let mut theme = e.theme().clone();
+    theme.colors[4] = 0x156082;
+    e.set_theme(theme.clone());
+    assert!(e.set_table_design(TableDesign::Blue));
+    let has = |e: &mut Ed, c: u32| fills(e).iter().any(|f| f.0 == c);
+    assert!(has(&mut e, 0x156082) && !has(&mut e, 0x4472C4));
+    // Another theme later on, as in Word.
+    theme.colors[4] = 0x70AD47;
+    e.set_theme(theme);
+    // The band is what Word writes for a fifth of this green.
+    assert!(
+        has(&mut e, 0x70AD47) && has(&mut e, 0xE2EFD9),
+        "{:X?}",
+        fills(&mut e)
+    );
+}
+
+#[test]
 fn a_merged_cell_has_one_colour_in_a_banded_table() {
     let mut e = with_table(4, 2);
     e.set_cursor_visible(false);
@@ -395,6 +416,29 @@ fn places(e: &mut Ed) -> Vec<String> {
         out.push(format!("{} {}", item.words, item.len16));
     }
     out
+}
+
+/// A row that went to the next page because the first line of a centered cell
+/// did not fit comes back when more text moves that line up.
+#[test]
+fn a_row_comes_back_when_its_first_lines_fit() {
+    let mut e = with_table(12, 3);
+    choose(&mut e, (5, 0), (8, 1));
+    e.set_cell_align(VAlign::Middle);
+    let mut split = Vec::new();
+    for (r, c, words) in [(0, 0, 0), (0, 0, 68), (7, 0, 138), (7, 1, 3)] {
+        let p = at(&mut e, r, c);
+        e.select_range(p, p);
+        match words {
+            0 => e.newline(),
+            n => e.type_text(&"शब्द word ".repeat(n)),
+        }
+        e.display_list();
+        let mut new = editor(e.doc().clone());
+        assert_eq!(places(&mut e), places(&mut new));
+        split.push(places(&mut e).iter().any(|p| p.contains(" true [")));
+    }
+    assert_eq!(split, [false, false, false, true]);
 }
 
 proptest! {

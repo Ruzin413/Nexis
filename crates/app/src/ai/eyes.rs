@@ -21,7 +21,7 @@ use crate::view::objects_drawn::png;
 const ALONE: usize = 1000;
 const BESIDE: usize = 640;
 /// Of one slide in the chat, for screens of twice the density.
-const SMALL: usize = 544;
+pub(super) const SMALL: usize = 544;
 const GAP: usize = 12;
 const COLUMNS: usize = 2;
 pub(super) const BETWEEN: Color = Color(0x8080_80FF);
@@ -48,13 +48,24 @@ impl Eyes {
     pub fn drawing(&mut self, pres: &Presentation, slides: &[SlideId]) -> Option<Drawing> {
         self.ready();
         let (renderer, shaper) = self.tools.as_mut()?;
-        let png = draw(renderer, shaper, &mut self.artist, pres, slides, SMALL)?;
-        let size = ed_editor::picture::picture_size(&png)?;
-        Some(Drawing {
-            image: Arc::new(Image::from_bytes(ImageFormat::Png, png)),
-            size,
-        })
+        card_picture(draw(
+            renderer,
+            shaper,
+            &mut self.artist,
+            pres,
+            slides,
+            SMALL,
+        )?)
     }
+}
+
+/// A PNG for a card in the chat.
+pub(super) fn card_picture(png: Vec<u8>) -> Option<Drawing> {
+    let size = ed_editor::picture::picture_size(&png)?;
+    Some(Drawing {
+        image: Arc::new(Image::from_bytes(ImageFormat::Png, png)),
+        size,
+    })
 }
 
 impl SlideEyes for Eyes {

@@ -400,6 +400,29 @@ impl Para {
     }
 
     /// Its number in the structure of the file.
+    /// Whether the line above ends though the next word had much room there,
+    /// in what the file says is one paragraph.
+    pub fn is_broken(&self, above: &Line, line: &Line, (left, right): (f32, f32)) -> bool {
+        let is_free = self.label.is_none() && self.lines.iter().all(|line| line.floats.is_empty());
+        let is_one = above.mark().is_some() && above.mark() == line.mark();
+        // Lines in the next column are measured from another place.
+        let is_here = [above, line]
+            .iter()
+            .all(|line| line.x0 > left - 2.0 && line.x1 < right + 2.0);
+        let width = right - self.right - left;
+        let used = if self.align == Align::Center {
+            above.x1 - above.x0
+        } else {
+            above.x1 - left
+        };
+        let rest = width - used - needed(line);
+        is_free
+            && is_one
+            && is_here
+            && !has_gap(above)
+            && rest > (width * 0.15).max(line.size * 3.0)
+    }
+
     pub fn mark(&self) -> Option<i64> {
         self.lines.iter().find_map(Line::mark)
     }

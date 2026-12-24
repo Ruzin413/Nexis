@@ -109,7 +109,8 @@ in the test file, are not pressed.
   drawing, a free photo from Wikimedia Commons or Openverse with its credit, or
   painted by an AI, with the price shown before. Painting was tried only with a
   practice service.
-- **Web search** for the AI, off at first; tried only with a practice service.
+- **Web search** for the AI, off at first, with OpenRouter and Anthropic. Tried once
+  for real: the population of Nepal by its last census came right, with a footnote.
 - **A limit for the money:** one question may cost at most $0.05 (Settings > AI >
   Limits changes it), an answer has a longest length, and one that goes in circles
   is stopped; tried only with a practice service.
@@ -236,9 +237,9 @@ themes, slide sorter, notes, guides.
   the pages, zoom, copy text. A PDF cannot be changed yet.
 - **Edit as a Word document** makes a new Word document out of a PDF, with real
   footnotes, tables, lists, headings and pictures. Good with files made by Word.
-  With PDFs of others it still makes faults: it needs more pages, puts pictures that
-  stood side by side below each other, and makes pictures of formulas, some of them
-  cut or doubled.
+  With two PDFs of others, a tax form and a science paper, the pages came out almost
+  as in the original (6 of 6, and 16 for 15). Formulas become pictures; small ones
+  inside a line may fall apart, and a footnote with a formula was torn in two.
 - Save as PDF from Word, Excel and PowerPoint.
 
 ## Built and tested, but no button in the app yet

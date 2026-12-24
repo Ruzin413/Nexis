@@ -4,7 +4,7 @@
 use ed_ai_tools::WordTools;
 use ed_model::doc::{
     Align, Block, BlockId, CharFormat, Color, Container, Doc, FontRef, HeaderKind, LineSpacing,
-    NumFormat, PAGE_BREAK, ParaFormat, Paragraph, RichText, Style, StyleKind, Table,
+    NumFormat, ParaFormat, Paragraph, RichText, Style, StyleKind, Table,
 };
 use ed_model::doc_ops::DocOp;
 use ed_model::history::{Document, History};
@@ -325,11 +325,13 @@ fn spacing_and_page_breaks() {
     );
     assert_eq!(p.format.line_spacing, Some(LineSpacing::Auto(360)));
     assert_eq!(p.format.indent_left, Some(720));
-    assert!(p.text.text.starts_with(PAGE_BREAK));
+    assert_eq!(p.format.page_break_before, Some(true));
     let args =
         json!({"after": ids[2], "paragraphs": [{"text": "New page", "page_break_before": true}]});
     let (doc, ..) = accept(&[("insert_paragraphs", args)]);
-    assert_eq!(texts(&doc)[3], format!("{PAGE_BREAK}New page"));
+    assert_eq!(texts(&doc)[3], "New page");
+    let new = doc.paragraph(doc.body()[3]).unwrap();
+    assert_eq!(new.format.page_break_before, Some(true));
 }
 
 #[test]

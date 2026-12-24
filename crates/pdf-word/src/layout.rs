@@ -125,6 +125,20 @@ pub struct Band {
     pub blocks: Vec<Vec<Block>>,
 }
 
+impl Table {
+    /// Moves it with all that is in it.
+    pub fn move_right(&mut self, by: f32) {
+        self.grid.xs.iter_mut().for_each(|x| *x += by);
+        for line in self.cells.iter_mut().flatten() {
+            line.move_right(by);
+        }
+        for (_, shown) in &mut self.shown {
+            shown.area.x0 += by;
+            shown.area.x1 += by;
+        }
+    }
+}
+
 impl Chunk {
     /// Whether there is a space between it and text that ends at `end`.
     pub fn is_apart(&self, end: f32) -> bool {
@@ -137,6 +151,16 @@ impl Chunk {
 }
 
 impl Line {
+    pub fn move_right(&mut self, by: f32) {
+        self.x0 += by;
+        self.x1 += by;
+        for chunk in &mut self.chunks {
+            chunk.x0 += by;
+            chunk.x1 += by;
+            chunk.second_word = chunk.second_word.map(|x| x + by);
+        }
+    }
+
     pub fn text(&self) -> String {
         let mut out = String::new();
         let mut end = 0.0;
@@ -161,9 +185,11 @@ impl Line {
     }
 
     /// The paragraph that it is in, if the file says so. The label of a list
-    /// may have a number of its own.
+    /// or a box at the end may have a number of its own.
     pub fn mark(&self) -> Option<i64> {
-        self.chunks.iter().rev().find_map(|chunk| chunk.mark)
+        let marked = self.chunks.iter().filter(|chunk| chunk.mark.is_some());
+        let widest = marked.max_by(|a, b| (a.x1 - a.x0).total_cmp(&(b.x1 - b.x0)));
+        widest.and_then(|chunk| chunk.mark)
     }
 
     pub fn is_artifact(&self) -> bool {
@@ -263,10 +289,55 @@ fn part_cells(sheet: &Sheet, grid: &mut Grid) {
     grid.cells = out;
 }
 
+/// Parts cells with two texts beside one another whose lines stand at
+/// different heights: in one cell they would be mixed.
+fn part_texts(sheet: &Sheet, grid: &mut Grid) {
+    let mut index = 0;
+    while index < grid.cells.len() && grid.xs.len() < 40 {
+        let area = grid.cell_area(&grid.cells[index]);
+        index += 1;
+        let inside = sheet
+            .pieces
+            .iter()
+            .filter(|piece| area.contains((piece.x0 + piece.x1) / 2.0, piece.y - piece.size * 0.3));
+        let own: Vec<&Piece> = inside.collect();
+        if own.len() < 4 {
+            continue;
+        }
+        let cover = own.iter().fold(Cover::default(), |cover, piece| {
+            cover.with((piece.x0, piece.x1), 9.0)
+        });
+        let [first, second, ..] = cover.0[..] else {
+            continue;
+        };
+        let (left, right): (Vec<&Piece>, Vec<&Piece>) =
+            own.into_iter().partition(|piece| piece.x0 < second.0 - 0.1);
+        let is_word = |piece: &&&Piece| {
+            let letters = piece.letters.iter().flat_map(|l| sheet.str(l).chars());
+            letters.filter(|c| c.is_alphabetic()).count() > 2
+        };
+        // A line of its own beside no other: labels of lists have none.
+        let is_alone = |piece: &&&Piece| right.iter().all(|other| (other.y - piece.y).abs() > 1.5);
+        let words = left.iter().filter(is_word);
+        if words.clone().count() < 2 || words.filter(is_alone).count() == 0 || right.len() < 2 {
+            continue;
+        }
+        let edge = grid.split((first.1 + second.0) / 2.0);
+        let cell = &mut grid.cells[index - 1];
+        let mut next = cell.clone();
+        cell.columns.end = edge;
+        cell.lines[3] = false;
+        next.columns.start = edge;
+        next.lines[1] = false;
+        grid.cells.insert(index, next);
+    }
+}
+
 pub fn parts(mut sheet: Sheet) -> Parts {
     let mut grids = grid::find(&sheet);
     for grid in &mut grids {
         part_cells(&sheet, grid);
+        part_texts(&sheet, grid);
         grid::add_fills(grid, &sheet.fills);
     }
     let frames = grid::frames(&sheet, &grids);
@@ -1078,12 +1149,15 @@ fn aligned_table(
         line: own.first().map(|rule| (rule.width, rule.color)),
     };
     grid::add_fills(&mut grid, fills);
-    Table {
+    let mut table = Table {
         grid,
         cells: texts,
         is_ruled: false,
         has_heading: false,
         margin: MARGIN,
         shown: Vec::new(),
-    }
+    };
+    // A text that had one line keeps it where the columns stand close.
+    table.margin = margin_of(&table);
+    table
 }

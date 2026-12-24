@@ -869,9 +869,14 @@ impl Assistant {
             Kind::Word => {
                 let review = &mut self.word.convo.word_review;
                 self.document.update(cx, |view, cx| {
+                    let right = view.contents_are_right();
                     review.accept(card, |label, ops| {
                         view.accept_proposed(label, ops, window, cx)
-                    })
+                    })?;
+                    if right {
+                        view.renew_contents(&review.needed(), window, cx);
+                    }
+                    Ok::<_, String>(())
                 })?;
             }
             Kind::Presentation => {
@@ -902,9 +907,14 @@ impl Assistant {
                     let Some(doc) = view.word().map(|e| e.doc().clone()) else {
                         return Ok(0);
                     };
-                    review.accept_all(&doc, |label, ops| {
+                    let right = view.contents_are_right();
+                    let done = review.accept_all(&doc, |label, ops| {
                         view.accept_proposed(label, ops, window, cx)
-                    })
+                    })?;
+                    if right && done > 0 {
+                        view.renew_contents(&review.needed(), window, cx);
+                    }
+                    Ok::<_, String>(done)
                 })?;
             }
             Kind::Presentation => {

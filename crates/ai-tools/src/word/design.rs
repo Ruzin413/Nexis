@@ -238,7 +238,7 @@ pub(super) fn definitions(looks: &Looks) -> Vec<ToolDefinition> {
         ),
         ToolDefinition::function(
             "insert_object",
-            "Put something after a block. contents: a table of contents from the headings; again, it renews the one there is. chart: type col, bar, line or pie, names, series. diagram: type is its name, items. icon: one word for it. caption: text, for the picture or table that the block is.",
+            "Put something after a block. contents: a table of contents from the headings; it stays right by itself, and a short one needs no page of its own. chart: text is its title, type col, bar, line or pie, names, series. diagram: type is its name, items. icon: one word for it. caption: text, for the picture or table that the block is.",
             json!({"type": "object", "properties": {
                 "kind": {"type": "string", "enum": ["contents", "chart", "diagram", "icon", "page_break", "section_break", "caption"]},
                 "after": id, "text": text,

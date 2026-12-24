@@ -18,12 +18,13 @@ use crate::fonts::{Cut, Rulers, cut_of, highlight, is_readable, marker_behind, m
 use crate::layout::{Boxed, Float, Line, MARGIN, Table as FoundTable, Thing};
 use crate::notes::{Label, Notes};
 use crate::numbers::Lists;
-use crate::page::{Extras, Look, Rule, Shown};
+use crate::page::{Extras, Inset, Look, Rule, Shown};
 use crate::para::{Align, Para, paragraphs};
 use crate::repeat::{Counted, Headers, Repeated, Splitter};
 use crate::styles::{Role, Style, Styles, extra, is_complex, spacing_of, squeezed};
 use crate::text::{Bit, Text, Words};
 use crate::wrap;
+use ed_model::doc::LINE_BREAK;
 
 /// Where a link leads.
 #[derive(Clone, Debug, PartialEq)]
@@ -215,6 +216,16 @@ fn note_paragraphs(notes: &Notes, sections: &[Section]) -> Vec<Vec<Para>> {
     let of = |note: &crate::notes::Note| {
         let mut out: Vec<Para> = Vec::new();
         for lines in &note.pages {
+            // Those below a column are as wide as it is.
+            let start = lines.iter().map(|line| line.x0).fold(f32::MAX, f32::min);
+            let end = lines.iter().map(|line| line.x1).fold(f32::MIN, f32::max);
+            let columns = sections.iter().flat_map(|section| &section.columns);
+            let mut own = columns.filter(|column| {
+                column.1 - column.0 < (sides.1 - sides.0) * 0.7
+                    && (-2.0..24.0).contains(&(start - column.0))
+                    && end < column.1 + 4.0
+            });
+            let sides = own.next().copied().unwrap_or(sides);
             for para in paragraphs(lines.clone(), sides, &pitches) {
                 match out.last_mut() {
                     Some(last) if last.goes_on_with(&para) => last.add(para),
@@ -1009,6 +1020,14 @@ impl Builder {
         let mut out = RichText::default();
         for bit in &text.bits {
             let note = bit.extras.note.map(|note| note as usize);
+            if let Some(inset) = bit.extras.inset {
+                self.inset(&mut out, inset);
+                let rest = bit.text.trim_start_matches(doc::OBJECT);
+                if !rest.is_empty() {
+                    out.push_str(rest, CharFormat::default());
+                }
+                continue;
+            }
             if let Some((object, chars)) = note.and_then(|note| self.note_mark(note, false)) {
                 out.push_object(object, chars);
                 if bit.text.ends_with(' ') {
@@ -1027,7 +1046,7 @@ impl Builder {
     fn correction(&mut self, para: &Para, text: &Text, sides: (f32, f32)) -> i32 {
         let is_other = text.bits.iter().any(|bit| bit.look.is_other);
         let is_plain = text.bits.iter().all(|bit| {
-            !bit.text.contains('\t')
+            !bit.text.contains(['\t', LINE_BREAK])
                 && !bit.text.chars().any(is_complex)
                 && bit.extras.note.is_none()
         });
@@ -1108,7 +1127,71 @@ impl Builder {
         }
     }
 
+    /// A formula in a line of text.
+    fn inset(&self, text: &mut RichText, inset: Inset) {
+        let media = inset.key();
+        if !self.doc.media.contains_key(&media) {
+            return;
+        }
+        let image = Image {
+            media,
+            width: emu(inset.width),
+            height: emu(inset.height),
+            ..Image::default()
+        };
+        let down = (inset.below * 2.0).round() as i32;
+        let format = CharFormat {
+            raise: Some(-down).filter(|raise| *raise != 0),
+            ..CharFormat::default()
+        };
+        text.push_object(doc::Inline::Image(image), format);
+    }
+
+    /// Pictures side by side, with tabs between them.
+    fn row(&self, text: &mut RichText, shown: &Shown, sides: (f32, f32)) -> ParaFormat {
+        let mut tabs: Vec<TabStop> = Vec::new();
+        let mut left = 0;
+        for (index, own) in shown.beside.iter().enumerate() {
+            let known = own.picture.clone();
+            let Some(media) = known.filter(|key| self.doc.media.contains_key(key)) else {
+                continue;
+            };
+            let pos = twips(own.area.x0 - sides.0).max(0);
+            if index == 0 {
+                left = pos;
+            } else {
+                text.push_str("\t", CharFormat::default());
+                tabs.push(TabStop {
+                    pos,
+                    align: TabAlign::Left,
+                    leader: TabLeader::None,
+                });
+            }
+            let image = Image {
+                media,
+                width: emu(own.area.width()),
+                height: emu(own.area.height()),
+                description: doc::clean_text(&own.text),
+                ..Image::default()
+            };
+            let raise = ((shown.area.y1 - own.area.y1) * 2.0).round() as i32;
+            let format = CharFormat {
+                raise: Some(raise).filter(|raise| *raise > 1),
+                ..CharFormat::default()
+            };
+            text.push_object(doc::Inline::Image(image), format);
+        }
+        ParaFormat {
+            indent_left: Some(left).filter(|left| *left > 20),
+            tabs: Some(tabs.as_slice().into()).filter(|_| !tabs.is_empty()),
+            ..ParaFormat::default()
+        }
+    }
+
     fn picture(&self, text: &mut RichText, shown: &Shown, sides: (f32, f32)) -> ParaFormat {
+        if !shown.beside.is_empty() {
+            return self.row(text, shown, sides);
+        }
         let area = shown.area;
         let mut format = ParaFormat::default();
         let Some(media) = shown
@@ -1629,7 +1712,7 @@ fn look_chars(look: &Look, style: &Style, text: &str) -> CharFormat {
 /// Whether a picture is a page, such as a scanned one.
 fn fills_page(shown: &Shown, page: PageSetup) -> bool {
     let size = (page.width as f32 / 20.0) * (page.height as f32 / 20.0);
-    shown.area.width() * shown.area.height() > size * 0.5
+    shown.beside.is_empty() && shown.area.width() * shown.area.height() > size * 0.5
 }
 
 /// Whether the page above ends though there was room for what comes next.
@@ -1757,7 +1840,8 @@ fn row_markup(found: &FoundTable, row: usize) -> Option<String> {
     if height > text + 1.5 {
         out += &format!(
             "<w:trHeight w:val=\"{}\" w:hRule=\"atLeast\"/>",
-            twips(height)
+            // The line above a row comes on top of what Word is told.
+            twips(height - found.grid.line.map_or(0.0, |line| line.0.min(1.0)))
         );
     }
     if row == 0 && found.has_heading {

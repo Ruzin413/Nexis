@@ -234,21 +234,22 @@ impl Book {
         kind: impl Into<ChartType>,
         anchor: Anchor,
     ) -> Result<usize, String> {
-        self.add_chart_of(sheet, (sheet, r), kind, "", anchor)
+        self.add_chart_of(sheet, (sheet, r), kind, None, anchor)
     }
 
-    /// The same with a title, of cells that may be on another sheet.
+    /// The same with a title, or an empty one for none, of cells that may be
+    /// on another sheet.
     pub fn add_chart_of(
         &mut self,
         sheet: usize,
         (from, r): (usize, Rect),
         kind: impl Into<ChartType>,
-        title: &str,
+        title: Option<&str>,
         anchor: Anchor,
     ) -> Result<usize, String> {
         let mut chart = self.chart_from(from, r, kind.into(), &LOOK)?;
-        if !title.trim().is_empty() {
-            crate::chart_edit::set_title(&mut chart, title.trim());
+        if let Some(title) = title {
+            crate::chart_edit::set_title(&mut chart, title);
         }
         let part = chart_part(chart);
         let mut list = self.drawings(sheet).to_vec();
