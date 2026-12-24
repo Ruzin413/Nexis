@@ -442,6 +442,7 @@ impl<D: Page> PageReview<D> {
         Some(Card {
             id: card,
             title: c.label.clone().into(),
+            place: "".into(),
             rows,
             more,
             picture: c.picture.clone(),

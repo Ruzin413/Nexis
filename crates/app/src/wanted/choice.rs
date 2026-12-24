@@ -27,9 +27,21 @@ impl Source {
     }
 }
 
+/// Said wherever certain real people or events could be painted.
+pub const INVENTED: &str = "Not a real photo: faces will be invented";
+
+/// The sources in the order they are offered: of what is real a photo first.
+pub fn order(wish: &PictureWish) -> [Source; 4] {
+    match wish.real {
+        true => [Source::Photo, Source::Mine, Source::Icon, Source::Painted],
+        false => Source::ALL,
+    }
+}
+
 /// The source that fits a picture best, and why in a few words.
 pub fn advice(wish: &PictureWish) -> (Source, &'static str) {
     match wish.kind {
+        _ if wish.real => (Source::Photo, "The usual choice for real people and events"),
         PictureKind::Real => (Source::Photo, "real things look best as a photo"),
         PictureKind::Idea => (Source::Painted, "an idea or a mood can be painted"),
         PictureKind::Symbol => (Source::Icon, "a plain sign says it best"),
@@ -76,16 +88,29 @@ pub enum State {
     Icons(Vec<&'static Icon>),
     /// Ready to be painted once the user agrees to the price.
     Price,
-    /// It is in its place; what came, in words.
+    /// Several were painted: the user takes one.
+    Tries(Vec<String>),
+    /// It is in its place; what came, in words. The user has not said yet
+    /// that it is the right one.
     Done(String),
+    /// The user is content with it.
+    Kept(String),
     Failed(String),
+    /// This very picture stands in the file already, there. The user says
+    /// whether it is to come twice.
+    Twice(String),
     /// The user does not want one here.
     Away,
 }
 
 impl State {
     pub fn is_open(&self) -> bool {
-        !matches!(self, State::Done(_) | State::Away)
+        !matches!(self, State::Kept(_) | State::Away)
+    }
+
+    /// Whether there is no picture for it yet, and one is wanted.
+    pub fn lacks(&self) -> bool {
+        self.is_open() && !matches!(self, State::Done(_))
     }
 }
 
@@ -99,6 +124,8 @@ pub struct Line {
     pub state: State,
     /// What the user wants different when it is painted again.
     pub change: String,
+    /// Said above what there is to choose from.
+    pub note: Option<String>,
 }
 
 /// All pictures asked for together.
@@ -123,6 +150,30 @@ impl Lines {
     pub fn unanswered(&self) -> usize {
         let open = |l: &&Line| matches!(l.state, State::Ask);
         self.list.iter().filter(open).count()
+    }
+
+    /// How many are still without a picture.
+    pub fn lacking(&self) -> usize {
+        self.list.iter().filter(|l| l.state.lacks()).count()
+    }
+
+    /// Those that another one's source can be taken for as well.
+    pub fn rest(&self, id: u64) -> Vec<u64> {
+        let waits = |l: &&Line| l.id != id && matches!(l.state, State::Ask | State::Price);
+        self.list.iter().filter(waits).map(|l| l.id).collect()
+    }
+
+    /// The one to go on with after another: the next that is not finished,
+    /// from the first again after the last.
+    pub fn after(&self, id: u64) -> Option<u64> {
+        let at = self
+            .list
+            .iter()
+            .position(|l| l.id == id)
+            .map_or(0, |i| i + 1);
+        let (before, behind) = self.list.split_at(at.min(self.list.len()));
+        let mut all = behind.iter().chain(before);
+        all.find(|l| l.state.is_open()).map(|l| l.id)
     }
 
     /// Those waiting for the user's yes to their price.
@@ -191,12 +242,15 @@ mod tests {
                 mood: "hopeful".into(),
                 alt: String::new(),
                 search: "tree".into(),
+                wider: Vec::new(),
                 kind,
+                real: false,
             },
             ratio: 1.5,
             source: None,
             state: State::Ask,
             change: String::new(),
+            note: None,
         }
     }
 
@@ -220,7 +274,38 @@ mod tests {
         lines.get(2).unwrap().state = State::Away;
         assert!(!lines.is_over());
         lines.get(1).unwrap().state = State::Done("Painted".into());
+        // It is there, and the user has the last word.
+        assert!(!lines.is_over() && lines.lacking() == 0);
+        lines.get(1).unwrap().state = State::Kept("Painted".into());
         assert!(lines.is_over());
+    }
+
+    #[test]
+    fn after_one_picture_comes_the_next_that_is_not_finished() {
+        let mut lines = Lines {
+            style: String::new(),
+            list: (1..=4).map(|id| line(id, PictureKind::Idea)).collect(),
+        };
+        lines.get(2).unwrap().state = State::Kept("a photo".into());
+        lines.get(3).unwrap().state = State::Price;
+        assert_eq!(lines.after(1), Some(3));
+        assert_eq!(lines.after(4), Some(1));
+        assert_eq!((lines.lacking(), lines.rest(1)), (3, vec![3, 4]));
+        for id in [1, 3, 4] {
+            lines.get(id).unwrap().state = State::Away;
+        }
+        assert_eq!(lines.after(2), None);
+    }
+
+    #[test]
+    fn real_people_get_a_photo_first() {
+        let mut beatles = line(1, PictureKind::Idea).wish;
+        beatles.real = true;
+        assert_eq!(advice(&beatles).0, Source::Photo);
+        assert_eq!(order(&beatles)[0], Source::Photo);
+        let mut all = order(&beatles).to_vec();
+        all.sort_by_key(|s| Source::ALL.iter().position(|a| a == s));
+        assert_eq!(all, Source::ALL);
     }
 
     #[test]

@@ -24,7 +24,12 @@ pub struct Chosen {
     /// The model of each service, with the price it had last.
     pub models: Vec<(String, PaintModel)>,
     pub limit: f64,
+    /// How many are painted to choose one from.
+    pub tries: usize,
 }
+
+/// What the user can choose for that.
+pub const TRIES: [usize; 3] = [1, 2, 4];
 
 impl Default for Chosen {
     fn default() -> Self {
@@ -33,6 +38,7 @@ impl Default for Chosen {
             own_key: false,
             models: Vec::new(),
             limit: USUAL_LIMIT,
+            tries: 1,
         }
     }
 }
@@ -63,6 +69,10 @@ pub fn chosen(store: &Store) -> Chosen {
             .as_f64()
             .and_then(sound_limit)
             .unwrap_or(USUAL_LIMIT),
+        tries: TRIES
+            .into_iter()
+            .find(|n| kept["tries"].as_u64() == Some(*n as u64))
+            .unwrap_or(1),
     }
 }
 
@@ -74,6 +84,7 @@ pub fn choose(store: &mut Store, chosen: &Chosen) -> Result<(), String> {
         "own_key": chosen.own_key,
         "models": models,
         "limit": chosen.limit,
+        "tries": chosen.tries,
     });
     let kept = store.set_setting(CHOSEN, &kept);
     kept.map_err(|e| format!("The choice could not be saved: {e}"))

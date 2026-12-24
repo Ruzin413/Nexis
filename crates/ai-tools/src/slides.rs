@@ -664,16 +664,13 @@ impl<'a> SlideTools<'a> {
             1 => e.clone(),
             _ => format!("Slide {n} of the list: {e}"),
         };
-        let failed: Vec<String> = failed.iter().map(why).collect();
+        let mut failed: Vec<String> = failed.iter().map(why).collect();
         let count = made.len();
-        let noted = match noted.is_empty() {
-            true => None,
-            false => Some(self.set_notes(noted)?),
-        };
         if count == 0 {
-            let Some(mut noted) = noted else {
+            if noted.is_empty() {
                 return Err(failed.join("\n"));
-            };
+            }
+            let mut noted = self.set_notes(noted)?;
             if !failed.is_empty() {
                 noted["not_made"] = json!(failed);
             }
@@ -703,14 +700,19 @@ impl<'a> SlideTools<'a> {
         let undressed = self.no_design();
         let mut out = self.propose(label, ops, new.clone(), details)?;
         self.replaced = replaced;
+        // Only now: when the slides cannot be made, nothing has changed.
+        noted.retain(|(id, _)| self.scratch.slide(*id).is_some());
+        if !noted.is_empty() {
+            match self.set_notes(noted) {
+                Ok(noted) => out["notes_changed"] = noted["notes_changed"].clone(),
+                Err(e) => failed.push(e),
+            }
+        }
         if !failed.is_empty() {
             out["not_made"] = json!(failed);
             out["note"] = json!(
                 "The other slides are proposed. Send only what was not made again, whole, with after for its place."
             );
-        }
-        if let Some(noted) = noted {
-            out["notes_changed"] = noted["notes_changed"].clone();
         }
         if let Some(fitting) = undressed {
             out["no_design_yet"] = fitting;

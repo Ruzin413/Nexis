@@ -609,6 +609,7 @@ impl Review {
         Some(Card {
             id: card,
             title: c.title().to_owned().into(),
+            place: "".into(),
             rows,
             more,
             picture: c.picture.clone(),

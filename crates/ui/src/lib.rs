@@ -9,6 +9,7 @@ pub mod ai_settings;
 pub mod ai_web;
 pub mod asks;
 pub mod chat;
+mod chat_large;
 mod chat_rules;
 pub mod clipboard;
 pub mod color_picker;
