@@ -20,8 +20,9 @@ use serde_json::Value;
 
 use crate::config::{Config, check_endpoint};
 use crate::error::{Error, Refusal, map_status, redact};
-use crate::guard::{Guard, about_limit, smaller};
+use crate::guard::{self, Guard, Money, SHORTEST, about_limit, smaller};
 use crate::key::ApiKey;
+use crate::price::{self, Prices};
 use crate::provider::{AnswerLimit, Format, KeyHeader, KeyNeed, Listing};
 use crate::routing::{self, RunnerOffer};
 use crate::sse::SseParser;
@@ -207,6 +208,9 @@ pub fn run(
         name: config.provider.answer_limit,
         longest: config.max_output_tokens.max(1),
         short: false,
+        known: 0,
+        money: config.money,
+        prices: config.money.and_then(|_| price::read(config, key)),
     };
     let mut spent = 0.0;
     let mut tools = tools.to_vec();
@@ -252,6 +256,10 @@ pub fn run(
         })?;
         total_usage.add(&round.usage);
         spent += config.money.map_or(0.0, |m| m.of(&round.usage));
+        if let Some(money) = &mut answer.money {
+            money.learn(&round.usage);
+        }
+        answer.known = round.usage.prompt_tokens + round.usage.completion_tokens;
         on_event(Event::Usage(round.usage));
         if let Some(company) = round.run_by {
             on_event(Event::RunBy(company));
@@ -355,6 +363,12 @@ struct Answer {
     longest: u32,
     /// It was made shorter for want of credit.
     short: bool,
+    /// Tokens of the last question with its answer: the next one is longer.
+    known: u64,
+    /// The limit, with the prices as the answers showed them.
+    money: Option<Money>,
+    /// What the companies take, where the service passes requests on.
+    prices: Option<Prices>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -376,14 +390,31 @@ fn ask(
     let mut attempt = 0;
     let (mut shortened, mut refused) = (false, 0);
     // About the length of the question, which costs too.
-    let question = messages.iter().filter_map(|m| m.content.as_ref());
-    let question = question.map(String::len).sum::<usize>();
-    let paid = config.money.and_then(|m| m.affords(spent, question));
+    let asked = guard::tokens(messages, tools).max(answer.known);
     loop {
+        let most = answer.money.zip(answer.prices.as_ref());
+        let most = most.map(|(m, p)| p.most(asked, answer.longest, m.limit - spent));
+        let paid = match most {
+            // What the tools made is there; only no more is asked.
+            Some((_, tokens)) if tokens < SHORTEST && tool_rounds > 0 => {
+                let limit = answer.money.map_or(0.0, |m| m.limit);
+                return Err(Error::MoneyLimit { limit });
+            }
+            Some((_, tokens)) => Some(tokens.max(SHORTEST)),
+            None => answer.money.and_then(|m| m.affords(spent, asked)),
+        };
+        let most = most.map(|m| m.0);
         let longest = answer.longest.min(paid.unwrap_or(u32::MAX));
         let (body, stream): (String, Box<dyn Stream>) = match config.provider.format {
             Format::OpenAi => (
-                openai::request_body(config, messages, tools, searches, (answer.name, longest))?,
+                openai::request_body(
+                    config,
+                    messages,
+                    tools,
+                    searches,
+                    (answer.name, longest),
+                    most,
+                )?,
                 Box::new(openai::RoundState::new(
                     tool_rounds,
                     config
@@ -403,7 +434,7 @@ fn ask(
             words |= matches!(event, Event::Text(_));
             on_event(event);
         };
-        let guard = Guard::new(config, spent, body.len(), longest);
+        let guard = Guard::new(config, spent, asked, longest, most);
         let sent = chat(
             agent, config, url, headers, body, stream, guard, key, &mut watch, cancel,
         );
@@ -426,6 +457,14 @@ fn ask(
                 on_event(Event::LowCredit { max_tokens: limit });
             }
             answer.longest = limit;
+            continue;
+        }
+        // Perhaps none of the companies that take less can do it: then any
+        // may, and the answer is as long as the money pays for with them.
+        if matches!(failure.error, Error::NotFound { .. })
+            && most.is_some()
+            && answer.prices.as_mut().is_some_and(Prices::widen)
+        {
             continue;
         }
         // The limit is too large for the model, or goes by another name.

@@ -7,7 +7,10 @@
 //! accepted; once the user changes it, the card says so. Accepting compares
 //! again, so an edit is never overwritten.
 
+use std::collections::HashMap;
+
 use ed_ai_tools::diff_words;
+use ed_editor::rich::{Waiting, blocks_of, proposer};
 use ed_model::doc::{Block, BlockId, Doc, OBJECT};
 use ed_model::doc_ops::{DocOp, DocTarget, DocValue};
 use ed_model::history::History;
@@ -321,6 +324,26 @@ impl<D: Page> PageReview<D> {
         doc: &D,
         apply: impl FnOnce(&str, &[&Proposed<D>]) -> Result<(), String>,
     ) -> Result<usize, String> {
+        let chosen = self.fitting(doc).1;
+        if chosen.is_empty() {
+            return Ok(0);
+        }
+        let ops: Vec<&Proposed<D>> = chosen
+            .iter()
+            .filter_map(|&i| self.ops(i))
+            .flatten()
+            .collect();
+        apply("Accept all suggestions", &ops)?;
+        for &i in &chosen {
+            self.cards[i].state = CardState::Accepted;
+            self.cards[i].message = None;
+        }
+        Ok(chosen.len())
+    }
+
+    /// `doc` with every waiting suggestion that fits it together with those
+    /// before it, and which cards these are, the oldest first.
+    fn fitting(&self, doc: &D) -> (D, Vec<usize>) {
         let mut trial = doc.clone();
         let mut history = History::new();
         let mut chosen: Vec<usize> = Vec::new();
@@ -349,20 +372,16 @@ impl<D: Page> PageReview<D> {
                 chosen.push(i);
             }
         }
-        if chosen.is_empty() {
-            return Ok(0);
-        }
-        let ops: Vec<&Proposed<D>> = chosen
-            .iter()
-            .filter_map(|&i| self.ops(i))
-            .flatten()
-            .collect();
-        apply("Accept all suggestions", &ops)?;
-        for &i in &chosen {
-            self.cards[i].state = CardState::Accepted;
-            self.cards[i].message = None;
-        }
-        Ok(chosen.len())
+        (trial, chosen)
+    }
+
+    /// The cards that wait to be accepted.
+    pub fn open_cards(&self) -> Vec<u64> {
+        let open = |i: &usize| self.cards[*i].state == CardState::Pending;
+        let all = (0..self.cards.len()).filter(open);
+        all.filter(|i| self.ops(*i).is_some())
+            .map(|i| i as u64)
+            .collect()
     }
 
     /// Call [`PageReview::check`] afterwards.
@@ -431,6 +450,48 @@ impl<D: Page> PageReview<D> {
             state: c.state,
             message: c.message.clone().map(Into::into),
         })
+    }
+}
+
+/// What the page shows of waiting cards, and their titles in its order.
+pub type OnPage = (Waiting, Vec<(u64, String)>);
+
+impl PageReview<Doc> {
+    /// `doc` with everything that waits marked in it; none when nothing
+    /// that waits fits.
+    pub fn waiting(&self, doc: &Doc) -> Option<OnPage> {
+        let (new, chosen) = self.fitting(doc);
+        if chosen.is_empty() {
+            return None;
+        }
+        let blocks = |i: usize| {
+            let ops = self.ops(i).unwrap_or_default();
+            ops.iter().flat_map(blocks_of).collect::<Vec<BlockId>>()
+        };
+        let mut cards: Vec<(usize, Vec<BlockId>)> =
+            chosen.into_iter().map(|i| (i, blocks(i))).collect();
+        let touched: Vec<BlockId> = cards.iter().flat_map(|c| c.1.iter().copied()).collect();
+        let marked = new.marked_since(doc, &touched, &proposer());
+        let mut places: HashMap<BlockId, usize> =
+            touched.into_iter().map(|b| (b, usize::MAX)).collect();
+        for (n, b) in marked.blocks_in_order().into_iter().enumerate() {
+            if let Some(place) = places.get_mut(&b) {
+                *place = n;
+            }
+        }
+        let place = |b: &BlockId| places.get(b).copied().unwrap_or(usize::MAX);
+        for (_, blocks) in &mut cards {
+            blocks.retain(|b| place(b) != usize::MAX && doc.block(*b) != marked.block(*b));
+            blocks.sort_by_key(place);
+            blocks.dedup();
+        }
+        // Those without a place on the page come last.
+        cards.sort_by_key(|(_, b)| b.first().map_or(usize::MAX, place));
+        let titles = cards.iter();
+        let titles = titles.map(|(i, _)| (*i as u64, self.cards[*i].label.clone()));
+        let titles = titles.collect();
+        let cards = cards.into_iter().map(|(i, b)| (i as u64, b)).collect();
+        Some((Waiting { doc: marked, cards }, titles))
     }
 }
 

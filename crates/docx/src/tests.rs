@@ -870,6 +870,34 @@ fn a_new_document_reads_back() {
     assert!(changed_parts(&bytes, &file.save(&again).unwrap()).is_empty());
 }
 
+/// Expanded by 2 points, condensed by half a point, as Word writes it.
+#[test]
+fn the_space_between_letters_is_kept() {
+    let mut doc = blank();
+    let id = doc.body()[0];
+    let spaced = |spacing| CharFormat {
+        spacing,
+        ..CharFormat::default()
+    };
+    let words = [("wide", Some(200)), ("नेपाली", Some(-50)), ("plain", None)];
+    for (word, spacing) in words.iter().rev() {
+        let op = DocOp::insert_text(Pos::new(id, 0), word, spaced(*spacing));
+        doc.apply(&op).unwrap();
+    }
+    let bytes = save_new(&doc).unwrap();
+    let xml = part_text(&bytes, "/word/document.xml");
+    for value in ["40", "-10"] {
+        let run = format!(r#"<w:spacing w:val="{value}"/>"#);
+        assert!(xml.contains(&run), "{run} in {xml}");
+    }
+    let (again, _) = open(&bytes).unwrap();
+    let id = again.body()[0];
+    let at = |byte| again.char_format(Pos::new(id, byte)).unwrap().spacing;
+    let nepali = "wide".len();
+    let plain = nepali + "नेपाली".len();
+    assert_eq!((at(0), at(nepali), at(plain)), (200, -50, 0));
+}
+
 #[test]
 fn text_survives_whitespace_and_scripts() {
     let mut doc = blank();

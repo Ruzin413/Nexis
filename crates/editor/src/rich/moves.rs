@@ -53,6 +53,15 @@ impl<S: Shaper> Core<S> {
 impl<S: Shaper> DocEditor<S> {
     /// Page Up and Page Down.
     pub fn move_by_view(&mut self, down: bool, extend: bool) {
+        if self.follow() {
+            let before = self.core.sel;
+            self.press(|e| e.move_by_view(down, extend));
+            // In a long proposal there is no place to go to.
+            if self.core.sel != before {
+                return;
+            }
+            return self.behind(|e| e.move_by_view(down, extend));
+        }
         self.leave_equation(down);
         self.history.end_merge();
         self.core.settle();

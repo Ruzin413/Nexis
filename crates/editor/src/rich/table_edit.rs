@@ -1354,9 +1354,13 @@ impl<S: Shaper> DocEditor<S> {
 
     /// The line between columns near a point, for the mouse.
     pub fn column_line(&mut self, at: Point) -> Option<ColumnLine> {
-        let y = self.core.view_top() + at.y as f64;
-        let (table, line) = self.core.column_line_at(at.x, y)?;
-        Some(ColumnLine { table, line })
+        let (table, line) = self.seen(|e| {
+            let y = e.core.view_top() + at.y as f64;
+            e.core.column_line_at(at.x, y)
+        })?;
+        // One that is only proposed has no lines to move yet.
+        let same = self.core.doc.table(table)? == self.shown_doc().table(table)?;
+        same.then_some(ColumnLine { table, line })
     }
 
     /// Shows where a dragged line would go: x from the page's left edge.

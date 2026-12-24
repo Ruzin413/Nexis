@@ -417,6 +417,8 @@ pub(crate) fn read_rpr(element: &str, w: &W, part: &str) -> Result<CharFormat, E
             }
             "sz" => f.size = uint(val),
             "szCs" => f.size_cs = uint(val),
+            // Word counts in twentieths of a point, the model in hundredths.
+            "spacing" => f.spacing = int(val).map(|v| v * 5),
             "kern" => f.kern = uint(val),
             "position" => f.raise = int(val),
             "lang" => {
@@ -807,6 +809,10 @@ pub(crate) fn write_rpr(f: &CharFormat, w: &W, doc: &Doc) -> Result<String, Erro
     }
     if f.raise != was.raise {
         edits.push(("position", opt_val(w, f.raise)));
+    }
+    if f.spacing != was.spacing {
+        let twips = f.spacing.map(|v| (f64::from(v) / 5.0).round() as i32);
+        edits.push(("spacing", opt_val(w, twips)));
     }
     if f.kern != was.kern {
         edits.push(("kern", opt_val(w, f.kern)));

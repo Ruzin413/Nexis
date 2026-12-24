@@ -57,6 +57,7 @@ mod objects_pane;
 mod objects_screen;
 mod objects_special;
 mod pasting;
+mod proposals;
 mod protect;
 mod refs;
 mod refs_authorities;
@@ -88,6 +89,7 @@ mod spread;
 mod styles;
 mod viewing;
 
+pub use proposals::ProposalAsk;
 pub use refs_merge_finish::{FinishMail, MailTo, people_text};
 
 pub(crate) use design_themes::kept_fonts;
@@ -231,6 +233,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     v.extend(viewing::key_bindings());
     v.extend(bar::key_bindings());
     v.extend(comments::key_bindings());
+    v.extend(proposals::key_bindings());
     v.extend(protect::key_bindings());
     v.extend(objects_diagram::key_bindings());
     v
@@ -383,6 +386,8 @@ pub struct DocumentView {
     /// Taken with Ctrl+Shift+C.
     copied_format: Option<Brush>,
     notes: comments::Notes,
+    /// What the assistant proposes and the user has not accepted.
+    proposals: proposals::OnPage,
     styles: styles::Styles,
     navigation: Option<Entity<navigation::NavigationPane>>,
     ruler: ruler::RulerBar,
@@ -441,6 +446,7 @@ impl DocumentView {
             counting: false,
             copied_format: None,
             notes: Default::default(),
+            proposals: Default::default(),
             styles: styles::Styles::default(),
             navigation: None,
             ruler: ruler::RulerBar::default(),
@@ -1203,6 +1209,9 @@ impl DocumentView {
         if spread && let Doc::Word(e) = &mut self.doc {
             e.set_cursor_visible(focused || bench);
         }
+        if let Doc::Word(e) = &mut self.doc {
+            e.hold_proposals(spread);
+        }
         let drawn = spread.then(|| self.build_spread(bounds));
         let mut list = match &mut self.doc {
             _ if drawn.is_some() => drawn.unwrap_or_default(),
@@ -1250,9 +1259,11 @@ impl DocumentView {
         if spread {
             self.notes.cards.clear();
             self.notes.shown = false;
+            self.find_proposals();
         } else {
             if works {
                 self.find_cards();
+                self.find_proposals();
             }
             self.bring_caret();
         }
@@ -1283,7 +1294,7 @@ impl DocumentView {
         let start = Instant::now();
         let page = self.paint_page(bounds, window);
         let (shaper, media) = match &self.doc {
-            Doc::Word(e) => (e.shaper(), Some(&e.doc().media)),
+            Doc::Word(e) => (e.shaper(), Some(&e.shown_doc().media)),
             Doc::Editor(e) => (e.shaper(), None),
             Doc::Fixed(s, _) => (s, None),
         };
@@ -1381,6 +1392,7 @@ impl Render for DocumentView {
         let styles = self.render_styles(cx);
         let protect = self.render_protect(cx);
         let numbers = self.render_numbers(cx);
+        let proposed = self.render_proposals(cx);
         let d = div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -1428,6 +1440,7 @@ impl Render for DocumentView {
         let d = Self::on_commands(d, cx);
         let d = Self::on_home_keys(d, cx);
         let d = Self::on_view_keys(d, cx);
+        let d = Self::on_proposal_keys(d, cx);
         let page = on_motions(d, cx).child(self.render_parts(cx));
         if !self.page {
             return page;
@@ -1441,6 +1454,7 @@ impl Render for DocumentView {
             .w_full()
             .child(page)
             .child(comments::CommentLayer { view: cx.entity() })
+            .child(proposals::ProposalLayer { view: cx.entity() })
             .children(menu);
         let page = div()
             .flex()
@@ -1467,6 +1481,7 @@ impl Render for DocumentView {
                     .child(page)
                     .children(styles),
             )
+            .children(proposed)
             .children(numbers)
     }
 }

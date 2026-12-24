@@ -180,6 +180,10 @@ pub struct Core<S: Shaper> {
     pub(crate) show_cursor: bool,
     /// Paragraphs shaped since the document was loaded.
     pub(crate) shaped: usize,
+    /// What was done to the document, for its copy with the proposals.
+    pub(crate) log: Option<Vec<DocOp>>,
+    /// In such a copy: the blocks that are not as in the document.
+    pub(crate) marked: std::collections::HashSet<BlockId>,
 }
 
 pub(crate) fn count_words(text: &str) -> usize {
@@ -268,6 +272,8 @@ impl<S: Shaper> Core<S> {
             fonts: FontCache::default(),
             show_cursor: true,
             shaped: 0,
+            log: None,
+            marked: Default::default(),
         };
         core.load(doc);
         core
@@ -1872,6 +1878,9 @@ impl<S: Shaper> Document for Core<S> {
                 let inverse = self.doc.apply(d)?;
                 self.equation.note(d);
                 self.after_op(d, &inverse);
+                if let Some(log) = &mut self.log {
+                    log.push(DocOp::clone(d));
+                }
                 Ok(EdOp::Doc(Box::new(inverse)))
             }
         }

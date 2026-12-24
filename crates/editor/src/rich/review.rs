@@ -20,6 +20,7 @@ use ed_text::Shaper;
 
 use super::core::Core;
 use super::edit::Plan;
+use super::proposals::{PROPOSED, PROPOSER};
 use super::review_protect::Kind;
 use super::runs::Changed;
 use super::{DocEditor, Selection};
@@ -31,10 +32,17 @@ const AUTHORS: [u32; 8] = [
 
 /// The colour of what `author` changes and writes.
 pub fn author_color(author: &str) -> u32 {
+    if author == PROPOSER {
+        return PROPOSED;
+    }
     let sum = author
         .bytes()
         .fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
     AUTHORS[(sum % AUTHORS.len() as u32) as usize]
+}
+
+fn own(r: &Option<Arc<Revision>>) -> bool {
+    r.as_ref().is_some_and(|r| r.author == PROPOSER)
 }
 
 /// The date `seconds` after 1970 began, as `2026-12-22T10:05:00Z`.
@@ -98,6 +106,8 @@ pub struct Markup {
     pub comments: bool,
     /// The people whose changes and comments do not show.
     pub without: BTreeSet<String>,
+    /// What is proposed shows as if it were accepted.
+    pub taken: bool,
 }
 
 impl Default for Markup {
@@ -108,6 +118,7 @@ impl Default for Markup {
             formatting: true,
             comments: true,
             without: BTreeSet::new(),
+            taken: false,
         }
     }
 }
@@ -115,14 +126,39 @@ impl Default for Markup {
 impl Markup {
     /// Whether anything of the document may be left out.
     fn hides_some(&self) -> bool {
-        self.show != ShowChanges::All || !self.text || !self.without.is_empty()
+        self.taken || self.show != ShowChanges::All || !self.text || !self.without.is_empty()
+    }
+
+    /// Whether the two differ at most in how proposals show.
+    pub(crate) fn same_but_taken(&self, other: &Markup) -> bool {
+        (self.show, self.text) == (other.show, other.text)
+            && (self.formatting, self.comments) == (other.formatting, other.comments)
+            && self.without == other.without
+    }
+
+    /// Whether a proposal would change the look of a paragraph.
+    pub(crate) fn is_proposed(&self, f: &ParaFormat) -> bool {
+        let mark = f.mark.as_deref();
+        let mark = mark.is_some_and(|m| own(&m.inserted) || own(&m.deleted));
+        mark || f
+            .change
+            .as_ref()
+            .is_some_and(|c| c.revision.author == PROPOSER)
     }
 
     fn marks_text(&self, r: &Revision) -> bool {
+        if r.author == PROPOSER {
+            return !self.taken;
+        }
         self.show == ShowChanges::All && self.text && !self.without.contains(&r.author)
     }
 
     fn off(&self, inserted: Option<&Revision>, deleted: Option<&Revision>) -> bool {
+        // Whatever shows of what people changed, proposals do.
+        if deleted.is_some_and(|r| r.author == PROPOSER) {
+            return self.taken;
+        }
+        let inserted = inserted.filter(|r| r.author != PROPOSER);
         match self.show {
             ShowChanges::Original => inserted.is_some(),
             _ => deleted.is_some_and(|r| !self.marks_text(r)),
@@ -142,21 +178,40 @@ impl Markup {
     /// The formatting that shows.
     pub(crate) fn format<'a>(&self, f: &'a CharFormat) -> &'a CharFormat {
         match &f.change {
-            Some(c) if self.show == ShowChanges::Original => &c.old,
+            Some(c) if self.show == ShowChanges::Original && c.revision.author != PROPOSER => {
+                &c.old
+            }
             _ => f,
         }
     }
 
     pub(crate) fn para_format<'a>(&self, f: &'a ParaFormat) -> &'a ParaFormat {
         match &f.change {
-            Some(c) if self.show == ShowChanges::Original => &c.old,
+            Some(c) if self.show == ShowChanges::Original && c.revision.author != PROPOSER => {
+                &c.old
+            }
             _ => f,
         }
     }
 
     /// How a change of text is marked.
     pub(crate) fn changed(&self, f: &CharFormat) -> Option<Changed> {
-        let on = |r: &&Arc<Revision>| self.text && !self.without.contains(&r.author);
+        let reformed = f.change.as_ref();
+        let reformed = reformed.is_some_and(|c| c.revision.author == PROPOSER);
+        if !self.taken {
+            if own(&f.deleted) {
+                return Some(Changed::Deleted(PROPOSED));
+            }
+            if own(&f.inserted) {
+                return Some(Changed::Inserted(PROPOSED));
+            }
+            if reformed && f.deleted.is_none() && f.inserted.is_none() {
+                return Some(Changed::Reformed);
+            }
+        }
+        let on = |r: &&Arc<Revision>| {
+            self.text && r.author != PROPOSER && !self.without.contains(&r.author)
+        };
         let deleted = f.deleted.as_ref().filter(on);
         let inserted = f.inserted.as_ref().filter(on);
         let format = f.change.as_ref().filter(|c| self.shows_format(&c.revision));
@@ -175,7 +230,7 @@ impl Markup {
     }
 
     fn shows_format(&self, r: &Revision) -> bool {
-        self.formatting && !self.without.contains(&r.author)
+        self.formatting && r.author != PROPOSER && !self.without.contains(&r.author)
     }
 
     /// The colour of a paragraph's mark that was inserted or deleted, and
@@ -191,6 +246,9 @@ impl Markup {
 
     /// Whether the paragraph has a bar beside it for its own formatting.
     pub(crate) fn reshaped(&self, f: &ParaFormat) -> bool {
+        if self.is_proposed(f) && f.change.is_some() {
+            return !self.taken;
+        }
         let shown = matches!(self.show, ShowChanges::All | ShowChanges::Simple);
         shown
             && f.change
@@ -957,6 +1015,10 @@ impl<S: Shaper> DocEditor<S> {
 
     /// The comment threads whose text starts in or near the viewport.
     pub fn comment_cards(&mut self) -> Vec<CommentCard> {
+        self.seen(|e| e.find_comment_cards())
+    }
+
+    fn find_comment_cards(&mut self) -> Vec<CommentCard> {
         self.core.settle();
         self.core.refresh_comments();
         if self.core.comments.threads.is_empty() || !self.core.markup.comments {

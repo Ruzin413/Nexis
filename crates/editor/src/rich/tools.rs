@@ -323,7 +323,7 @@ impl<S: Shaper> DocEditor<S> {
     /// The address of the link under a point, if it is one that may be
     /// opened. Opening it is up to the caller, on the user's click only.
     pub fn link_under(&mut self, at: Point) -> Option<String> {
-        link_address(&self.link_at_point(at)?.url?)
+        link_address(&self.seen(|e| e.link_at_point(at))?.url?)
     }
 
     /// Goes to the place in the document that the link under a point leads
@@ -339,7 +339,7 @@ impl<S: Shaper> DocEditor<S> {
 
     /// Where the link under a point leads to in the document.
     pub fn link_place(&mut self, at: Point) -> Option<Pos> {
-        let link = self.link_at_point(at)?;
+        let link = self.seen(|e| e.link_at_point(at))?;
         let name = match (link.url, link.anchor) {
             (None, Some(name)) => name,
             (Some(url), _) => url.strip_prefix('#')?.to_string(),

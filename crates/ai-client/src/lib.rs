@@ -20,6 +20,7 @@ mod openai;
 mod paint;
 mod photos;
 mod pictures;
+mod price;
 mod provider;
 mod routing;
 mod sha256;

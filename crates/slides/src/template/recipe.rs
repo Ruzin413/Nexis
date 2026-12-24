@@ -59,6 +59,9 @@ pub struct ColorSet {
     /// Behind boxes, a little off `back`.
     pub back2: String,
     pub accents: Vec<String>,
+    /// The accents as they were given, before they got their contrast.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub given: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
