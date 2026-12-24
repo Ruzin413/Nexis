@@ -57,13 +57,27 @@ impl Pick {
     }
 }
 
-fn colors(i: &Decor, usual: &[&str]) -> Vec<Spec> {
+/// The colors of an ornament that names none.
+pub(super) fn usual(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "line" | "icons" => &["text"],
+        "rays" => &["accent1@20"],
+        "tiles" => &["accent1", "accent2", "accent3", "back2"],
+        "garland" => &["accent2", "accent3"],
+        "rosette" => &["accent1", "accent2"],
+        "seal" => &["accent1", "back", "accent2"],
+        "confetti" => &["accent1", "accent2", "accent3"],
+        _ => &["accent1"],
+    }
+}
+
+fn colors(i: &Decor) -> Vec<Spec> {
     if !i.colors.is_empty() {
         i.colors.iter().map(|v| c(v)).collect()
     } else if !i.color.is_empty() {
         vec![c(&i.color)]
     } else {
-        usual.iter().map(|v| c(v)).collect()
+        usual(&i.kind).iter().map(|v| c(v)).collect()
     }
 }
 
@@ -115,7 +129,7 @@ pub(super) fn draw(d: &mut Draw, i: &Decor) {
         "line" => {
             let line = Line {
                 dash: dash(&i.dash),
-                ..Line::new(colors(i, &["text"])[0], within(i.width, 2.0, 0.25, 60.0))
+                ..Line::new(colors(i)[0], within(i.width, 2.0, 0.25, 60.0))
             };
             d.line((at.0, at.1), (at.0 + at.2, at.1 + at.3), line);
         }
@@ -136,7 +150,7 @@ pub(super) fn draw(d: &mut Draw, i: &Decor) {
         "wreath" => wreath(d, i, at),
         "confetti" => confetti(d, i, at),
         "icons" => {
-            let all = colors(i, &["text"]);
+            let all = colors(i);
             let weight = within(i.weight, 1.6, 0.5, 4.0);
             for (k, (name, p)) in i.names.iter().zip(&i.places).take(60).enumerate() {
                 let size = p[2].clamp(8.0, height);
@@ -152,7 +166,7 @@ pub(super) fn draw(d: &mut Draw, i: &Decor) {
                 anchor: Anchor::Middle,
                 wrap: false,
                 name: "Ornament",
-                ..Words::new(&i.text, size, colors(i, &["accent1"])[0])
+                ..Words::new(&i.text, size, colors(i)[0])
             };
             d.text(at, words);
         }
@@ -169,7 +183,7 @@ fn rect(d: &mut Draw, i: &Decor, at: Box4) {
     let paint = i
         .gradient
         .as_ref()
-        .map_or_else(|| Fill::One(colors(i, &["accent1"])[0]), fill);
+        .map_or_else(|| Fill::One(colors(i)[0]), fill);
     let turn = within(i.turn, 0.0, -360.0, 360.0);
     let p = Paint {
         turn,
@@ -181,7 +195,7 @@ fn rect(d: &mut Draw, i: &Decor, at: Box4) {
 fn outline(d: &mut Draw, i: &Decor, at: Box4) {
     let line = Line {
         dash: dash(&i.dash),
-        ..Line::new(colors(i, &["accent1"])[0], within(i.width, 2.0, 0.25, 80.0))
+        ..Line::new(colors(i)[0], within(i.width, 2.0, 0.25, 80.0))
     };
     let p = Paint {
         line: Some(line),
@@ -192,7 +206,7 @@ fn outline(d: &mut Draw, i: &Decor, at: Box4) {
 }
 
 fn circle(d: &mut Draw, i: &Decor, at: Box4) {
-    let color = colors(i, &["accent1"])[0];
+    let color = colors(i)[0];
     let (x, y, w, _) = at;
     match i.hole {
         Some(hole) => {
@@ -207,7 +221,7 @@ fn circle(d: &mut Draw, i: &Decor, at: Box4) {
 }
 
 fn glow(d: &mut Draw, i: &Decor, at: Box4) {
-    let color = colors(i, &["accent1"])[0];
+    let color = colors(i)[0];
     let a = within(i.strength, 80.0, 0.0, 100.0);
     let part = |share: f64| color.see_through((a * share).round() as u32);
     // The gradient ends at the corners of the box: 70 is the edge.
@@ -230,7 +244,7 @@ fn shape(d: &mut Draw, i: &Decor, at: Box4) {
     let p = Paint {
         turn: within(i.turn, 0.0, -360.0, 360.0),
         flip: &flip,
-        ..Paint::fill(colors(i, &["accent1"])[0], "Shape")
+        ..Paint::fill(colors(i)[0], "Shape")
     };
     let sane = |v: &f64| within(Some(*v), 0.0, -3e7, 3e7);
     let adjust: Vec<f64> = i.adjust.iter().map(sane).collect();
@@ -243,14 +257,14 @@ fn area(d: &mut Draw, i: &Decor, at: Box4) {
     if points.len() > 2 {
         let mut pen = Pen::default();
         pen.polygon(&points);
-        d.path(at, &pen, Paint::fill(colors(i, &["accent1"])[0], "Area"));
+        d.path(at, &pen, Paint::fill(colors(i)[0], "Area"));
     }
 }
 
 fn bars(d: &mut Draw, i: &Decor, (x, y, w, h): Box4) {
     let n = count(i.count, 6, 40);
     let low = within(i.low, 0.2, 0.0, 1.0);
-    let all = colors(i, &["accent1"]);
+    let all = colors(i);
     let step = w / n as f64;
     let gap = within(i.gap, 0.0, 0.0, step * 0.8);
     let bend = within(i.bend, 1.25, 0.2, 5.0);
@@ -264,7 +278,7 @@ fn bars(d: &mut Draw, i: &Decor, (x, y, w, h): Box4) {
 
 fn tiles(d: &mut Draw, i: &Decor, (x, y, w, h): Box4) {
     let s = within(i.size, 120.0, 16.0, 720.0);
-    let all = colors(i, &["accent1", "accent2", "accent3", "back2"]);
+    let all = colors(i);
     let mut pick = Pick::new(i.seed, 1.0);
     let mut before = None;
     let (rows, cols) = ((h / s).round() as usize, (w / s).round() as usize);
@@ -318,7 +332,7 @@ fn tiles(d: &mut Draw, i: &Decor, (x, y, w, h): Box4) {
 
 fn waves(d: &mut Draw, i: &Decor, at: Box4) {
     let (w, h) = (at.2, at.3);
-    let all = colors(i, &["accent1"]);
+    let all = colors(i);
     let deep = within(i.depth, 30.0, 0.0, h / 2.0);
     let many = within(i.count, 1.5, 0.25, 20.0);
     for (k, color) in all.iter().enumerate() {
@@ -372,13 +386,13 @@ fn dots(d: &mut Draw, i: &Decor, at: Box4) {
         }
     }
     if !pen.0.is_empty() {
-        d.path(at, &pen, Paint::fill(colors(i, &["accent1"])[0], "Dots"));
+        d.path(at, &pen, Paint::fill(colors(i)[0], "Dots"));
     }
 }
 
 fn rings(d: &mut Draw, i: &Decor, (x, y, w, h): Box4) {
     let n = count(i.count, 8, 60);
-    let color = colors(i, &["accent1"])[0];
+    let color = colors(i)[0];
     let width = within(i.width, 1.5, 0.25, 60.0);
     for k in 1..=n {
         let r = w / 2.0 * k as f64 / n as f64;
@@ -396,7 +410,7 @@ fn rays(d: &mut Draw, i: &Decor, (x, y, w, _): Box4) {
         let (p, q) = (polar(r, r, r, a), polar(r, r, r, a + 180.0 / n as f64));
         pen.polygon(&[(r, r), p, q]);
     }
-    let paint = Paint::fill(colors(i, &["accent1@20"])[0], "Beams");
+    let paint = Paint::fill(colors(i)[0], "Beams");
     d.path((x, y, w, w), &pen, paint);
 }
 
@@ -423,7 +437,7 @@ fn track(d: &mut Draw, i: &Decor) {
     );
     let width = within(i.width, 14.0, 0.5, 80.0);
     let bend = within(i.bend, 46.0, 0.0, 400.0);
-    let color = colors(i, &["accent1"])[0];
+    let color = colors(i)[0];
     let mut pen = Pen::default();
     pen.m(points[0].0 - x, points[0].1 - y);
     for p in points.windows(3) {
@@ -470,7 +484,7 @@ fn garland(d: &mut Draw, i: &Decor, at: Box4) {
     let (w, h) = (at.2, at.3);
     let n = count(i.count, 5, 30);
     let size = within(i.size, 13.0, 2.0, 60.0);
-    let all = colors(i, &["accent2", "accent3"]);
+    let all = colors(i);
     let step = w / n as f64;
     let many = ((step / (size * 1.7)).round() as usize).clamp(5, 60);
     let mut pens = vec![Pen::default(); all.len()];
@@ -510,7 +524,7 @@ fn garland(d: &mut Draw, i: &Decor, at: Box4) {
 }
 
 fn rosette(d: &mut Draw, i: &Decor, (x, y, w, _): Box4) {
-    let all = colors(i, &["accent1", "accent2"]);
+    let all = colors(i);
     let n = count(i.petals, 16, 90);
     let r = w / 2.0;
     let share = all.len() as f64 + 0.7;
@@ -536,7 +550,7 @@ fn rosette(d: &mut Draw, i: &Decor, (x, y, w, _): Box4) {
 
 fn braid(d: &mut Draw, i: &Decor, at: Box4) {
     let (w, h) = (at.2, at.3);
-    let all = colors(i, &["accent1"]);
+    let all = colors(i);
     let deep = within(i.depth, 12.0, 0.5, 80.0);
     let step = within(i.step, 44.0, 12.0, 400.0);
     let n = |long: f64| ((long / step).round() as usize).clamp(2, 200);
@@ -569,7 +583,7 @@ fn braid(d: &mut Draw, i: &Decor, at: Box4) {
 
 fn corners(d: &mut Draw, i: &Decor, (x, y, w, h): Box4) {
     let s = within(i.size, 90.0, 8.0, w.min(h).max(9.0));
-    let color = colors(i, &["accent1"])[0];
+    let color = colors(i)[0];
     let mut pen = Pen::default();
     for a in [0.0, 22.5, 45.0, 67.5, 90.0] {
         let far = s * if a == 45.0 {
@@ -604,7 +618,7 @@ fn corners(d: &mut Draw, i: &Decor, (x, y, w, h): Box4) {
 }
 
 fn wreath(d: &mut Draw, i: &Decor, (x, y, w, _): Box4) {
-    let all = colors(i, &["accent1"]);
+    let all = colors(i);
     let n = count(i.count, 40, 300);
     let size = within(i.size, 42.0, 4.0, 200.0);
     let (m, r) = (w / 2.0, (w / 2.0 - size * 0.7).max(2.0));
@@ -630,7 +644,7 @@ fn wreath(d: &mut Draw, i: &Decor, (x, y, w, _): Box4) {
 }
 
 fn seal(d: &mut Draw, i: &Decor, at: Box4) {
-    let all = colors(i, &["accent1", "back", "accent2"]);
+    let all = colors(i);
     let (x, y, w, h) = at;
     let r = w / 2.0;
     for lean in [-1.0, 1.0] {
@@ -672,7 +686,7 @@ fn seal(d: &mut Draw, i: &Decor, at: Box4) {
 
 fn confetti(d: &mut Draw, i: &Decor, (x, y, w, h): Box4) {
     let mut pick = Pick::new(i.seed, 3.0);
-    let all = colors(i, &["accent1", "accent2", "accent3"]);
+    let all = colors(i);
     let size = within(i.size, 26.0, 3.0, 200.0);
     let n = count(i.count, 24, 200);
     let cols = ((n as f64 * w / h).sqrt().round() as usize).max(1);

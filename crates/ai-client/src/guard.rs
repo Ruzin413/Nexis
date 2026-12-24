@@ -5,7 +5,8 @@
 use crate::client::{Event, Stream};
 use crate::config::Config;
 use crate::error::Error;
-use crate::types::Usage;
+use crate::price::Price;
+use crate::types::{Message, ToolDefinition, Usage};
 
 /// New text between two looks, in bytes.
 const STEP: usize = 1_000;
@@ -20,7 +21,7 @@ const PART: usize = 500;
 const TOKEN: usize = 4;
 
 /// Less than this is no answer at all.
-const SHORTEST: u32 = 256;
+pub(crate) const SHORTEST: u32 = 256;
 
 /// Dollars one question may cost, and what the model takes for a token.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -40,11 +41,22 @@ impl Money {
     /// The longest answer the money left still pays for. The service keeps to
     /// it also with words it does not send: in the case that led to this
     /// watch most of what was billed never arrived.
-    pub(crate) fn affords(&self, spent: f64, question: usize) -> Option<u32> {
+    pub(crate) fn affords(&self, spent: f64, question: u64) -> Option<u32> {
         let each = self.completion.filter(|p| *p > 0.0)?;
-        let asked = self.prompt.unwrap_or(0.0) * (question / TOKEN) as f64;
+        let asked = self.prompt.unwrap_or(0.0) * question as f64;
         let tokens = (self.limit - spent - asked) / each;
         Some((tokens.round().max(0.0) as u32).max(SHORTEST))
+    }
+
+    /// The prices as an answer showed them, when they are higher than those
+    /// that were listed.
+    pub(crate) fn learn(&mut self, usage: &Usage) {
+        let thought = self.price(usage.prompt_tokens, usage.completion_tokens);
+        if let Some(thought) = thought.filter(|t| usage.cost_reported && *t > 0.0) {
+            let more = (usage.cost / thought).clamp(1.0, 100.0);
+            self.prompt = self.prompt.map(|p| p * more);
+            self.completion = self.completion.map(|p| p * more);
+        }
     }
 
     /// Whether an answer that was cut off was cut for the money.
@@ -61,6 +73,23 @@ impl Money {
                 .unwrap_or(0.0),
         }
     }
+}
+
+/// Tokens of a question, about: pictures take some hundreds each.
+pub(crate) fn tokens(messages: &[Message], tools: &[ToolDefinition]) -> u64 {
+    let calls = |m: &Message| -> usize {
+        let calls = m.tool_calls.iter();
+        calls.map(|c| c.function.arguments.len()).sum()
+    };
+    let words = messages.iter().map(|m| {
+        let said = m.content.as_ref().map_or(0, String::len);
+        (said + calls(m)) / TOKEN + 1_000 * m.pictures.len()
+    });
+    let tools = tools.iter().map(|t| {
+        let f = &t.function;
+        (f.description.len() + f.parameters.to_string().len()) / TOKEN
+    });
+    words.chain(tools).sum::<usize>() as u64
 }
 
 /// Whether the last `span` bytes are one short part again and again.
@@ -82,16 +111,25 @@ pub(crate) struct Guard<'c> {
     /// The longest answer that was asked for.
     longest: u64,
     looked: usize,
+    /// What the dearest company allowed takes, where that is known.
+    most: Option<Price>,
 }
 
 impl<'c> Guard<'c> {
-    pub fn new(config: &'c Config, spent: f64, body: usize, longest: u32) -> Self {
+    pub fn new(
+        config: &'c Config,
+        spent: f64,
+        asked: u64,
+        longest: u32,
+        most: Option<Price>,
+    ) -> Self {
         Self {
             config,
             spent,
-            asked: (body / TOKEN) as u64,
+            asked,
             longest: u64::from(longest),
             looked: 0,
+            most,
         }
     }
 
@@ -110,7 +148,10 @@ impl<'c> Guard<'c> {
         self.looked = heard;
         let tokens = (heard / TOKEN) as u64;
         let money = self.config.money;
-        let cost = money.and_then(|m| m.price(self.asked, tokens));
+        let cost = match self.most {
+            Some(most) => Some(most.of(self.asked, tokens)),
+            None => money.and_then(|m| m.price(self.asked, tokens)),
+        };
         let circle = |(text, arguments): &(&str, bool)| {
             let span = if *arguments {
                 CIRCLE_IN_ARGUMENTS
@@ -224,6 +265,16 @@ mod tests {
             ..Usage::default()
         };
         assert!((money.of(&usage) - 0.002).abs() < 1e-12);
+        // Another company answered, at three times the price.
+        let mut learned = money;
+        learned.learn(&Usage {
+            cost: 0.006,
+            cost_reported: true,
+            ..usage
+        });
+        assert!((learned.completion.unwrap() - 6e-6).abs() < 1e-12);
+        learned.learn(&usage);
+        assert!((learned.completion.unwrap() - 6e-6).abs() < 1e-12);
         // One dollar pays for half a million tokens here, a free model for
         // any number.
         assert_eq!(money.affords(0.0, 0), Some(500_000));

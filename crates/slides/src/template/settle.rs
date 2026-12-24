@@ -75,6 +75,7 @@ pub fn readable(s: &ColorSet, dark: bool) -> ColorSet {
         text2: with(away(read(&s.text2), 2.0)),
         back2: with(box_),
         accents: Vec::new(),
+        given: s.given.clone(),
     };
     let set: Set = clean(&[sound.clone()])[0].1;
     let behind = [set[1], set[3]];
@@ -147,6 +148,31 @@ fn calm(text: &str, set: &Set) -> String {
     }
 }
 
+/// The accent of the theme so much lighter or darker that it shows as it was
+/// meant: the theme has it with enough contrast for letters.
+fn as_given(text: &str, meant: &Set, now: &Set) -> String {
+    let Some(spec) = super::colors::Spec::parse(text) else {
+        return text.to_owned();
+    };
+    let end = text.find(['~', '!', '@']).unwrap_or(text.len());
+    let name = &text[..end];
+    if !name.starts_with("accent") || spec.rgb(meant) == spec.rgb(now) {
+        return text.to_owned();
+    }
+    let (_, want, _) = to_hls(spec.rgb(meant));
+    let (_, l, _) = to_hls(super::colors::c(name).rgb(now));
+    let (sign, part) = match want > l {
+        true => ('~', (want - l) / (1.0 - l).max(0.01)),
+        false => ('!', (l - want) / l.max(0.01)),
+    };
+    let part = (part * 100.0).round() as u32;
+    let see = text.find('@').map_or("", |i| &text[i..]);
+    match part {
+        0 => format!("{name}{see}"),
+        part => format!("{name}{sign}{part}{see}"),
+    }
+}
+
 /// Text often stands on a glow, which is there to be faint.
 const GLOW: u32 = 25;
 
@@ -158,6 +184,18 @@ fn faint(color: &mut String) {
     }
 }
 
+/// Whether the accents of a set are what its given ones became.
+fn comes_from(s: &ColorSet, dark: bool) -> bool {
+    let given = ColorSet {
+        accents: s.given.clone(),
+        given: Vec::new(),
+        ..s.clone()
+    };
+    let set = clean(&[readable(&given, dark)])[0].1;
+    let accents = set[4..10].iter().map(|a| write(*a));
+    accents.eq(s.accents.iter().cloned())
+}
+
 /// Makes a recipe sound. `dark`: its background has to be.
 pub fn settle(recipe: &mut Recipe, dark: bool) {
     if dark && let Some(i) = recipe.colors.iter().position(is_dark) {
@@ -167,14 +205,30 @@ pub fn settle(recipe: &mut Recipe, dark: bool) {
         recipe.colors.push(ColorSet::default());
     }
     // As they were meant, before they are moved apart.
-    let meant: Set = clean(&recipe.colors[..1])[0].1;
+    let mut meant: Set = clean(&recipe.colors[..1])[0].1;
+    let first = &recipe.colors[0];
+    let given = match first.given.is_empty() || !comes_from(first, dark) {
+        true => first.accents.clone(),
+        // They were settled before.
+        false => first.given.clone(),
+    };
+    let read_all: Vec<Rgb> = given.iter().filter_map(|a| read(a)).collect();
+    if !read_all.is_empty() {
+        meant[4..10].copy_from_slice(&six(read_all));
+    }
     for (i, s) in recipe.colors.iter_mut().enumerate() {
         *s = readable(s, dark && i == 0);
     }
+    // Letters, lines and charts need the contrast. What is large and what is
+    // only there to be looked at keeps the color as it was given.
+    let now: Set = clean(&recipe.colors[..1])[0].1;
+    recipe.colors[0].accents = now[4..10].iter().map(|a| write(*a)).collect();
+    recipe.colors[0].given = given;
+    let bright = |text: &str| as_given(text, &meant, &now);
     for (page, back) in &mut recipe.back {
         let strong = matches!(page.as_str(), "title" | "section" | "closing" | "quote");
         let one = |c: &str| match strong {
-            true => named(c, &meant, "back"),
+            true => bright(&named(c, &meant, "back")),
             false => calm(c, &meant),
         };
         match back {
@@ -188,17 +242,38 @@ pub fn settle(recipe: &mut Recipe, dark: bool) {
         }
     };
     for d in &mut recipe.decor {
+        // Colors under another name.
+        let known = |n: &String| super::colors::Spec::parse(n).is_some();
+        if d.colors.is_empty() && !d.names.is_empty() && d.names.iter().all(known) {
+            d.colors = std::mem::take(&mut d.names);
+        }
+        if d.color.is_empty() && d.colors.is_empty() && d.gradient.is_none() {
+            let usual = super::decor::usual(&d.kind);
+            if usual.iter().any(|c| bright(c) != *c) {
+                d.colors = usual.iter().map(|c| c.to_string()).collect();
+            }
+        }
         fix(&mut d.color, "accent1");
+        if !d.color.is_empty() {
+            d.color = bright(&d.color);
+        }
         if d.kind == "glow" {
             faint(&mut d.color);
             d.strength = d.strength.map(|s| s.min(f64::from(GLOW) / 100.0));
         }
-        d.colors.iter_mut().for_each(|c| fix(c, "accent1"));
+        for c in &mut d.colors {
+            fix(c, "accent1");
+            *c = bright(c);
+        }
         match &mut d.gradient {
-            Some(Back::One(c)) => fix(c, "accent1"),
+            Some(Back::One(c)) => {
+                fix(c, "accent1");
+                *c = bright(c);
+            }
             Some(Back::Two { from, to, .. }) => {
                 fix(from, "accent1");
                 fix(to, "accent2");
+                (*from, *to) = (bright(from), bright(to));
             }
             None => {}
         }
@@ -318,5 +393,55 @@ mod tests {
         assert_eq!(r.colors[0].back, "0B1A22");
         // What was readable stays as it was chosen.
         assert_eq!(r.colors[0].accents[0], "4FD8CC");
+    }
+
+    /// The marigolds of a template for Tihar came out olive: their yellow was
+    /// made dark enough for letters on cream.
+    #[test]
+    fn ornaments_keep_the_color_that_was_given() {
+        let mut r = Recipe {
+            colors: vec![ColorSet {
+                back: "FFF6E4".into(),
+                accents: ["E8871E", "8E1526", "F5C531"].map(String::from).to_vec(),
+                ..ColorSet::default()
+            }],
+            ..Recipe::default()
+        };
+        let garland = |names: &[&str]| super::super::Decor {
+            kind: "garland".into(),
+            names: names.iter().map(|n| n.to_string()).collect(),
+            ..Default::default()
+        };
+        r.decor.push(garland(&["accent1", "accent3"]));
+        r.decor.push(garland(&[]));
+        r.back.insert("title".into(), Back::One("accent1".into()));
+        settle(&mut r, false);
+        sound(&r.colors[0]);
+        let set: Set = clean(&r.colors[..1])[0].1;
+        let near = |name: &str, want: &str| {
+            let (a, b) = (super::super::colors::c(name).rgb(&set), read(want).unwrap());
+            let far = (0..3).map(|i| (a[i] - b[i]).abs()).fold(0.0, f64::max);
+            assert!(far < 0.03, "{name}: {} for {want}", write(a));
+        };
+        near(&r.decor[0].colors[0], "E8871E");
+        near(&r.decor[0].colors[1], "F5C531");
+        assert!(r.decor[0].names.is_empty());
+        near(&r.decor[1].colors[1], "F5C531");
+        let Back::One(back) = &r.back["title"] else {
+            panic!()
+        };
+        near(back, "E8871E");
+        // Again, as for a later change: nothing moves.
+        let once = r.clone();
+        settle(&mut r, false);
+        assert_eq!(r.colors, once.colors);
+        near(&r.decor[1].colors[1], "F5C531");
+        // New ornaments get the bright ones too, and other colors begin anew.
+        r.decor = vec![garland(&["accent3"])];
+        settle(&mut r, false);
+        near(&r.decor[0].colors[0], "F5C531");
+        r.colors[0].accents = vec!["1F6FB2".into()];
+        settle(&mut r, false);
+        assert_eq!(r.colors[0].given, ["1F6FB2"]);
     }
 }

@@ -8,10 +8,11 @@
 //! count: they change the price, not the company.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::config::Config;
 use crate::error::{Error, NoRunner, redact};
+use crate::price::Price;
 
 /// Most companies read for one model.
 pub(crate) const MAX_RUNNERS: usize = 100;
@@ -131,6 +132,8 @@ pub struct Fields {
     pub stay: Stay,
     pub never: Option<&'static str>,
     pub keep_nothing: Option<&'static str>,
+    /// An object with the most to pay for a million tokens of each kind.
+    pub most: Option<&'static str>,
 }
 
 /// How a request says that no other company may take over.
@@ -200,6 +203,7 @@ pub(crate) const OPENROUTER: Routing = Routing {
         stay: Stay::Off("allow_fallbacks"),
         never: Some("ignore"),
         keep_nothing: Some("zdr"),
+        most: Some("max_price"),
     }),
     // Speed and latency come only with a key.
     list: RunnerList {
@@ -260,6 +264,7 @@ pub(crate) const VERCEL: Routing = Routing {
         stay: Stay::List("only"),
         never: None,
         keep_nothing: Some("zeroDataRetention"),
+        most: None,
     }),
     list: RunnerList {
         place: ListPlace::Endpoints,
@@ -322,6 +327,10 @@ impl Routing {
         self.fields().is_some_and(|f| f.keep_nothing.is_some())
     }
 
+    pub(crate) fn takes_most(&self) -> bool {
+        self.fields().is_some_and(|f| f.most.is_some())
+    }
+
     fn word(&self, wish: Wish) -> Option<&'static str> {
         match wish {
             Wish::Cheapest => self.cheapest,
@@ -350,8 +359,9 @@ pub(crate) fn model_name(config: &Config) -> String {
     }
 }
 
-/// The fields a request gets for the choice and for privacy.
-pub(crate) fn request_fields(config: &Config) -> Map<String, Value> {
+/// The fields a request gets for the choice, for privacy and for the most
+/// a company may take.
+pub(crate) fn request_fields(config: &Config, most: Option<Price>) -> Map<String, Value> {
     let routing = config.provider.routing.as_ref();
     let Some((routing, fields)) = routing.and_then(|r| Some((r, r.fields()?))) else {
         return Map::new();
@@ -388,6 +398,15 @@ pub(crate) fn request_fields(config: &Config) -> Map<String, Value> {
     }
     if let Some(name) = fields.keep_nothing.filter(|_| choice.keep_nothing) {
         set(name, true.into());
+    }
+    if let Some((name, most)) = fields.most.zip(most) {
+        // Rounded up, or the dearest company allowed would be left out.
+        let million = |p: f64| (p * 1e12 - 1e-3).ceil() / 1e6;
+        let most = json!({
+            "prompt": million(most.prompt),
+            "completion": million(most.completion),
+        });
+        set(name, most);
     }
     if object.is_empty() {
         return object;
@@ -625,7 +644,6 @@ fn why_nobody(error: &Error, config: &Config) -> Option<Error> {
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
-    use serde_json::json;
 
     use super::*;
     use crate::provider::Provider;
@@ -686,20 +704,37 @@ mod tests {
         };
         let face = config("huggingface", quickest.clone());
         assert_eq!(model_name(&face), "maker/model");
-        assert!(request_fields(&face).is_empty());
-        let vercel = Value::Object(request_fields(&config("vercel", own(&["a"], &["b"], true))));
+        assert!(request_fields(&face, None).is_empty());
+        let vercel = Value::Object(request_fields(
+            &config("vercel", own(&["a"], &["b"], true)),
+            None,
+        ));
         assert_eq!(
             vercel,
             json!({"providerOptions": {"gateway": {
                 "disallowPromptTraining": true, "order": ["a"]}}})
         );
         let openai = config("openai", quickest);
-        assert!(request_fields(&openai).is_empty());
+        assert!(request_fields(&openai, None).is_empty());
         assert_eq!(model_name(&openai), "maker/model");
+        // The most a company may take, for a million tokens.
+        let most = Price {
+            prompt: 0.12e-6,
+            completion: 0.48e-6,
+        };
+        let open = config("openrouter", RunnerChoice::default());
+        let sent = request_fields(&open, Some(most));
+        let want = json!({"prompt": 0.12, "completion": 0.48});
+        assert_eq!(sent["provider"]["max_price"], want);
+        let none = config("vercel", RunnerChoice::default());
+        assert_eq!(
+            request_fields(&none, Some(most)),
+            request_fields(&none, None)
+        );
         // Nothing to say, so no empty object.
         let mut shared = config("vercel", RunnerChoice::default());
         shared.deny_data_collection = false;
-        assert!(request_fields(&shared).is_empty());
+        assert!(request_fields(&shared, None).is_empty());
     }
 
     #[test]

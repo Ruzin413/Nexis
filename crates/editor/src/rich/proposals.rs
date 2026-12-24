@@ -144,9 +144,17 @@ impl<S: Shaper> Core<S> {
 
     /// Scrolls so that the caret is at `top` again, if it was in view.
     fn keep_caret_at(&mut self, top: f64) {
-        if (0.0..f64::from(self.view_height)).contains(&top) {
-            let now = self.caret_top();
-            self.scroll_by(now - top);
+        if !(0.0..f64::from(self.view_height)).contains(&top) {
+            return;
+        }
+        // What is laid out on the way there has other heights than thought.
+        for _ in 0..8 {
+            self.settle();
+            let off = self.caret_top() - top;
+            if off.abs() < 0.5 {
+                break;
+            }
+            self.scroll_by(off);
         }
     }
 }
