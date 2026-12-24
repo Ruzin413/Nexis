@@ -6,6 +6,7 @@
 use std::time::Instant;
 
 use ed_editor::rich::{ProposalLook, ProposalSpot, Waiting};
+use ed_ui::controls::icon_button;
 use ed_ui::icons::icon;
 use ed_ui::names::Named;
 use ed_ui::theme::{self, rgb};
@@ -210,22 +211,42 @@ impl DocumentView {
                 .flex_none()
                 .flex_wrap()
                 .items_center()
-                .gap_1p5()
+                .gap_1()
                 .px_3()
-                .py_1p5()
+                .py_1()
                 .bg(rgb(theme::PROPOSED_FILL))
                 .border_t_1()
                 .border_color(rgb(theme::PROPOSED))
                 .text_size(px(13.))
                 .text_color(rgb(theme::TEXT))
-                .child(icon("sparkles", 14., theme::PROPOSED))
+                // What it is stands above, so that the buttons fit beside the
+                // chat too.
                 .child(
-                    button("proposal-back", "Previous", false)
+                    div()
+                        .flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .gap_1p5()
+                        .child(icon("sparkles", 14., theme::PROPOSED))
+                        .child(div().min_w_0().truncate().child(title.clone()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(60.))
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(rgb(theme::MUTED))
+                                .child(waits(p.cards.len())),
+                        ),
+                )
+                .child(
+                    icon_button("previous-proposal", "chevron-left")
                         .on_click(cx.listener(|v, _, _, cx| v.step_proposal(false, cx))),
                 )
                 .child(format!("{} of {}", p.at + 1, p.cards.len()))
                 .child(
-                    button("proposal-on", "Next", false)
+                    icon_button("next-proposal", "chevron-right")
                         .on_click(cx.listener(|v, _, _, cx| v.step_proposal(true, cx))),
                 )
                 .child(
@@ -236,21 +257,7 @@ impl DocumentView {
                     button("proposal-reject", "Reject", false)
                         .on_click(cx.listener(|v, _, _, cx| v.settle_proposal(false, cx))),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(120.))
-                        .flex()
-                        .flex_col()
-                        .child(div().truncate().child(title.clone()))
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(px(11.))
-                                .text_color(rgb(theme::MUTED))
-                                .child(waits(p.cards.len())),
-                        ),
-                )
+                .child(div().flex_1())
                 .children(looks)
                 .child(ask(
                     "proposals-accept",
@@ -393,6 +400,10 @@ impl Element for ProposalLayer {
         });
         let parts = parts.collect();
         let mut marks = self.view.update(cx, |v, cx| v.proposal_marks(cx));
+        // In the margin, where they cover no text.
+        let v = self.view.read(cx);
+        let margin = v.word().map_or(0, |e| e.doc().page.left) as f32 / 15.0 * v.zoom;
+        let left = page.origin.x + px(margin - 14.0);
         let right = page.origin.x + px(page.page_width - GAP);
         let right = right.min(bounds.origin.x + bounds.size.width - px(16.0));
         let room = size(AvailableSpace::MinContent, AvailableSpace::MinContent);
@@ -404,7 +415,12 @@ impl Element for ProposalLayer {
             let high = sizes.first().map_or(0.0, |s| s.height.as_f32());
             let ys = below_each_other(marks.iter().map(|m| m.0), high);
             for ((m, s), y) in marks.iter_mut().zip(&sizes).zip(ys) {
-                let at = point(right - s.width, bounds.origin.y + px(y));
+                let x = left - s.width;
+                let x = match x >= page.origin.x.max(bounds.origin.x) + px(12.0) {
+                    true => x,
+                    false => right - s.width,
+                };
+                let at = point(x, bounds.origin.y + px(y));
                 m.1.prepaint_at(at, window, cx);
             }
         });

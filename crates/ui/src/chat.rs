@@ -86,10 +86,12 @@ impl std::fmt::Debug for Drawing {
 const DRAWN: f32 = 272.;
 
 fn drawing(d: &Drawing) -> Div {
-    let high = DRAWN * d.size.1 as f32 / d.size.0.max(1) as f32;
+    let (w, h) = (d.size.0.max(1) as f32, d.size.1.max(1) as f32);
+    // Smaller in a narrow panel.
     div()
-        .w(px(DRAWN))
-        .h(px(high))
+        .w_full()
+        .max_w(px(DRAWN))
+        .aspect_ratio(w / h)
         .rounded_md()
         .border_1()
         .border_color(rgb(theme::BORDER))
@@ -630,23 +632,29 @@ impl Chat {
                         .w(px(64.))
                         .flex_none()
                         .line_clamp(2)
+                        .text_ellipsis()
                         .text_color(rgb(theme::MUTED))
                         .child(row.place.clone()),
                 )
+                // What is all new has the whole line.
+                .when(!row.old.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .line_clamp(3)
+                            .text_ellipsis()
+                            .text_color(rgb(theme::MUTED))
+                            .child(row.old.clone()),
+                    )
+                    .child("\u{2192}")
+                })
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .line_clamp(3)
-                        .text_color(rgb(theme::MUTED))
-                        .child(row.old.clone()),
-                )
-                .child("\u{2192}")
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .line_clamp(3)
+                        .text_ellipsis()
                         .text_color(rgb(theme::PROPOSED))
                         .child(row.new.clone()),
                 )
@@ -846,11 +854,7 @@ impl Chat {
         if n == 0 || self.state.running {
             return None;
         }
-        let label = if n == 1 {
-            "1 suggestion to review".to_owned()
-        } else {
-            format!("{n} suggestions to review")
-        };
+        let label = format!("{n} to review");
         Some(
             div()
                 .flex()
@@ -859,11 +863,13 @@ impl Chat {
                 .justify_between()
                 .mx_3()
                 .mt_2()
+                .gap_2()
                 .text_size(px(12.))
-                .child(label)
+                .child(div().flex_1().min_w_0().truncate().child(label))
                 .child(
                     div()
                         .flex()
+                        .flex_none()
                         .gap_2()
                         .child(
                             small_button("accept-all", "Accept all", true)
@@ -879,7 +885,9 @@ impl Chat {
 
     /// Questions to the user above the box: they scroll when there is not
     /// room for all of them, and the box below stays in reach.
-    fn asked(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    /// Where there is little room they take that of the conversation, until
+    /// they are answered or closed.
+    fn asked(&self, alone: bool, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let below = self.below.as_ref().map(|b| b.0.clone());
         let rules = self.rules_question(cx);
         if below.is_none() && rules.is_none() {
@@ -889,7 +897,10 @@ impl Chat {
             div()
                 .id("asked")
                 .min_h_0()
-                .max_h(relative(0.6))
+                .map(|d| match alone {
+                    true => d.flex_1(),
+                    false => d.max_h(relative(0.6)),
+                })
                 .overflow_y_scroll()
                 .child(column().children(below).children(rules)),
         )
@@ -1155,7 +1166,7 @@ impl Chat {
                             .flex_col()
                             .flex_1()
                             .min_w_0()
-                            .child(div().line_clamp(2).child(row.title.clone()))
+                            .child(div().line_clamp(2).text_ellipsis().child(row.title.clone()))
                             .child(
                                 div()
                                     .text_size(px(11.))
@@ -1323,7 +1334,15 @@ impl Render for Chat {
                     )
                     .child(buttons),
             );
+        let alone = high < TIGHT;
+        let asked = match self.mode {
+            Mode::Chat => self.asked(alone, cx),
+            _ => None,
+        };
         match self.mode {
+            Mode::Chat if alone && asked.is_some() => {
+                panel.children(asked).child(self.composer(window, cx))
+            }
             Mode::Chat => panel
                 .map(|d| {
                     if self.state.entries.is_empty() && !self.state.running {
@@ -1333,7 +1352,7 @@ impl Render for Chat {
                     }
                 })
                 .children(self.review_bar(cx))
-                .children(self.asked(cx))
+                .children(asked)
                 .child(self.composer(window, cx)),
             Mode::History => panel.child(self.history_view(cx)),
             Mode::Rules => panel.child(self.rules_view(cx)),

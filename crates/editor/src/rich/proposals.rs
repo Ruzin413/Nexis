@@ -567,13 +567,20 @@ impl<S: Shaper> DocEditor<S> {
             let Some(b) = there.copied() else {
                 return false;
             };
-            let Some(i) = c.item_of(b) else { return false };
-            let (now, high) = (c.item_top(i) - c.view_top(), f64::from(c.view_height));
-            if now < 0.0 || now + 60.0 > high {
-                c.scroll_item = i;
-                c.scroll_off = 0.0;
+            let high = f64::from(c.view_height);
+            // What is laid out on the way there has other heights than
+            // thought, and may move it out of view again.
+            for _ in 0..6 {
                 c.settle();
-                c.scroll_by(-high / 4.0);
+                let y = match c.doc.paragraph(b) {
+                    Some(_) => c.caret(Pos::new(b, 0), false).1,
+                    None => c.item_of(b).map_or(0.0, |i| c.item_top(i)),
+                };
+                let now = y - c.view_top();
+                if now >= 0.0 && now + 60.0 <= high {
+                    break;
+                }
+                c.scroll_by(now - high / 4.0);
             }
             true
         };
