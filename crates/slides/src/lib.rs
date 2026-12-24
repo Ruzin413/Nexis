@@ -78,6 +78,8 @@ mod editor_tests;
 #[cfg(test)]
 mod looks_tests;
 #[cfg(test)]
+mod nepali_tests;
+#[cfg(test)]
 mod parts_tests;
 #[cfg(test)]
 mod tests;
