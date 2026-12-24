@@ -444,8 +444,10 @@ impl Desk {
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         self.stop.store(true, Ordering::Relaxed);
         self.stop = Arc::new(AtomicBool::new(false));
+        let early = &self.early;
         for line in &mut self.lines.list {
-            if matches!(line.state, State::Busy(_)) {
+            let chosen = early.iter().any(|(id, _)| *id == line.id);
+            if matches!(line.state, State::Busy(_)) && !chosen {
                 line.state = State::Ask;
             }
         }
@@ -623,6 +625,7 @@ impl Desk {
 
     /// Back to the question for this one.
     pub fn ask_again(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.early.retain(|(other, _)| *other != id);
         self.set(id, State::Ask);
         self.open = Some(id);
         cx.notify();
@@ -750,7 +753,15 @@ impl Desk {
         if let Some(found) = self.found.get(&words).cloned() {
             return self.show_photos(id, found, cx);
         }
-        self.set(id, State::Busy("Looking for free photos\u{2026}"));
+        let looking = |l: &&Line| matches!(l.state, State::Busy(_));
+        let many = self.lines.list.iter().filter(looking).count() >= 3;
+        self.set(
+            id,
+            State::Busy(match many {
+                true => "Looking for free photos. With many pictures it can take a minute\u{2026}",
+                false => "Looking for free photos\u{2026}",
+            }),
+        );
         self.away(
             cx,
             move |stop| photos_for(&wish, stop),
@@ -1022,6 +1033,12 @@ impl Desk {
         }
         let Some(line) = self.current() else { return };
         let id = line.id;
+        if self.is_chosen(id) {
+            if let Some(next) = self.next_to_choose(id) {
+                self.go_to(next, window, cx);
+            }
+            return;
+        }
         match line.state {
             State::Words => window.focus(&self.words.focus_handle(cx), cx),
             State::Mine(_) => self.pick(id, cx),
@@ -1293,20 +1310,10 @@ impl Desk {
             Some(print) => self.prints.insert(id, print),
             None => self.prints.remove(&id),
         };
-        let there = match &place {
-            WishPlace::Slide { slide, shape } => {
-                let e = self.pages.slides.read(cx).editor();
-                e.has_slot(SlideId(*slide), shape.map(ShapeId))
-            }
-            WishPlace::Block(block) => {
-                let word = self.pages.document.read(cx).word();
-                word.is_some_and(|e| e.doc().block(BlockId(*block)).is_some())
-            }
-            WishPlace::Cell(_) => true,
-        };
-        if !there && !self.stands.contains_key(&id) {
+        self.early.retain(|(other, _)| *other != id);
+        if !self.has_place(id, cx) {
             self.early.push((id, new));
-            let text = "Ready. It comes in when you accept what it belongs to.";
+            let text = "Chosen. It comes in when you accept the change it belongs to.";
             return self.set(id, State::Busy(text));
         }
         let alt = self.lines.get(id).map(|l| l.wish.alt.clone());
@@ -1341,10 +1348,57 @@ impl Desk {
     }
 
     fn place_early(&mut self, cx: &mut Context<Self>) {
-        for (id, new) in std::mem::take(&mut self.early) {
-            // What still has no slide is kept again.
+        // This runs with every change of the pages: pictures that still have
+        // no slide are not looked at again.
+        let all = std::mem::take(&mut self.early).into_iter();
+        let (ready, waits) = all.partition(|(id, _)| self.has_place(*id, cx));
+        self.early = waits;
+        for (id, new) in ready {
             self.arrive(id, new, cx);
         }
+    }
+
+    /// Whether what a picture belongs to is in the file, not only proposed.
+    fn has_place(&self, id: u64, cx: &App) -> bool {
+        let line = self.lines.list.iter().find(|l| l.id == id);
+        let there = line.is_some_and(|line| match &line.wish.place {
+            WishPlace::Slide { slide, shape } => {
+                let e = self.pages.slides.read(cx).editor();
+                e.has_slot(SlideId(*slide), shape.map(ShapeId))
+            }
+            WishPlace::Block(block) => {
+                let word = self.pages.document.read(cx).word();
+                word.is_some_and(|e| e.doc().block(BlockId(*block)).is_some())
+            }
+            WishPlace::Cell(_) => true,
+        });
+        there || self.stands.contains_key(&id)
+    }
+
+    /// Whether it was chosen and waits until its slide is accepted.
+    pub(super) fn is_chosen(&self, id: u64) -> bool {
+        self.early.iter().any(|(other, _)| *other == id)
+    }
+
+    /// How many were chosen and wait so.
+    pub(super) fn chosen(&self) -> usize {
+        self.early.len()
+    }
+
+    /// The next picture the user still has to choose.
+    pub(super) fn next_to_choose(&self, id: u64) -> Option<u64> {
+        let list = &self.lines.list;
+        let at = list.iter().position(|l| l.id == id)? + 1;
+        let mut all = list[at..].iter().chain(&list[..at]);
+        let next = all.find(|l| l.id != id && l.state.is_open() && !self.is_chosen(l.id));
+        next.map(|l| l.id)
+    }
+
+    /// Goes to another picture; the keys answer for that one.
+    pub(super) fn go_to(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = Some(id);
+        window.focus(&self.focus, cx);
+        cx.notify();
     }
 
     fn place(
