@@ -1396,7 +1396,10 @@ impl SlidesView {
         }
         self.strip_active = false;
         // A slide that is only proposed can be looked at.
-        if count == 0 || self.is_viewing_proposed() {
+        if self.is_viewing_proposed() {
+            return self.tell_to_accept(cx);
+        }
+        if count == 0 {
             return;
         }
         if g.sheet.is_some() {

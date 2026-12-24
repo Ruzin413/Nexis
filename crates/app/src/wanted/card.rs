@@ -64,20 +64,15 @@ impl Desk {
         if !self.is_at_question(window) || e.keystroke.modifiers.modified() {
             return;
         }
+        if e.keystroke.key == "enter" {
+            self.enter(window, cx);
+            return cx.stop_propagation();
+        }
         if self.how_many {
             return;
         }
         let Some(line) = self.current() else { return };
         let id = line.id;
-        // Enter is the blue button.
-        if e.keystroke.key == "enter" {
-            match line.state {
-                State::Done(_) => self.keep(id, window, cx),
-                State::Price => self.paint_all(id, cx),
-                _ => return,
-            }
-            return cx.stop_propagation();
-        }
         let number = e.keystroke.key.parse::<usize>().ok();
         let source = number.and_then(|n| order(&line.wish).get(n.checked_sub(1)?).copied());
         let source = source.filter(|_| matches!(line.state, State::Ask));
@@ -186,7 +181,7 @@ impl Desk {
     }
 
     fn words_field(&self, cx: &mut Context<Self>) -> Div {
-        let some = !self.words.read(cx).text().trim().is_empty();
+        let some = self.has_words(cx);
         div()
             .flex()
             .items_center()
@@ -224,7 +219,14 @@ impl Desk {
             .rounded_sm()
             .overflow_hidden()
             .bg(rgb(theme::PANEL))
-            .children(image.map(|i| img(i).size_full().object_fit(ObjectFit::Cover)))
+            .flex()
+            .items_center()
+            .justify_center()
+            .map(|d| match image {
+                Some(i) => d.child(img(i).size_full().object_fit(ObjectFit::Cover)),
+                // It is on its way.
+                None => d.child(icon("image", 18., theme::MUTED)),
+            })
     }
 
     fn photo(&self, id: u64, n: usize, photo: &Photo, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -306,7 +308,7 @@ impl Desk {
         self.offer.as_ref().map_or(1, |o| o.tries.max(1))
     }
 
-    fn paint_all(&mut self, id: u64, cx: &mut Context<Self>) {
+    pub(super) fn paint_all(&mut self, id: u64, cx: &mut Context<Self>) {
         let all = self.all_to_paint(id);
         if self.price(all.len() * self.tries()).is_ok() {
             cx.emit(DeskEvent::Paint(all));
@@ -462,7 +464,7 @@ impl Desk {
             State::Done(what) | State::Kept(what) => {
                 let kept = matches!(line.state, State::Kept(_));
                 let painted = line.source == Some(Source::Painted);
-                body.children(self.picture(id, cx))
+                body.children(self.picture(id))
                     .child(muted(what.clone()))
                     .when(!kept, |d| d.child(self.keep_view(line, cx)))
                     .when(painted, |d| {
@@ -472,7 +474,16 @@ impl Desk {
                             ),
                         ))
                     })
-                    .child(self.others(id, cx))
+                    .child(self.others(id, cx).when(!self.alone, |d| {
+                        // A press on the picture itself goes nowhere.
+                        d.child(
+                            small_button("show-in-file", "Show it in the file", false).on_click(
+                                cx.listener(move |this, _, window, cx| {
+                                    this.show_place(id, window, cx)
+                                }),
+                            ),
+                        )
+                    }))
             }
             State::Failed(text) => {
                 body.child(div().text_color(rgb(theme::BAD)).child(text.clone()))
@@ -510,13 +521,11 @@ impl Desk {
     }
 
     /// The picture that came, as large as the card has room for.
-    fn picture(&self, id: u64, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    fn picture(&self, id: u64) -> Option<Div> {
         let shown = self.came.get(&id)?;
         let high = (WIDE / shown.ratio).clamp(24., 160.);
         Some(
             div()
-                .id("picture-that-came")
-                .named("Show it in its place")
                 .flex()
                 .justify_center()
                 .w_full()
@@ -524,13 +533,11 @@ impl Desk {
                 .rounded_md()
                 .overflow_hidden()
                 .bg(rgb(theme::PANEL))
-                .cursor_pointer()
                 .child(
                     img(shown.image.clone())
                         .size_full()
                         .object_fit(ObjectFit::Contain),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| this.show_place(id, window, cx))),
+                ),
         )
     }
 

@@ -42,8 +42,8 @@ pub use paint::{
     usual_paint_model,
 };
 pub use photos::{
-    LARGEST_PICTURE, License, Photo, PhotoService, PhotoWish, find_photos, is_fitting, is_picture,
-    photo_picture, photo_preview, photos_for,
+    FoundPhotos, LARGEST_PICTURE, License, Photo, PhotoService, PhotoWish, find_photos, is_fitting,
+    is_picture, photo_picture, photo_preview, photos_for,
 };
 pub use provider::{
     AnswerLimit, DEFAULT_PROVIDER, Format, KeyHeader, KeyNeed, Listing, PRESET_IDS, Provider,

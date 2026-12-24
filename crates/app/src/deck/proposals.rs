@@ -71,6 +71,9 @@ pub(super) struct Proposals {
     go_on: bool,
     /// A slide that is only proposed and looked at.
     viewing: Option<SlideId>,
+    /// The slide of those that the user tried to change: the bar says why
+    /// nothing happens.
+    told: Option<SlideId>,
     /// Slides that change, with the shapes that are new or different.
     changed: HashMap<SlideId, Vec<ShapeId>>,
     new: HashSet<SlideId>,
@@ -163,6 +166,7 @@ impl SlidesView {
             seen,
             go_on: false,
             viewing,
+            told: None,
             changed,
             new,
             spots: Vec::new(),
@@ -234,6 +238,27 @@ impl SlidesView {
     /// Whether a slide is looked at that is only proposed.
     pub(super) fn is_viewing_proposed(&self) -> bool {
         self.proposed.as_ref().is_some_and(|p| p.viewing.is_some())
+    }
+
+    /// A press on a slide that is only proposed: it cannot be changed yet.
+    pub(super) fn tell_to_accept(&mut self, cx: &mut Context<Self>) {
+        if let Some(p) = &mut self.proposed {
+            p.told = p.viewing;
+            cx.notify();
+        }
+    }
+
+    /// An edit that is not the user's own hand: a proposed slide that is
+    /// looked at stays in sight.
+    pub fn edit_beside<R>(&mut self, f: impl FnOnce(&mut SlideEditor<AppShaper>) -> R) -> R {
+        self.follow_edits();
+        let viewing = self.proposed.as_ref().and_then(|p| p.viewing);
+        let result = f(self.editor_mut());
+        self.follow_edits();
+        if let Some(p) = &mut self.proposed {
+            p.viewing = viewing;
+        }
+        result
     }
 
     /// Runs `f` with the second editor when that is what shows.
@@ -452,7 +477,10 @@ impl SlidesView {
 
     pub(super) fn render_proposals(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let p = self.proposed.as_ref()?;
-        let title = p.cards.get(p.at)?.title.clone();
+        let title = match p.told.is_some() && p.told == p.viewing {
+            true => "Accept this slide to change it".to_owned(),
+            false => p.cards.get(p.at)?.title.clone(),
+        };
         let on = cx.listener(|v, what: &Press, window, cx| v.press_proposal(*what, window, cx));
         Some(proposed::bar(
             p.at,

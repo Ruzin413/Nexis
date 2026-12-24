@@ -8,8 +8,8 @@ use std::sync::mpsc::{TryRecvError, channel};
 use std::time::Duration;
 
 use ed_ai_client::{
-    ApiKey, Config, Error, License, Photo, PhotoWish, is_fitting, paint, photo_picture,
-    photo_preview, photos_for,
+    ApiKey, Config, Error, FoundPhotos, License, Photo, PhotoWish, is_fitting, paint,
+    photo_picture, photo_preview, photos_for,
 };
 use ed_ai_tools::{PictureKind, PictureWish, WishPlace, Wishes};
 use ed_editor::rich::Figure;
@@ -166,7 +166,10 @@ pub struct Desk {
     named: Vec<String>,
     pub(super) words: Entity<Prompt>,
     pub(super) previews: HashMap<String, Option<Arc<Image>>>,
-    found: HashMap<String, Vec<Photo>>,
+    found: HashMap<String, FoundPhotos>,
+    /// Photos whose picture could not be brought, by their pages: they are
+    /// not offered again.
+    gone: HashSet<String>,
     stands: HashMap<u64, Stands>,
     /// What came before its slide was accepted.
     early: Vec<(u64, Arrived)>,
@@ -258,6 +261,7 @@ impl Desk {
             words,
             previews: HashMap::new(),
             found: HashMap::new(),
+            gone: HashSet::new(),
             stands: HashMap::new(),
             early: Vec::new(),
             waiting: Vec::new(),
@@ -527,7 +531,11 @@ impl Desk {
                 }
             }
             Some(Source::Icon) => self.icons(id),
-            Some(Source::Photo) => self.photos(id, cx),
+            Some(Source::Photo) => {
+                // Asked for once more, a service may answer this time.
+                self.found.retain(|_, f| f.silent.is_empty());
+                self.photos(id, cx);
+            }
             Some(Source::Painted) => {
                 let new = match &self.offer {
                     Ok(_) => State::Price,
@@ -623,7 +631,7 @@ impl Desk {
     pub fn leave_out(&mut self, id: u64, cx: &mut Context<Self>) {
         match self.stands.remove(&id) {
             Some(Stands::Slide(slide, put)) => self.pages.slides.update(cx, |v, cx| {
-                let _ = v.editor_mut().take_out(slide, &put);
+                let _ = v.edit_beside(|e| e.take_out(slide, &put));
                 cx.notify();
             }),
             Some(Stands::Figure(figure)) => self.pages.document.update(cx, |d, cx| {
@@ -642,7 +650,7 @@ impl Desk {
                 {
                     let slide = SlideId(slide);
                     self.pages.slides.update(cx, |v, cx| {
-                        let _ = v.editor_mut().remove_empty(slide, ShapeId(shape));
+                        let _ = v.edit_beside(|e| e.remove_empty(slide, ShapeId(shape)));
                         cx.notify();
                     });
                     // One chosen later stands where a slide has none.
@@ -738,6 +746,7 @@ impl Desk {
                     this.found.insert(words, found.clone());
                     this.show_photos(id, found, cx);
                 }
+                Err(Error::Cancelled) => {}
                 Err(e) => this.set(id, State::Failed(why(&e, "The photo service"))),
             },
         );
@@ -756,7 +765,19 @@ impl Desk {
         })
     }
 
-    fn show_photos(&mut self, id: u64, found: Vec<Photo>, cx: &mut Context<Self>) {
+    fn show_photos(&mut self, id: u64, found: FoundPhotos, cx: &mut Context<Self>) {
+        let FoundPhotos { photos, silent } = found;
+        let is_gone = |p: &Photo| self.gone.contains(&p.page);
+        if !photos.is_empty() && photos.iter().all(is_gone) {
+            // More likely the connection than all of them.
+            for p in &photos {
+                self.gone.remove(&p.page);
+                self.previews.remove(&p.preview);
+            }
+            let none = "Photos were found, but they could not be brought. Check the connection and try again.";
+            return self.set(id, State::Failed(none.into()));
+        }
+        let found: Vec<Photo> = photos.into_iter().filter(|p| !is_gone(p)).collect();
         if found.is_empty() {
             let none =
                 "No free photo was found for these words. Try others, such as a name and a year.";
@@ -779,6 +800,23 @@ impl Desk {
                 Some("No photo of just this was found. These are about it.".to_owned())
             }
             _ => None,
+        };
+        // Fewer photos than there are have to have a reason.
+        let silent = silent.first().map(|(service, reason)| {
+            let name = service.name();
+            eprintln!("{name} did not answer: {reason}");
+            match reason {
+                Error::RateLimited {
+                    retry_after: Some(60..),
+                } => format!("{name} takes no more searches for now, so there may be more photos."),
+                _ => format!(
+                    "{name} did not answer just now, so there may be more photos. Try again in a moment."
+                ),
+            }
+        });
+        let note = match (note, silent) {
+            (Some(a), Some(b)) => Some(format!("{a} {b}")),
+            (a, b) => a.or(b),
         };
         let mut shown = fresh;
         if shown.is_empty() {
@@ -910,14 +948,85 @@ impl Desk {
             let name = photo.preview.clone();
             self.away(
                 cx,
-                move |stop| photo_preview(&photo, stop).ok(),
-                move |this, bytes, cx| {
+                move |stop| (photo_preview(&photo, stop), photo.page),
+                move |this, (bytes, page), cx| {
                     this.coming -= 1;
-                    this.previews.insert(name, bytes.and_then(shown));
+                    match bytes.map(shown) {
+                        Ok(Some(image)) => {
+                            this.previews.insert(name, Some(image));
+                        }
+                        // The user stopped it: it is brought another time.
+                        Err(Error::Cancelled) => {
+                            this.previews.remove(&name);
+                        }
+                        // Nobody can choose what cannot be seen.
+                        _ => this.drop_photo(&page, cx),
+                    }
                     this.bring_previews(cx);
                 },
             );
         }
+    }
+
+    /// Takes a photo out of what is offered, wherever it is.
+    fn drop_photo(&mut self, page: &str, cx: &mut Context<Self>) {
+        self.gone.insert(page.to_owned());
+        let shows = |l: &&Line| match &l.state {
+            State::Photos(all) => all.iter().any(|p| p.page == page),
+            _ => false,
+        };
+        let lines: Vec<u64> = self.lines.list.iter().filter(shows).map(|l| l.id).collect();
+        for id in lines {
+            // Another one takes its place, if there is one.
+            self.photos(id, cx);
+        }
+    }
+
+    /// A photo that was chosen did not come: the others are shown again.
+    fn no_photo(&mut self, id: u64, reason: &str, cx: &mut Context<Self>) {
+        self.picked.remove(&id);
+        self.photos(id, cx);
+        if let Some(line) = self.lines.get(id)
+            && matches!(line.state, State::Photos(_))
+        {
+            line.note = Some(reason.to_owned());
+        }
+    }
+
+    /// Enter is the blue button.
+    pub(super) fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.words.focus_handle(cx).is_focused(window) || self.has_words(cx) {
+            return self.use_words(cx);
+        }
+        if self.how_many {
+            let all = self.lines.list.iter().map(|l| l.id);
+            let ticked: Vec<u64> = all.filter(|id| !self.unticked.contains(id)).collect();
+            // Without a tick no button is blue.
+            if !ticked.is_empty() {
+                self.take_only(&ticked, window, cx);
+            }
+            return;
+        }
+        let Some(line) = self.current() else { return };
+        let id = line.id;
+        match line.state {
+            State::Words => window.focus(&self.words.focus_handle(cx), cx),
+            State::Mine(_) => self.pick(id, cx),
+            State::Price => self.paint_all(id, cx),
+            State::Done(_) => self.keep(id, window, cx),
+            State::Twice(_) => self.repeat(id, false, cx),
+            _ => {}
+        }
+    }
+
+    /// Whether the user typed something that was not used yet.
+    pub(super) fn has_words(&self, cx: &App) -> bool {
+        let is_shown = self.current().is_some_and(|l| match l.state {
+            State::Words | State::Photos(_) | State::Icons(_) | State::Price => true,
+            State::Failed(_) => l.source != Some(Source::Mine),
+            _ => false,
+        });
+        is_shown && !self.words.read(cx).text().trim().is_empty()
     }
 
     /// Goes on with what the user typed.
@@ -961,13 +1070,18 @@ impl Desk {
         self.away(
             cx,
             move |stop| {
-                let bytes = photo_picture(&photo, stop);
-                (bytes.map(fitting::fitting), photo)
+                let bytes = photo_picture(&photo, fitting::fitting, stop);
+                (bytes, photo)
             },
             move |this, (bytes, photo), cx| match bytes {
+                // Nor in another size.
                 Ok(None) => {
-                    this.picked.remove(&id);
-                    this.set(id, State::Failed(NO_PICTURE.into()));
+                    this.gone.insert(photo.page);
+                    this.no_photo(
+                        id,
+                        "Nexis cannot place that photo. Please take another one.",
+                        cx,
+                    );
                 }
                 Ok(Some(bytes)) => {
                     let credit = photo.credit();
@@ -980,9 +1094,18 @@ impl Desk {
                     };
                     this.arrive(id, new, cx);
                 }
-                Err(e) => {
-                    this.picked.remove(&id);
-                    this.set(id, State::Failed(why(&e, photo.service.name())));
+                Err(Error::Cancelled) => drop(this.picked.remove(&id)),
+                // The connection is gone, not the photo.
+                Err(e @ Error::NoConnection) => {
+                    this.no_photo(id, &why(&e, photo.service.name()), cx);
+                }
+                Err(_) => {
+                    this.gone.insert(photo.page);
+                    this.no_photo(
+                        id,
+                        "That photo could not be brought. Please take another one.",
+                        cx,
+                    );
                 }
             },
         );
@@ -1247,7 +1370,7 @@ impl Desk {
                 };
                 let (slide, slot) = (SlideId(*slide), shape.map(ShapeId));
                 let put = self.pages.slides.update(cx, |v, cx| {
-                    let put = v.editor_mut().put_in_slot(slide, slot, &put, new);
+                    let put = v.edit_beside(|e| e.put_in_slot(slide, slot, &put, new));
                     cx.notify();
                     put
                 });

@@ -208,12 +208,14 @@ impl Assistant {
         self.load_paint_models(false);
         desk.update(cx, |d, cx| d.want_here(cx));
         self.refresh(cx);
-        let (shown, stopped) = (desk.clone(), desk.clone());
+        let (shown, stopped, entered) = (desk.clone(), desk.clone(), desk.clone());
         let form = Dialog::new(wanted::TITLE)
             .width(500.)
             .only_close()
             .beside_the_page()
             .on_cancel(move |_, _, cx| stopped.update(cx, |d, cx| d.stop(cx)))
+            // The button "Close" is not what Enter means here.
+            .on_enter(move |window, cx| entered.update(cx, |d, cx| d.enter(window, cx)))
             .rows([Row::wide(Input::own(move |_, _, _| shown.clone()))])
             .open(window, cx);
         let close = form.clone();

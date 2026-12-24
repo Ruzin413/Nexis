@@ -62,6 +62,7 @@ pub fn bind_keys(cx: &mut App) {
 
 type Change = Rc<dyn Fn(&mut Form, &str, &mut Window, &mut Context<Form>)>;
 type Press = Rc<dyn Fn(&mut Form, &mut Window, &mut Context<Form>)>;
+type Enter = Rc<dyn Fn(&mut Window, &mut App)>;
 type Answer = Rc<dyn Fn(&mut Form, &mut Window, &mut Context<Form>) -> Result<(), SharedString>>;
 type Test = Rc<dyn Fn(&Form) -> bool>;
 type Draw = Rc<dyn Fn(&Form, &mut Window, &mut Context<Form>) -> AnyElement>;
@@ -525,6 +526,7 @@ pub struct Dialog {
     change: Option<Change>,
     ok: Option<Answer>,
     cancel: Option<Press>,
+    enter: Option<Enter>,
     beside: bool,
 }
 
@@ -540,6 +542,7 @@ impl Dialog {
             change: None,
             ok: None,
             cancel: None,
+            enter: None,
             beside: false,
         }
     }
@@ -624,6 +627,13 @@ impl Dialog {
         self
     }
 
+    /// Enter does this instead of pressing the last button, for a dialog
+    /// whose content has a main button of its own.
+    pub fn on_enter(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.enter = Some(Rc::new(f));
+        self
+    }
+
     /// The page can be worked in while this is open, as with Find.
     pub fn beside_the_page(mut self) -> Self {
         self.beside = true;
@@ -670,6 +680,7 @@ pub struct Form {
     change: Option<Change>,
     ok: Option<Answer>,
     cancel: Option<Press>,
+    enter: Option<Enter>,
     beside: bool,
     /// Drawn in a pane, which it cannot close.
     docked: bool,
@@ -991,6 +1002,7 @@ impl Form {
             change: dialog.change,
             ok: dialog.ok,
             cancel: dialog.cancel,
+            enter: dialog.enter,
             beside: dialog.beside,
             docked: false,
             error: None,
@@ -1960,7 +1972,10 @@ impl Form {
             .map(|i| i.id);
         match button {
             Some(id) => self.press(id, window, cx),
-            None => self.accept(window, cx),
+            None => match self.enter.clone() {
+                Some(enter) => enter(window, cx),
+                None => self.accept(window, cx),
+            },
         }
     }
 }
