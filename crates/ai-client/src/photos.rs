@@ -900,8 +900,14 @@ mod tests {
         assert_eq!(from[1], large.picture);
         assert!(from[2].contains("/960px-"), "{from:?}");
         // One that is smaller has no such address.
-        let small = all.iter().find(|p| p.width <= 960).unwrap();
-        assert_eq!(sizes(small), [small.picture.clone(), small.preview.clone()]);
+        let small = Photo {
+            width: 800,
+            ..large.clone()
+        };
+        assert_eq!(
+            sizes(&small),
+            [small.picture.clone(), small.preview.clone()]
+        );
     }
 
     #[test]
