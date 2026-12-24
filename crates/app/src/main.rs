@@ -258,8 +258,13 @@ fn ai_setup(
     (mut store, store_problem): (ed_store::Store, Option<String>),
 ) -> Setup {
     let Some(fake) = &options.fake_ai else {
+        // A window for tests, which nobody sees, never gets the user's keys.
+        let keys: Box<dyn ai::keys::KeyStore> = match ed_play::silent() {
+            true => Box::new(MemoryKeys::default()),
+            false => Box::new(SystemKeys),
+        };
         return Setup {
-            keys: Box::new(SystemKeys),
+            keys,
             store,
             store_problem,
             addresses: Vec::new(),
