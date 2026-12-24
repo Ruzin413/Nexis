@@ -372,6 +372,7 @@ impl SheetView {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
+        self.leave_proposed();
         let renaming = |v: &Self| {
             let target = v.edit.as_ref().map(|ed| ed.target);
             target == Some(Target::SheetName(sheet))
@@ -493,7 +494,8 @@ impl SheetView {
                     .gap_1()
                     .overflow_x_scroll()
                     .track_scroll(&self.tabs.scroll)
-                    .children(tabs),
+                    .children(tabs)
+                    .children(self.render_proposed_tabs(cx)),
             )
             .child(
                 div()

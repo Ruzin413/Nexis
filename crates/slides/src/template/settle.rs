@@ -282,6 +282,26 @@ pub fn settle(recipe: &mut Recipe, dark: bool) {
             None => {}
         }
     }
+    // An ornament in the color of the page would not be there.
+    let backs: Vec<(String, Rgb)> = recipe
+        .back
+        .iter()
+        .filter_map(|(page, b)| match b {
+            Back::One(c) => Some((page.clone(), super::colors::c(c).rgb(&now))),
+            Back::Two { .. } => None,
+        })
+        .collect();
+    for d in recipe.decor.iter_mut().filter(|d| d.colors.len() > 1) {
+        let behind = backs.iter().filter(|(page, _)| d.on.contains(page));
+        let behind: Vec<Rgb> = behind.map(|b| b.1).collect();
+        let shows = |c: &String| {
+            let c = super::colors::c(c).rgb(&now);
+            behind.iter().all(|b| contrast(c, *b) >= 1.25)
+        };
+        if d.colors.iter().any(shows) {
+            d.colors.retain(shows);
+        }
+    }
     let ink = |p: &mut Place| {
         if let Some(c) = &mut p.color {
             *c = named(c, &meant, "text");
@@ -431,6 +451,15 @@ mod tests {
         near(&r.decor[0].colors[1], "F5C531");
         assert!(r.decor[0].names.is_empty());
         near(&r.decor[1].colors[1], "F5C531");
+        // The garland on the red page has no red.
+        let mut red = r.clone();
+        red.back.insert("title".into(), Back::One("accent2".into()));
+        let mut on_title = garland(&["accent2", "accent3"]);
+        on_title.on = vec!["title".into()];
+        red.decor = vec![on_title];
+        settle(&mut red, false);
+        assert_eq!(red.decor[0].colors.len(), 1);
+        near(&red.decor[0].colors[0], "F5C531");
         let Back::One(back) = &r.back["title"] else {
             panic!()
         };

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use ed_ai_client::{ApiKey, Error, KeyNeed, ModelInfo, Provider, Wish, web_offer};
 use ed_ai_tools::{PdfRequest, Selection, WordSelection};
-use ed_grid::{SheetEvent, SheetView};
+use ed_grid::{SheetEvent, SheetView, timed};
 use ed_store::Store;
 use ed_ui::ai_limits::LimitsState;
 use ed_ui::ai_more::AiPage;
@@ -38,7 +38,8 @@ use super::web;
 use crate::deck::SlidesView;
 use crate::files::window::Files;
 use crate::pdf_view::PdfView;
-use crate::view::{DocumentView, ProposalAsk};
+use crate::proposed::ProposalAsk;
+use crate::view::DocumentView;
 use crate::wanted::WantPicture;
 use ed_model::suggest::Suggestions;
 use ed_slides::template::Recipe;
@@ -148,6 +149,8 @@ pub struct Assistant {
     /// The cards the page was asked to show, and the changes the document
     /// had then.
     word_shown: (Vec<u64>, u64),
+    sheet_shown: (Vec<u64>, u64),
+    slides_shown: (Vec<u64>, u64),
     slides_seen: u64,
     /// The spreadsheet's file, so its chats are linked to it.
     sheet_path: Option<String>,
@@ -199,6 +202,14 @@ impl Assistant {
             cx.subscribe(&sheet, |this, _, event: &SheetEvent, cx| {
                 if *event == SheetEvent::Changed {
                     this.sheet_changed(cx);
+                }
+            }),
+            cx.subscribe_in(&deck, window, |this, _, ask: &ProposalAsk, window, cx| {
+                this.on_page_ask(*ask, window, cx)
+            }),
+            cx.subscribe_in(&sheet, window, |this, _, event: &SheetEvent, window, cx| {
+                if let SheetEvent::Proposal(ask) = event {
+                    this.on_page_ask(*ask, window, cx);
                 }
             }),
             cx.subscribe_in(&sheet, window, |this, _, _: &WantPicture, window, cx| {
@@ -253,6 +264,8 @@ impl Assistant {
             pdf: Slot::new(Kind::Pdf),
             word_seen: 0,
             word_shown: Default::default(),
+            sheet_shown: Default::default(),
+            slides_shown: Default::default(),
             slides_seen: 0,
             sheet_path: None,
             offer: None,
@@ -947,7 +960,10 @@ impl Assistant {
     fn show_card(&mut self, card: u64, window: &mut Window, cx: &mut Context<Self>) {
         match self.kind {
             Kind::Excel => {
-                if let Some((sheet, rect)) = self.excel.convo.review.area(card) {
+                let shown = self
+                    .sheet
+                    .update(cx, |view, cx| view.go_to_proposal(card, cx));
+                if let Some((sheet, rect)) = self.excel.convo.review.area(card).filter(|_| !shown) {
                     self.sheet.update(cx, |view, cx| {
                         if sheet < view.book().sheet_count() {
                             view.set_sheet(sheet, cx);
@@ -968,6 +984,9 @@ impl Assistant {
             Kind::Presentation => {
                 let places = self.slides.convo.slides_review.places(card);
                 self.deck.update(cx, |view, cx| {
+                    if view.show_proposal(card, cx) {
+                        return true;
+                    }
                     places.into_iter().any(|s| view.show_slide(s, window, cx))
                 });
             }
@@ -999,12 +1018,12 @@ impl Assistant {
 
     /// What the user did with a proposal on the page, not in the chat.
     fn on_page_ask(&mut self, ask: ProposalAsk, window: &mut Window, cx: &mut Context<Self>) {
-        if self.kind != Kind::Word {
+        if !matches!(self.kind, Kind::Word | Kind::Excel | Kind::Presentation) {
             return;
         }
         match ask {
             ProposalAsk::Look(card) => {
-                self.word.convo.looked_at = Some(card);
+                self.slot().convo.looked_at = Some(card);
                 self.refresh(cx);
             }
             ProposalAsk::Accept(card) => self.on_chat(&ChatEvent::Accept(card), window, cx),
@@ -1038,11 +1057,32 @@ impl Assistant {
         }
         self.word_shown = now;
         let waiting = match self.document.read(cx).word() {
-            Some(e) => self.word.convo.word_review.waiting(e.doc()),
+            Some(e) => timed("word copy", || self.word.convo.word_review.waiting(e.doc())),
             None => None,
         };
         self.document
             .update(cx, |v, cx| v.set_proposals(waiting, cx));
+    }
+
+    /// The same for the sheet.
+    fn show_on_sheet(&mut self, cx: &mut Context<Self>) {
+        let open = self.excel.convo.review.open_cards();
+        let view = self.sheet.read(cx);
+        let shown = view.has_proposals();
+        if open.is_empty() && !shown {
+            self.sheet_shown = Default::default();
+            return;
+        }
+        let now = (open, view.book().version());
+        let stale = self.sheet.update(cx, |v, _| v.proposals_are_stale());
+        let same = now.0 == self.sheet_shown.0 && (shown || now.1 == self.sheet_shown.1);
+        if same && !stale {
+            return;
+        }
+        self.sheet_shown = now;
+        let book = self.sheet.read(cx).book();
+        let waiting = timed("second book", || self.excel.convo.review.waiting(book));
+        self.sheet.update(cx, |v, cx| v.set_proposals(waiting, cx));
     }
 
     fn slides_changed(&mut self, cx: &mut Context<Self>) {
@@ -1050,6 +1090,33 @@ impl Assistant {
         if now != self.slides_seen && self.check_pages(cx) {
             self.refresh(cx);
         }
+        self.show_on_slides(cx);
+    }
+
+    /// The same for the slides.
+    fn show_on_slides(&mut self, cx: &mut Context<Self>) {
+        let open = self.slides.convo.slides_review.open_cards();
+        let view = self.deck.read(cx);
+        let shown = view.has_proposals();
+        // What the mouse only tries out is over in a moment.
+        if view.editor().is_trial() {
+            return;
+        }
+        if open.is_empty() && !shown {
+            self.slides_shown = Default::default();
+            return;
+        }
+        let now = (open, view.editor().changes());
+        let stale = self.deck.update(cx, |v, _| v.proposals_are_stale());
+        let same = now.0 == self.slides_shown.0 && (shown || now.1 == self.slides_shown.1);
+        if same && !stale {
+            return;
+        }
+        self.slides_shown = now;
+        let pres = self.deck.read(cx).editor().presentation();
+        let review = &self.slides.convo.slides_review;
+        let waiting = timed("second slides", || review.waiting(pres));
+        self.deck.update(cx, |v, cx| v.set_proposals(waiting, cx));
     }
 
     fn slot_of(&mut self, kind: Kind) -> &mut Slot {
@@ -1590,6 +1657,8 @@ impl Assistant {
     /// Shows the current state in the chat panel and the grid.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.show_on_page(cx);
+        self.show_on_sheet(cx);
+        self.show_on_slides(cx);
         if self.polling_needed {
             self.polling_needed = false;
             self.start_polling(cx);
@@ -1662,11 +1731,12 @@ impl Assistant {
             chat.set_state(state, cx);
         });
         self.ai.update(cx, |ai, cx| ai.set_state(settings, cx));
-        let cells = self
-            .excel
-            .convo
-            .review
-            .pending_cells(self.sheet.read(cx).book());
+        // Without a second book the grid shows at least the new contents.
+        let view = self.sheet.read(cx);
+        let cells = match view.has_proposals() {
+            true => Vec::new(),
+            false => self.excel.convo.review.pending_cells(view.book()),
+        };
         self.sheet
             .update(cx, |view, cx| view.set_pending(cells, cx));
     }

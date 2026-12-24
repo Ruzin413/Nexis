@@ -102,11 +102,11 @@ in the test file, are not pressed.
   For Excel it makes tables with totals, pivot tables, dashboards, scenarios, goal seek,
   small charts in cells and the print setup. Tried: a wedding budget, a sales
   dashboard and a pivot table, all three right.
-- **Changes on the page (Word):** what the AI proposes stands in the text itself, new
-  words in purple, deleted ones struck through, with a tick and a cross beside each
-  change and a bar to go through them. Nothing of it is in the file before it is
-  accepted. Tried with a real model. Excel and PowerPoint still show it only in the
-  chat.
+- **Changes on the page:** what the AI proposes stands in the file's own window: in Word
+  new words in purple and deleted ones struck through, in Excel the new values on a
+  tint, in PowerPoint the slide as it would be. Beside each change a tick and a cross,
+  below a bar to go through them. Nothing of it is in the file before it is accepted.
+  Word was tried with a real model.
 - **Rules for the AI in each document,** written by the user and kept inside the file,
   also an `agent.md` in a folder and rules for all documents. Those of a stranger
   are used only after a yes.

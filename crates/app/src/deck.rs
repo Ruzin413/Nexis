@@ -69,6 +69,8 @@ mod outline_page;
 mod outside;
 mod panes;
 mod preview;
+mod proposals;
+pub use proposals::{DeckCard, DeckWaiting};
 mod reuse;
 mod review;
 mod sections;
@@ -279,6 +281,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     v.extend(thesaurus::key_bindings());
     v.extend(outline::key_bindings());
     v.extend(spelling::key_bindings());
+    v.extend(proposals::key_bindings());
     v
 }
 
@@ -506,6 +509,10 @@ pub struct SlidesView {
     table_pen: object_table::Pen,
     synonyms: gpui::WeakEntity<crate::view::spell_synonyms::ThesaurusPane>,
     table_gallery: object_table::Gallery,
+    /// What waits to be accepted, in a second editor.
+    proposed: Option<Box<proposals::Proposals>>,
+    /// The same while the slides are drawn from that one.
+    lent: Option<Box<proposals::Proposals>>,
 }
 
 fn new_shape(s: ed_ui::NewShape) -> NewShape {
@@ -596,6 +603,8 @@ impl SlidesView {
             table_pen: Default::default(),
             synonyms: gpui::WeakEntity::new_invalid(),
             table_gallery: Default::default(),
+            proposed: None,
+            lent: None,
         }
     }
 
@@ -629,6 +638,7 @@ impl SlidesView {
         self.review.reset();
         self.forget_ignored();
         self.editor.set_presentation(pres);
+        self.proposed = None;
         self.strip_scroll = 0.0;
         self.zoom = zoom::Zoom {
             ruler: self.zoom.ruler,
@@ -1362,6 +1372,10 @@ impl SlidesView {
         self.leave_outline();
         if at.x < g.strip {
             self.strip_active = true;
+            if self.press_proposed_strip(&g, at, cx) {
+                self.strip_active = false;
+                return;
+            }
             if self.press_section(&g, at, ev.click_count, window, cx) {
                 return;
             }
@@ -1379,7 +1393,8 @@ impl SlidesView {
             return;
         }
         self.strip_active = false;
-        if count == 0 {
+        // A slide that is only proposed can be looked at.
+        if count == 0 || self.is_viewing_proposed() {
             return;
         }
         if g.sheet.is_some() {
@@ -1857,10 +1872,13 @@ impl SlidesView {
         if let Some(s) = &mut self.sorter {
             s.scroll_by(dy, self.editor.slide_count());
         } else if p.x < self.geometry.map_or(STRIP, |g| g.strip) {
-            match self.outline {
-                Some(_) => self.scroll_outline(dy),
-                None => self.scroll_strip(dy),
+            if self.outline.is_some() {
+                self.scroll_outline(dy);
+            } else if !self.scroll_proposed_strip(dy) {
+                self.scroll_strip(dy);
             }
+        } else if self.is_viewing_proposed() {
+            return;
         } else if self.wheel_on_slide(ev, p) {
             window.notify_text_input_changed(&self.focus);
         } else {
@@ -1994,7 +2012,11 @@ impl SlidesView {
             };
             layers.open().push(Item::Rect {
                 rect: frame,
-                color: if i == cur { ACCENT } else { edge_color() },
+                color: match self.proposed_edge(i) {
+                    Some(color) => color,
+                    None if i == cur => ACCENT,
+                    None => edge_color(),
+                },
             });
             let at = Point::new(r.x, r.y);
             let mut list = self.editor.slide_list(i, g.thumb_scale, at, false);
@@ -2360,7 +2382,11 @@ impl Render for SlidesView {
         self.fit_notes(cx);
         self.mark_notes(cx);
         let canvas = div()
-            .key_context(self.keys(CONTEXT))
+            // One that is only proposed takes no keys.
+            .key_context(match self.is_viewing_proposed() {
+                true => "ProposedSlide",
+                false => self.keys(CONTEXT),
+            })
             .track_focus(&self.focus)
             .flex_1()
             .min_w_0()
@@ -2421,7 +2447,8 @@ impl Render for SlidesView {
             .child(SlidesElement { view: cx.entity() })
             .children(self.render_preview(window))
             .children(self.render_clip(window, cx))
-            .children(self.render_playing(window));
+            .children(self.render_playing(window))
+            .child(proposals::layer(cx.entity()));
         div()
             .key_context(self.keys(PAGE))
             .size_full()
@@ -2436,6 +2463,18 @@ impl Render for SlidesView {
             .on_action(cx.listener(Self::find_before))
             .on_action(cx.listener(Self::spelling_key))
             .on_action(cx.listener(Self::open_menu_key))
+            .on_action(cx.listener(|v, _: &proposals::NextProposal, w, cx| {
+                v.press_proposal(crate::proposed::Press::On, w, cx)
+            }))
+            .on_action(cx.listener(|v, _: &proposals::LastProposal, w, cx| {
+                v.press_proposal(crate::proposed::Press::Back, w, cx)
+            }))
+            .on_action(cx.listener(|v, _: &proposals::AcceptProposal, w, cx| {
+                v.press_proposal(crate::proposed::Press::Accept, w, cx)
+            }))
+            .on_action(cx.listener(|v, _: &proposals::RejectProposal, w, cx| {
+                v.press_proposal(crate::proposed::Press::Reject, w, cx)
+            }))
             .children(self.render_bar(cx))
             .child(
                 div()
@@ -2451,6 +2490,7 @@ impl Render for SlidesView {
                     .children(self.render_animations(cx))
                     .children(self.render_review(cx)),
             )
+            .children(self.render_proposals(cx))
             .children(self.render_numbers(cx))
             // The notes come back when the small sheet closes.
             .children(match self.numbers_open() {
@@ -2599,7 +2639,7 @@ impl Element for SlidesElement {
         let focused = self.view.read(cx).focus.is_focused(window);
         self.view.update(cx, |v, cx| {
             let before = v.view_state().zoom;
-            let layers = v.build(bounds, focused);
+            let layers = v.build_shown(bounds, focused);
             if v.view_state().zoom != before {
                 // The size is in the ribbon and below the slide, which are
                 // drawn already.
@@ -2620,12 +2660,15 @@ impl Element for SlidesElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let focus = self.view.read(cx).focus.clone();
-        window.handle_input(
-            &focus,
-            ElementInputHandler::new(bounds, self.view.clone()),
-            cx,
-        );
+        let v = self.view.read(cx);
+        let (focus, viewing) = (v.focus.clone(), v.is_viewing_proposed());
+        if !viewing {
+            window.handle_input(
+                &focus,
+                ElementInputHandler::new(bounds, self.view.clone()),
+                cx,
+            );
+        }
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             self.view.update(cx, |v, cx| v.paint(layers, window, cx));
         });

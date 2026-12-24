@@ -1153,9 +1153,10 @@ impl SheetView {
     }
 
     /// Everything the grid shows, in painting order.
-    fn grid_frame(&mut self, bounds: Bounds<Pixels>, window: &Window) -> Vec<Draw> {
+    pub(crate) fn grid_frame(&mut self, bounds: Bounds<Pixels>, window: &Window) -> Vec<Draw> {
         self.find_pages();
         let l = self.compute_layout(bounds, window);
+        self.find_tinted(&l);
         let mut d = Vec::new();
         rect_quad(&mut d, bounds, color(theme::SURFACE), bounds);
         match l.papers.is_some() {
@@ -1310,9 +1311,37 @@ impl SheetView {
             }
         }
 
+        for at in &self.tinted {
+            let Some(b) = l.cell_bounds(*at) else {
+                continue;
+            };
+            // A color of its own stays to be seen.
+            if self.fill_of(*at).is_none() {
+                rect_quad(d, b, color(theme::PENDING_FILL), clip);
+            }
+        }
+
         self.borders(l, d);
         self.cell_texts(l, window, d);
         self.pending_texts(l, window, d);
+        for at in &self.tinted {
+            let Some(b) = l.cell_bounds(*at) else {
+                continue;
+            };
+            let hair = px(1.);
+            let inner = Bounds::new(b.origin, size(b.size.width - hair, b.size.height - hair));
+            d.push(Draw::Quad(
+                quad(
+                    inner,
+                    px(0.),
+                    gpui::transparent_black(),
+                    hair,
+                    color(theme::PENDING_BORDER),
+                    BorderStyle::Dashed,
+                ),
+                clip,
+            ));
+        }
         self.page_marks(l, window, d);
 
         // The array that the active cell is part of.
@@ -1375,7 +1404,7 @@ impl SheetView {
     }
 
     /// The buttons in the grid that show, and where a click hits them.
-    fn find_buttons(&self, l: &Layout) -> Vec<(Button, Bounds<Pixels>)> {
+    pub(crate) fn find_buttons(&self, l: &Layout) -> Vec<(Button, Bounds<Pixels>)> {
         let mut out = Vec::new();
         if self.edit.is_some() {
             return out;
@@ -2511,7 +2540,7 @@ impl Element for GridElement {
         let draws = self.view.update(cx, |v, cx| {
             v.load_pictures(cx);
             v.load_background(cx);
-            v.grid_frame(bounds, window)
+            v.frame(bounds, window)
         });
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let borders = self.view.read(cx).layout.as_ref().map_or(Vec::new(), |l| {
@@ -2566,6 +2595,20 @@ impl Element for GridElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        // A sheet that is only proposed can be looked at and scrolled.
+        if self.view.read(cx).is_viewing_proposed() {
+            paint_draws(draws, window, cx);
+            let (view, hb) = (self.view.clone(), hitbox.clone());
+            window.on_mouse_event(move |e: &ScrollEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble && hb.is_hovered(window) {
+                    let delta = e.delta.pixel_delta(px(ROW_H));
+                    view.update(cx, |v, cx| {
+                        v.scroll_proposed(e.position, delta, e.modifiers.shift, cx)
+                    });
+                }
+            });
+            return;
+        }
         let focus = self.view.read(cx).focus.clone();
         window.handle_input(
             &focus,
