@@ -604,6 +604,16 @@ fn note_places(p: &Proposed<Workbook>, places: &mut Vec<(usize, Rect)>, moved: &
                 });
                 grow(*sheet, from.map_or(corner, Rect::cell));
             }
+            // The last one is the new one.
+            SheetOp::ChangeTables { sheet, tables, .. } => {
+                let r = tables.last().map(|t| Rect {
+                    top: t.range.top,
+                    left: t.range.left,
+                    bottom: t.range.bottom,
+                    right: t.range.right,
+                });
+                grow(*sheet, r.unwrap_or(corner));
+            }
             _ => {}
         }
     }

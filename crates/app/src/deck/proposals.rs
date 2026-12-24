@@ -133,6 +133,13 @@ impl SlidesView {
         let old = before.as_ref();
         let look = old.map_or(0, |p| p.look);
         let viewing = old.and_then(|p| p.viewing).filter(|id| new.contains(id));
+        // The slide shown would be gone: then the first new one is looked at.
+        let gone = self
+            .editor()
+            .current_slide()
+            .is_some_and(|id| pres.slide(id).is_none());
+        let first = pres.slide_ids().iter().copied().find(|id| new.contains(id));
+        let viewing = viewing.or(first.filter(|_| gone));
         let go_on = old.is_some_and(|p| p.go_on);
         // The same one, or the first of those after it that is left.
         let rest = old.map(|p| &p.cards[p.at.min(p.cards.len())..]);
