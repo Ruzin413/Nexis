@@ -3,6 +3,8 @@
 //! none of it; the editor shows a marked copy. Who keeps the proposals is
 //! the assistant, which hears here what the user wants with them.
 
+use std::time::Instant;
+
 use ed_editor::rich::{ProposalLook, ProposalSpot, Waiting};
 use ed_ui::icons::icon;
 use ed_ui::names::Named;
@@ -79,13 +81,19 @@ impl DocumentView {
         waiting: Option<(Waiting, Vec<(u64, String)>)>,
         cx: &mut Context<Self>,
     ) {
+        let timing = self.options.timing;
         let before = std::mem::take(&mut self.proposals);
         let Some(e) = self.word_mut() else { return };
         let Some((waiting, titles)) = waiting else {
             e.hide_proposals();
             return cx.notify();
         };
+        let start = Instant::now();
         e.show_proposals(waiting, crate::shaper);
+        if timing {
+            let ms = start.elapsed().as_secs_f64() * 1000.0;
+            eprintln!("proposals shown: {ms:.1} ms");
+        }
         let cards: Vec<_> = titles.into_iter().map(|(c, t)| (c, t.into())).collect();
         // The same one, or the first of those after it that is left.
         let rest = before.cards.get(before.at..).unwrap_or_default().iter();

@@ -207,10 +207,10 @@ pub fn settle(recipe: &mut Recipe, dark: bool) {
     // As they were meant, before they are moved apart.
     let mut meant: Set = clean(&recipe.colors[..1])[0].1;
     let first = &recipe.colors[0];
-    let given = match first.given.is_empty() || !comes_from(first, dark) {
-        true => first.accents.clone(),
-        // They were settled before.
-        false => first.given.clone(),
+    let again = !first.given.is_empty() && comes_from(first, dark);
+    let given = match again {
+        true => first.given.clone(),
+        false => first.accents.clone(),
     };
     let read_all: Vec<Rgb> = given.iter().filter_map(|a| read(a)).collect();
     if !read_all.is_empty() {
@@ -224,7 +224,11 @@ pub fn settle(recipe: &mut Recipe, dark: bool) {
     let now: Set = clean(&recipe.colors[..1])[0].1;
     recipe.colors[0].accents = now[4..10].iter().map(|a| write(*a)).collect();
     recipe.colors[0].given = given;
-    let bright = |text: &str| as_given(text, &meant, &now);
+    // A shade in a recipe that was settled before is one from then.
+    let bright = |text: &str| match again && text.contains(['~', '!']) {
+        true => text.to_owned(),
+        false => as_given(text, &meant, &now),
+    };
     for (page, back) in &mut recipe.back {
         let strong = matches!(page.as_str(), "title" | "section" | "closing" | "quote");
         let one = |c: &str| match strong {

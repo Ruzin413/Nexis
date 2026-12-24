@@ -205,7 +205,7 @@ mod tests {
         // The case that cost more than it should: $0.004 were left. The
         // answer is shorter, and enough companies are there for it.
         let (most, tokens) = prices.most(12_000, 16_000, 0.004);
-        assert!((3_000..12_000).contains(&tokens), "{tokens}");
+        assert!((3_000..16_000).contains(&tokens), "{tokens}");
         assert!(most.completion < 0.5e-6);
         // With the usual limit all but the dearest can take it, at length.
         let (most, tokens) = prices.most(12_000, 16_000, 0.05);

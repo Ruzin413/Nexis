@@ -361,6 +361,8 @@ fn step(body: &str, results: &[Value]) -> Step {
         template_from_a_sentence()
     } else if offers("design_document") && question(body).contains("design this") {
         document_steps(results)
+    } else if offers("insert_paragraphs") && question(body).contains("many changes") {
+        many_steps(results)
     } else if offers("insert_paragraphs") {
         word_steps(results)
     } else if offers("list_templates") && question(body).contains("wedding") {
@@ -488,6 +490,37 @@ fn document_steps(results: &[Value]) -> Vec<Step> {
         "I gave the document a theme, a cover page, a chart ",
         "and page numbers.",
     ]));
+    steps
+}
+
+/// Every kind of change of text, each as a card of its own.
+fn many_steps(results: &[Value]) -> Vec<Step> {
+    let mut steps = vec![Step::Tool("read_blocks", json!({}))];
+    let blocks = results.first().and_then(|r| r["blocks"].as_array());
+    let long = |b: &&Value| b["text"].as_str().is_some_and(|t| t.chars().count() > 40);
+    let long: Vec<&Value> = blocks.into_iter().flatten().filter(long).take(5).collect();
+    let [one, two, three, four, five] = long[..] else {
+        return steps;
+    };
+    let words = |b: &Value| b["text"].as_str().unwrap_or_default().to_owned();
+    let middle = |b: &Value| {
+        let all = words(b);
+        let mut all: Vec<&str> = all.split(' ').collect();
+        let at = all.len() / 2;
+        all[at] = "bright नयाँ";
+        all.join(" ")
+    };
+    steps.extend([
+        Step::Tool("replace_text", json!({"block": one["id"], "text": middle(one)})),
+        Step::Tool("format_text", json!({"blocks": [two["id"]], "bold": true})),
+        Step::Tool("delete_blocks", json!({"blocks": [three["id"]]})),
+        Step::Tool(
+            "insert_paragraphs",
+            json!({"after": four["id"], "paragraphs": [{"text": NEW_PARAGRAPH}, {"text": NEW_PARAGRAPH}]}),
+        ),
+        Step::Tool("replace_text", json!({"block": five["id"], "text": middle(five)})),
+        Step::Say(["I proposed several changes. ", "Each of them is in the text."]),
+    ]);
     steps
 }
 
