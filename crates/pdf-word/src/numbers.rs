@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use ed_model::doc::{AbstractNum, CharFormat, Level, Num, NumFormat, Numbering, ParaFormat};
+use ed_model::doc::{
+    AbstractNum, CharFormat, LabelEnd, Level, Num, NumFormat, Numbering, ParaFormat,
+};
 
 use crate::build::twips;
 use crate::lists::Mark;
@@ -85,12 +87,25 @@ impl Lists {
             if let Kind::Number { last, .. } = &mut open.kind {
                 *last += 1;
             }
-            return Some(Place {
+            // A single line does not show whether its label hangs: when the
+            // next one says that it does not, that goes for all.
+            let hangs_not = para.lines.len() > 1 && first > -80 && open.first <= -80;
+            if hangs_not {
+                (open.left, open.first) = (left, first);
+            }
+            let own = Place {
                 num: open.num,
                 level: open.level,
                 left: open.left,
                 first: open.first,
-            });
+            };
+            if hangs_not && let Some(list) = self.numbering.abstracts.get_mut(&own.num) {
+                let level = &mut list.levels[usize::from(own.level)];
+                level.end = LabelEnd::Space;
+                level.para.indent_left = Some(left);
+                level.para.indent_first = Some(first);
+            }
+            return Some(own);
         }
         let kind = match &label.mark {
             Mark::Bullet(c) => {
@@ -143,6 +158,10 @@ impl Lists {
             ..ParaFormat::default()
         };
         made.chars = chars;
+        // Behind a label that does not hang the text goes on as it does here.
+        if first > -80 {
+            made.end = LabelEnd::Space;
+        }
         let num = match self.open.last().map(|open| open.num) {
             // The same list goes on with another level, unless it has one of
             // another kind already.

@@ -24,7 +24,7 @@ use super::markup::{self, with_property};
 use super::table_design::{TableDesign, TablePart, prefix};
 use super::{DocEditor, Selection};
 
-const CELL_ORDER: [&str; 12] = [
+pub(super) const CELL_ORDER: [&str; 12] = [
     "cnfStyle",
     "tcW",
     "gridSpan",
@@ -38,7 +38,7 @@ const CELL_ORDER: [&str; 12] = [
     "tcFitText",
     "vAlign",
 ];
-const TABLE_ORDER: [&str; 15] = [
+pub(super) const TABLE_ORDER: [&str; 15] = [
     "tblStyle",
     "tblpPr",
     "tblOverlap",

@@ -418,6 +418,29 @@ fn places(e: &mut Ed) -> Vec<String> {
     out
 }
 
+/// A row that went to the next page because the first line of a centered cell
+/// did not fit comes back when more text moves that line up.
+#[test]
+fn a_row_comes_back_when_its_first_lines_fit() {
+    let mut e = with_table(12, 3);
+    choose(&mut e, (5, 0), (8, 1));
+    e.set_cell_align(VAlign::Middle);
+    let mut split = Vec::new();
+    for (r, c, words) in [(0, 0, 0), (0, 0, 68), (7, 0, 138), (7, 1, 3)] {
+        let p = at(&mut e, r, c);
+        e.select_range(p, p);
+        match words {
+            0 => e.newline(),
+            n => e.type_text(&"शब्द word ".repeat(n)),
+        }
+        e.display_list();
+        let mut new = editor(e.doc().clone());
+        assert_eq!(places(&mut e), places(&mut new));
+        split.push(places(&mut e).iter().any(|p| p.contains(" true [")));
+    }
+    assert_eq!(split, [false, false, false, true]);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
     /// Typing looks only at the row typed in; everything must be where a

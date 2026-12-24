@@ -103,6 +103,8 @@ Windows or Office, the registry included, not even for a minute.
   real screen: smoothness, time per key as seen. It starts when nobody touched
   the PC for two minutes, and ends at once when somebody does (exit code 5).
 - Start no window in any other way: it would jump in front of the user's work.
+  That holds for `nexis.exe` too: `--export=OUT` (with the equals sign) shows no
+  window, a wrong option shows a message box in versions before 24 December.
 
 ## Code
 

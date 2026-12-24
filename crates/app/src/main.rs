@@ -19,6 +19,7 @@ mod options;
 mod paint;
 mod pdf_export;
 mod pdf_view;
+mod pdf_word;
 mod pictures;
 mod preferences;
 mod print;

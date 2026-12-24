@@ -4,21 +4,30 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use ed_model::doc::{
-    self, Block, BlockId, Cell, CharFormat, Color, Columns, Container, Doc, FontRef, HeaderKind,
-    HeaderPages, HeaderPlace, Image, LineSpacing, Link, Media, PageField, PageSetup, ParaFormat,
-    Paragraph, RichText, Row, SectionStart, Style as DocStyle, StyleKind, TabAlign, TabLeader,
-    TabStop, Table, Underline, VMerge, VerticalAlign,
+    self, Anchor, Block, BlockId, BorderLine, BorderSide, BoxId, Cell, CharFormat, Color, Columns,
+    Container, Doc, FontRef, FromX, FromY, HeaderKind, HeaderPages, HeaderPlace, Image, Inline,
+    LineSpacing, Link, Media, NOTE_NUMBER, NoteId, NoteKind, Opaque, PageBorder, PageField,
+    PageSetup, ParaBorders, ParaFormat, Paragraph, Place, Placement, RichText, Row, SectionStart,
+    Shape, ShapeFill, ShapeLine, Style as DocStyle, StyleKind, TabAlign, TabLeader, TabStop, Table,
+    Underline, VMerge, VerticalAlign, Wrap,
 };
 
+use crate::flow::Pitches;
 use crate::flow::{Item, Placed, Section, cell_paragraphs};
-use crate::fonts::{highlight, measures};
-use crate::layout::{Line, Table as FoundTable};
+use crate::fonts::{Cut, Rulers, cut_of, highlight, is_readable, marker_behind, measures};
+use crate::layout::{Boxed, Float, Line, MARGIN, Table as FoundTable, Thing};
+use crate::notes::{Label, Notes};
 use crate::numbers::Lists;
-use crate::page::{Extras, Look, Shown};
-use crate::para::{Align, Para};
-use crate::repeat::{Counted, Headers, Repeated, split};
-use crate::styles::{Role, Style, Styles, extra, is_complex, spacing_of};
+use crate::page::{Extras, Inset, Look, Rule, Shown};
+use crate::para::{Align, Para, paragraphs};
+use crate::repeat::{Counted, Headers, Repeated, Splitter};
+use crate::styles::{Role, Style, Styles, extra, is_complex, spacing_of, squeezed};
 use crate::text::{Bit, Text, Words};
+use crate::wrap;
+use ed_model::doc::LINE_BREAK;
+
+/// [`ed_model::doc::COLUMN_BREAK`] as text.
+const COLUMN_BREAK_TEXT: &str = "\u{E}";
 
 /// Where a link leads.
 #[derive(Clone, Debug, PartialEq)]
@@ -36,8 +45,13 @@ pub struct Input {
     pub targets: Vec<Target>,
     pub media: BTreeMap<String, Media>,
     pub words: Words,
-    pub pages: usize,
     pub properties: doc::Properties,
+    pub notes: Notes,
+    /// The colour of the pages.
+    pub background: Option<u32>,
+    /// How much further apart the letters of some fonts stand, in twips.
+    pub fits: BTreeMap<Cut, i16>,
+    pub rulers: Option<Rulers>,
 }
 
 pub fn twips(points: f32) -> i32 {
@@ -66,7 +80,9 @@ fn style_id(role: Role) -> String {
     match role {
         Role::Body => "Normal".into(),
         Role::Title => "Title".into(),
+        Role::Subtitle => "Subtitle".into(),
         Role::Heading(level) => format!("Heading{level}"),
+        Role::Note => "FootnoteText".into(),
     }
 }
 
@@ -84,9 +100,24 @@ struct Builder {
     pending: Option<Paragraph>,
     /// The last block, and whether it is a paragraph.
     last: Option<(BlockId, bool)>,
+    /// What each note is called by.
+    notes: Vec<(NoteId, Label)>,
+    /// Objects on a page lie in the order in which they came.
+    order: u32,
+    fits: BTreeMap<Cut, i16>,
+    rulers: Option<Rulers>,
+    /// What the paragraph that is being made adds to that, for as many lines as
+    /// it had.
+    more: i32,
+    /// Where the text of a page ends.
+    lowest: f32,
+    /// The colour behind the text that is being made.
+    background: u32,
+    /// The levels of the lines of a table of contents.
+    contents: Vec<Option<u8>>,
 }
 
-pub fn build(input: Input) -> Result<Doc, doc::DocError> {
+pub fn build(mut input: Input) -> Result<Doc, doc::DocError> {
     let mut names: HashMap<usize, String> = HashMap::new();
     let mut anchors: HashMap<usize, Vec<String>> = HashMap::new();
     for (index, target) in input.targets.iter().enumerate() {
@@ -105,10 +136,32 @@ pub fn build(input: Input) -> Result<Doc, doc::DocError> {
         names.insert(index, name);
     }
 
+    let note_paras = note_paragraphs(&input.notes, &input.sections);
+    let mut styles = input.styles;
+    if !note_paras.is_empty() {
+        let all: Vec<Para> = note_paras.iter().flatten().cloned().collect();
+        styles.add_note(&all);
+    }
+    let ids = input.notes.all.iter().zip(1..);
+    let ids = ids.map(|(note, id)| {
+        let kind = note.kind;
+        (NoteId { kind, id }, note.label.clone())
+    });
     let mut builder = Builder {
+        notes: ids.collect(),
+        order: 0,
+        contents: contents(&input.placed, &styles.roles),
+        background: input.background.unwrap_or(0xFF_FFFF),
+        fits: input.fits,
+        rulers: input.rulers,
+        more: 0,
+        lowest: input
+            .sections
+            .first()
+            .map_or(792.0, |section| section.frame.bottom),
         doc: Doc::default(),
         link_look: link_look(&input.placed),
-        styles: input.styles,
+        styles,
         targets: input.targets,
         words: input.words,
         lists: Lists::default(),
@@ -119,8 +172,12 @@ pub fn build(input: Input) -> Result<Doc, doc::DocError> {
     builder.doc.media = input.media;
     builder.doc.properties = input.properties;
     builder.add_styles();
-    let pages = setups(&input.sections, &input.headers);
+    let (pages, missing) = setups(&input.sections, &input.placed, &input.headers);
+    tighten(&mut input.placed, &input.sections, &missing);
     builder.body(&input.placed, &pages, &anchors)?;
+    builder.doc.page.background = input.background;
+    builder.add_notes(&note_paras)?;
+    builder.doc.note_numbers = input.notes.setup.clone();
     let sections = builder.doc.sections();
     let first = sections.first().copied().unwrap_or(doc::Section::Last);
     for (kind, headers) in [HeaderKind::Header, HeaderKind::Footer]
@@ -144,7 +201,7 @@ pub fn build(input: Input) -> Result<Doc, doc::DocError> {
         for (which, repeated) in all {
             if let Some(repeated) = repeated {
                 let place = HeaderPlace::new(first, kind, which);
-                builder.header(place, repeated, headers.offset, input.pages, sides)?;
+                builder.header(place, repeated, sides)?;
             }
         }
     }
@@ -153,8 +210,52 @@ pub fn build(input: Input) -> Result<Doc, doc::DocError> {
     Ok(doc)
 }
 
-/// The page of each section.
-fn setups(sections: &[Section], [header, footer]: &[Headers; 2]) -> Vec<PageSetup> {
+/// The paragraphs of each note, which may go on over a page.
+fn note_paragraphs(notes: &Notes, sections: &[Section]) -> Vec<Vec<Para>> {
+    let sides = sections.first().map_or((72.0, 540.0), |section| {
+        (section.frame.left, section.frame.right)
+    });
+    let pages = notes.all.iter().flat_map(|note| &note.pages);
+    let pitches = Pitches::of(pages.map(Vec::as_slice));
+    let of = |note: &crate::notes::Note| {
+        let mut out: Vec<Para> = Vec::new();
+        for lines in &note.pages {
+            // Those below a column are as wide as it is.
+            let start = lines.iter().map(|line| line.x0).fold(f32::MAX, f32::min);
+            let end = lines.iter().map(|line| line.x1).fold(f32::MIN, f32::max);
+            let columns = sections.iter().flat_map(|section| &section.columns);
+            let mut own = columns.filter(|column| {
+                column.1 - column.0 < (sides.1 - sides.0) * 0.7
+                    && (-2.0..24.0).contains(&(start - column.0))
+                    && end < column.1 + 4.0
+            });
+            let sides = own.next().copied().unwrap_or(sides);
+            for para in paragraphs(lines.clone(), sides, &pitches) {
+                match out.last_mut() {
+                    Some(last) if last.goes_on_with(&para) => last.add(para),
+                    _ => out.push(para),
+                }
+            }
+        }
+        out
+    };
+    notes.all.iter().map(of).collect()
+}
+
+/// The page of each section, and how much room is still missing on its pages.
+fn setups(
+    sections: &[Section],
+    placed: &[Placed],
+    [header, footer]: &[Headers; 2],
+) -> (Vec<PageSetup>, Vec<f32>) {
+    let needs = slack(sections, placed);
+    let mut slack = needs.clone();
+    // Not into the footer.
+    for (own, section) in slack.iter_mut().zip(sections) {
+        let line = footer.usual.as_ref().and_then(|own| own.lines.first());
+        let end = line.map_or(section.frame.height - 18.0, |line| line.y - line.size * 1.3);
+        *own = own.min(end - section.frame.bottom).max(0.0);
+    }
     let has_first = header.first.is_some() || footer.first.is_some();
     let has_even = header.even.is_some() || footer.even.is_some();
     let mut out: Vec<PageSetup> = sections
@@ -208,7 +309,7 @@ fn setups(sections: &[Section], [header, footer]: &[Headers; 2]) -> Vec<PageSetu
                 landscape: frame.width > frame.height,
                 top: twips(frame.top),
                 right: twips(frame.width - frame.right).max(0),
-                bottom: twips(frame.height - frame.bottom),
+                bottom: twips(frame.height - frame.bottom - slack[index]),
                 left: twips(frame.left).max(0),
                 header: edge(header.usual.as_ref(), true)
                     .unwrap_or(base.header)
@@ -231,16 +332,24 @@ fn setups(sections: &[Section], [header, footer]: &[Headers; 2]) -> Vec<PageSetu
             } else {
                 footer.offset
             };
+            let is_front = !sections[..=index].iter().any(|section| section.restarts);
+            if is_front && (header.is_roman || footer.is_roman) {
+                page.number_format = doc::PageNumbers::LowerRoman;
+            }
             page.first_number = u32::try_from(offset + 1)
                 .ok()
                 .filter(|n| index == 0 && *n != 1);
+            if section.restarts {
+                page.first_number = Some(1);
+            }
             if page.is_valid() { page } else { base }
         })
         .collect();
     if out.is_empty() {
         out.push(PageSetup::a4());
     }
-    out
+    let missing = needs.iter().zip(&slack).map(|(need, own)| need - own);
+    (out, missing.collect())
 }
 
 /// How most links look: their colour, and whether they have a line below.
@@ -270,19 +379,23 @@ impl Builder {
             ..ParaFormat::default()
         };
         normal.chars = style_chars(&body, None);
+        let fit = self.fit(&body.look);
+        normal.chars.spacing = (fit != 0).then_some(model_spacing(fit));
         self.doc.styles.insert(normal.id.clone(), normal);
         let id = "DefaultParagraphFont";
         let mut font = DocStyle::new(id, "Default Paragraph Font", StyleKind::Character);
         font.is_default = true;
         self.doc.styles.insert(id.into(), font);
 
-        let mut roles: Vec<Role> = vec![Role::Title];
+        self.add_note_styles(&body, id);
+        let mut roles: Vec<Role> = vec![Role::Title, Role::Subtitle];
         roles.extend((1..=9).map(Role::Heading));
         for role in roles {
             let name = match role {
                 Role::Title => "title".to_string(),
+                Role::Subtitle => "subtitle".to_string(),
                 Role::Heading(level) => format!("heading {level}"),
-                Role::Body => continue,
+                Role::Body | Role::Note => continue,
             };
             let Some(mut style) = self.doc.builtin_style(&name) else {
                 continue;
@@ -306,10 +419,25 @@ impl Builder {
                     .then_some(LineSpacing::Auto(own.spacing)),
                 align: (own.align != Align::Left).then(|| align(own.align)),
                 outline: style.para.outline,
+                keep_next: matches!(role, Role::Heading(_)).then_some(true),
+                keep_lines: matches!(role, Role::Heading(_)).then_some(true),
                 ..ParaFormat::default()
             };
             style.chars = style_chars(own, Some(&body));
+            style.chars.spacing = Some(self.fit(&own.look))
+                .filter(|own| *own != fit)
+                .map(model_spacing);
             self.doc.styles.insert(style.id.clone(), style);
+        }
+        let mut levels: Vec<u8> = self.contents.iter().flatten().copied().collect();
+        levels.sort_unstable();
+        levels.dedup();
+        for level in levels {
+            // As the text, for each line says where it is.
+            let id = format!("TOC{level}");
+            let mut style = DocStyle::new(&id, &format!("toc {level}"), StyleKind::Paragraph);
+            style.based_on = Some("Normal".into());
+            self.doc.styles.insert(id, style);
         }
         if let Some((color, is_underlined)) = self.link_look {
             let mut link = DocStyle::new("Hyperlink", "Hyperlink", StyleKind::Character);
@@ -320,12 +448,315 @@ impl Builder {
         }
     }
 
+    fn add_note_styles(&mut self, body: &Style, base: &str) {
+        let Some(note) = self.styles.of.get(&Role::Note).cloned() else {
+            return;
+        };
+        let kinds = [
+            (NoteKind::Footnote, "Footnote", "footnote"),
+            (NoteKind::Endnote, "Endnote", "endnote"),
+        ];
+        for (kind, id, name) in kinds {
+            if !self.notes.iter().any(|(note, _)| note.kind == kind) {
+                continue;
+            }
+            let (text, number) = (format!("{id}Text"), format!("{id}Reference"));
+            let mut style = DocStyle::new(&text, &format!("{name} text"), StyleKind::Paragraph);
+            style.based_on = Some("Normal".into());
+            style.para = ParaFormat {
+                space_after: Some(0),
+                line_spacing: Some(LineSpacing::Auto(note.spacing)),
+                ..ParaFormat::default()
+            };
+            style.chars = style_chars(&note, Some(body));
+            let fit = self.fit(&note.look);
+            style.chars.spacing = Some(fit)
+                .filter(|own| *own != self.fit(&body.look))
+                .map(model_spacing);
+            self.doc.styles.insert(text, style);
+            let mut style =
+                DocStyle::new(&number, &format!("{name} reference"), StyleKind::Character);
+            style.based_on = Some(base.into());
+            style.chars.vertical = Some(VerticalAlign::Superscript);
+            self.doc.styles.insert(number, style);
+        }
+    }
+
+    /// The number or sign of note `index`, in the text or in the note.
+    fn note_mark(&self, index: usize, is_in_note: bool) -> Option<(Inline, CharFormat)> {
+        let (id, label) = self.notes.get(index)?;
+        let name = match id.kind {
+            NoteKind::Footnote => "Footnote",
+            NoteKind::Endnote => "Endnote",
+        };
+        let chars = CharFormat {
+            style: Some(format!("{name}Reference")),
+            ..CharFormat::default()
+        };
+        let object = if is_in_note {
+            Inline::Opaque(Opaque {
+                kind: NOTE_NUMBER.into(),
+                text: String::new(),
+                raw: "".into(),
+            })
+        } else if label.is_sign() {
+            // Word takes the rest of the run for the mark.
+            let raw = format!(
+                "<w:r><w:rPr><w:rStyle w:val=\"{name}Reference\"/></w:rPr>\
+                 <w:{}Reference w:customMarkFollows=\"1\" w:id=\"{}\"/><w:t>{}</w:t></w:r>",
+                name.to_lowercase(),
+                id.id,
+                label.text
+            );
+            Inline::Opaque(Opaque {
+                kind: name.to_lowercase(),
+                text: label.text.clone(),
+                raw: raw.into(),
+            })
+        } else {
+            Anchor::Note(*id).inline()
+        };
+        Some((object, chars))
+    }
+
+    fn add_notes(&mut self, notes: &[Vec<Para>]) -> Result<(), doc::DocError> {
+        for (index, paras) in notes.iter().enumerate() {
+            let Some((id, label)) = self.notes.get(index).cloned() else {
+                break;
+            };
+            let mark = if label.is_sign() {
+                let chars = self.note_mark(index, true).map(|mark| mark.1);
+                let mut text = RichText::default();
+                text.push_str(&label.text, chars.unwrap_or_default());
+                text
+            } else {
+                let mut text = RichText::default();
+                if let Some((object, chars)) = self.note_mark(index, true) {
+                    text.push_object(object, chars);
+                }
+                text
+            };
+            let mut start = Some(mark);
+            for (at, para) in paras.iter().enumerate() {
+                let sides = (0.0, 0.0);
+                let (own, mut format) = self.para(para, Role::Note, paras.get(at + 1), sides);
+                if id.kind == NoteKind::Endnote {
+                    format.style = Some("EndnoteText".into());
+                }
+                // Tabs and indents were measured from the number.
+                (format.tabs, format.indent_right) = (None, None);
+                let mut text = start.take().unwrap_or_default();
+                if at == 0 {
+                    text.push_str(" ", CharFormat::default());
+                }
+                text.append(own);
+                self.append(Container::Note(id), text, format)?;
+            }
+            if let Some(text) = start {
+                let format = ParaFormat {
+                    style: Some("FootnoteText".into()),
+                    ..ParaFormat::default()
+                };
+                self.append(Container::Note(id), text, format)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The code of the field that a table of contents is, if it starts here.
+    fn contents_start(&self, index: usize) -> Option<String> {
+        self.contents[index]?;
+        let above = index.checked_sub(1).and_then(|above| self.contents[above]);
+        let all = self.contents[index..].iter().map_while(|level| *level);
+        let most = all.max().unwrap_or(3).max(3);
+        above
+            .is_none()
+            .then(|| format!("TOC \\o \"1-{most}\" \\h \\z \\u"))
+    }
+
+    /// The style and the end of the lines of a table of contents.
+    fn mark_contents(&self, index: usize, text: &mut RichText, format: &mut ParaFormat) {
+        let Some(level) = self.contents[index] else {
+            return;
+        };
+        format.style = Some(format!("TOC{level}"));
+        if self.contents.get(index + 1).copied().flatten().is_none() {
+            text.push_object(Inline::field_end(), CharFormat::default());
+        }
+    }
+
+    /// Pictures and boxes that belong to the lines of a paragraph.
+    fn floats(
+        &mut self,
+        text: &mut RichText,
+        para: &Para,
+        sides: (f32, f32),
+    ) -> Result<(), doc::DocError> {
+        let floats: Vec<&Float> = para.lines.iter().flat_map(|line| &line.floats).collect();
+        if floats.is_empty() {
+            return Ok(());
+        }
+        let top = Item::Para(para.clone()).top();
+        self.place_floats(text, floats, top, sides)
+    }
+
+    fn place_floats(
+        &mut self,
+        text: &mut RichText,
+        floats: Vec<&Float>,
+        top: f32,
+        sides: (f32, f32),
+    ) -> Result<(), doc::DocError> {
+        for float in floats {
+            let area = float.thing.area();
+            self.order += 1;
+            let placement = Placement {
+                wrap: if float.is_behind {
+                    Wrap::Behind
+                } else {
+                    Wrap::Square
+                },
+                x: Place::At(emu(area.x0 - sides.0)),
+                y: Place::At(emu(area.y0 - top)),
+                order: self.order * 1024,
+                ..Placement::default()
+            };
+            let placement = if float.on_page {
+                Placement {
+                    wrap: if float.is_behind {
+                        Wrap::Behind
+                    } else {
+                        Wrap::Front
+                    },
+                    from_x: FromX::Page,
+                    x: Place::At(emu(area.x0)),
+                    from_y: FromY::Page,
+                    y: Place::At(emu(area.y0)),
+                    ..placement
+                }
+            } else {
+                placement
+            };
+            let object = match &float.thing {
+                Thing::Shown(shown) => {
+                    let known = shown.picture.clone();
+                    let Some(media) = known.filter(|key| self.doc.media.contains_key(key)) else {
+                        continue;
+                    };
+                    doc::Inline::Image(Image {
+                        media,
+                        width: emu(area.width()),
+                        height: emu(area.height()),
+                        placement: Some(placement),
+                        description: doc::clean_text(&shown.text),
+                        ..Image::default()
+                    })
+                }
+                Thing::Boxed(boxed) => self.text_box(boxed, placement)?,
+                Thing::Table(table) => self.table_box(table, placement)?,
+            };
+            text.push_object(object, CharFormat::default());
+        }
+        Ok(())
+    }
+
+    /// A table that text goes around, in a box without a frame.
+    fn table_box(
+        &mut self,
+        table: &FoundTable,
+        placement: Placement,
+    ) -> Result<Inline, doc::DocError> {
+        let area = table.grid.area();
+        let id: BoxId = self.doc.new_box_id();
+        self.table(table, (area.x0, area.x1), Container::Box(id))?;
+        // A box ends with a paragraph, whatever is above it.
+        let last = ParaFormat {
+            space_after: Some(0),
+            line_spacing: Some(LineSpacing::Exact(20)),
+            ..ParaFormat::default()
+        };
+        self.append(Container::Box(id), RichText::default(), last)?;
+        Ok(Inline::Shape(Shape {
+            width: emu(area.width() + 1.0),
+            height: emu((area.height() + 2.0).min(self.lowest - area.y0).max(20.0)),
+            placement: Some(placement),
+            fill: ShapeFill::None,
+            line: None,
+            text: Some(id),
+            insets: [0; 4],
+            ..Shape::default()
+        }))
+    }
+
+    fn text_box(&mut self, boxed: &Boxed, placement: Placement) -> Result<Inline, doc::DocError> {
+        let area = boxed.area;
+        let id: BoxId = self.doc.new_box_id();
+        let paras = cell_paragraphs(&boxed.lines, boxed.inner, MARGIN);
+        let room: [f32; 4] = if boxed.line.is_some() {
+            [7.2, 3.6, 7.2, 3.6]
+        } else {
+            [0.0; 4]
+        };
+        let insets = room.map(emu);
+        let body = self.styles.of[&Role::Body].clone();
+        let outside = std::mem::replace(&mut self.background, boxed.fill.unwrap_or(0xFF_FFFF));
+        for (index, para) in paras.iter().enumerate() {
+            let sides = (boxed.inner.x0 + room[0], boxed.inner.x1 - room[2]);
+            let (text, mut format) = self.para(para, Role::Body, paras.get(index + 1), sides);
+            if index + 1 == paras.len() {
+                format.space_after = tight(&body).space_after;
+            }
+            // The insets are not the ones of cells.
+            format.indent_left = format.indent_left.filter(|left| left.abs() > 60);
+            if boxed.turn != 0 {
+                format.line_spacing = Some(LineSpacing::Auto(240));
+            }
+            self.append(Container::Box(id), text, format)?;
+        }
+        self.background = outside;
+        Ok(Inline::Shape(Shape {
+            width: emu(area.width()),
+            height: emu(area.height()),
+            placement: Some(placement),
+            fill: match boxed.fill {
+                Some(color) => ShapeFill::Solid(Color::Rgb(color)),
+                None => ShapeFill::None,
+            },
+            line: boxed.line.map(|(width, color)| ShapeLine {
+                color: Color::Rgb(color),
+                width: emu(width.max(0.25)),
+                ..ShapeLine::default()
+            }),
+            rotation: i32::from(boxed.turn).rem_euclid(360) * 60_000,
+            text: Some(id),
+            insets,
+            ..Shape::default()
+        }))
+    }
+
     /// What `bit` has beside its style.
     fn chars(&self, bit: &Bit, style: &Style) -> CharFormat {
         let (look, extras) = (&*bit.look, &bit.extras);
         let mut out = look_chars(look, style, &bit.text);
         self.extras(&mut out, extras, look, style);
+        if bit.text.chars().any(is_complex) {
+            // Else Word takes the font for Latin letters, and for what that
+            // one lacks a font of its own choice.
+            out.complex = Some(true);
+        }
+        if !bit.text.trim().is_empty() {
+            let is_other = bit.text.chars().any(is_complex);
+            let own = if is_other { 0 } else { self.fit(look) };
+            let own = own + i32::from(extras.spacing) + self.more;
+            let own = Some(own).filter(|own| *own != self.fit(&style.look));
+            out.spacing = own.map(model_spacing);
+        }
         out
+    }
+
+    /// The room between letters that a font needs, in twips.
+    fn fit(&self, look: &Look) -> i32 {
+        self.fits.get(&cut_of(look)).copied().map_or(0, i32::from)
     }
 
     fn extras(&self, out: &mut CharFormat, extras: &Extras, look: &Look, style: &Style) {
@@ -336,6 +767,12 @@ impl Builder {
             out.strike = Some(true);
         }
         out.highlight = extras.highlight.and_then(highlight);
+        // Light text on a dark area that this document does not have here.
+        if let Some(behind) = extras.behind.filter(|_| out.highlight.is_none())
+            && !is_readable(look.color, self.background)
+        {
+            out.highlight = Some(marker_behind(behind, look.color));
+        }
         if extras.rise != 0 {
             let is_raised = extras.rise > 0;
             out.vertical = Some(if is_raised {
@@ -365,6 +802,10 @@ impl Builder {
             }),
             None => None,
         };
+        if out.link.is_some() && look.color == 0 {
+            // As it is, whatever links look like elsewhere.
+            out.color = Some(Color::Rgb(0));
+        }
         if out.link.is_some() && self.link_look == Some((look.color, extras.underline)) {
             out.style = Some("Hyperlink".into());
             (out.color, out.underline) = (None, None);
@@ -383,20 +824,57 @@ impl Builder {
         for (index, own) in placed.iter().enumerate() {
             if index > 0 && own.section != placed[index - 1].section {
                 self.end_section(&pages[placed[index - 1].section])?;
-                above = None;
+                if pages[own.section].start != SectionStart::Continuous {
+                    above = None;
+                }
             }
             let is_new_page = index > 0
                 && own.section == placed[index - 1].section
                 && own.page > placed[index - 1].page
+                && (breaks_early(placed, index) || starts_page(placed, index) || [index - 1, index].into_iter().any(|at| {
+                    let own = &placed[at];
+                    matches!(&own.item, Item::Shown(shown) if fills_page(shown, pages[own.section]))
+                }));
+            // The column above ends though there was room.
+            let is_new_column = index > 0
+                && !is_new_page
+                && own.section == placed[index - 1].section
+                && own.page == placed[index - 1].page
+                && own.sides.0 > placed[index - 1].sides.1 - 1.0
                 && breaks_early(placed, index);
+            let start = match (is_new_page, is_new_column) {
+                (true, _) => "\u{C}",
+                (_, true) => COLUMN_BREAK_TEXT,
+                _ => "",
+            };
+            let is_new_page = is_new_page || is_new_column;
             match &own.item {
                 Item::Table(table) => {
+                    let gap = own.gap.filter(|_| !is_new_page);
+                    if let (Some(gap), Some(above)) = (gap, above) {
+                        let gap = gap - above.extra;
+                        if (gap - above.after).abs() > 0.8 {
+                            let after = Some(twips(gap.max(0.0)));
+                            self.change(|format| format.space_after = after);
+                        }
+                    }
                     self.flush()?;
+                    if self.last.is_some_and(|last| !last.1) && !is_new_page {
+                        // Two tables would become one.
+                        let format = ParaFormat {
+                            space_after: Some(0),
+                            line_spacing: Some(LineSpacing::Exact(
+                                twips(gap.unwrap_or(1.0)).clamp(20, 1440),
+                            )),
+                            ..ParaFormat::default()
+                        };
+                        self.append(Container::Body, RichText::default(), format)?;
+                    }
                     if is_new_page {
-                        let text = RichText::plain("\u{C}", CharFormat::default());
+                        let text = RichText::plain(start, CharFormat::default());
                         self.append(Container::Body, text, ParaFormat::default())?;
                     }
-                    let id = self.table(table, own.sides)?;
+                    let id = self.table(table, own.sides, Container::Body)?;
                     self.last = Some((id, false));
                     above = None;
                 }
@@ -411,7 +889,7 @@ impl Builder {
                         text.push_object(mark(&raw), CharFormat::default());
                     }
                     if is_new_page {
-                        text.push_str("\u{C}", CharFormat::default());
+                        text.push_str(start, CharFormat::default());
                     }
                     let format = match item {
                         Item::Para(para) => {
@@ -420,22 +898,85 @@ impl Builder {
                                 _ => None,
                             });
                             let role = self.styles.roles[index];
+                            self.floats(&mut text, para, own.sides)?;
+                            let outside = self.background;
+                            if let Some(fill) = band_behind(para) {
+                                self.background = fill;
+                            }
                             let (own_text, mut format) = self.para(para, role, next, own.sides);
+                            self.background = outside;
+                            if let Some(code) = self.contents_start(index) {
+                                text.push_object(Inline::field_start(&code), CharFormat::default());
+                            }
                             text.append(own_text);
+                            borders(&mut format, para);
+                            self.mark_contents(index, &mut text, &mut format);
+                            // A title above a picture stays with it.
+                            let is_title = para.lines.len() == 1
+                                && placed.get(index + 1).is_some_and(|next| {
+                                    matches!(next.item, Item::Shown(_))
+                                        && next.page == own.page
+                                        && next.gap.is_some_and(|gap| gap < 30.0)
+                                });
+                            if is_title {
+                                format.keep_next = Some(true);
+                            }
                             let gap = own.gap.filter(|_| !is_new_page);
                             above = self.space(&mut format, para, role, gap, above);
+                            // The room above a heading counts at the top of a
+                            // page that a break starts.
+                            let is_start = is_new_page
+                                || index == 0
+                                || own.section != placed[index - 1].section
+                                    && pages[own.section].start != SectionStart::Continuous;
+                            let style = self.styles.of[&role].before;
+                            let top = own.from_top.filter(|top| is_start && style - top > 3.0);
+                            if let Some(top) = top.filter(|_| gap.is_none()) {
+                                format.space_before = Some(twips(top.max(0.0)));
+                            }
+                            let mut floats = para.lines.iter().flat_map(|line| &line.floats);
+                            if !is_new_page && floats.any(|float| !float.on_page) {
+                                self.raise_space(&mut format, role);
+                            }
                             format
+                        }
+                        Item::Shown(shown) if fills_page(shown, pages[own.section]) => {
+                            above = None;
+                            self.whole_page(&mut text, shown)
                         }
                         Item::Shown(shown) => {
                             let style = &self.styles.of[&Role::Body];
                             let (height, ascent) = measures(&style.look.family);
+                            let after = style.after;
+                            let extra = (height - ascent) * style.look.size;
+                            let gap = own.gap.filter(|_| !is_new_page);
+                            let mut before = None;
+                            if let (Some(gap), Some(above)) = (gap, above) {
+                                let gap = (gap - above.extra).max(0.0);
+                                if (gap - above.after).abs() > 0.8 {
+                                    self.change(|format| format.space_after = Some(twips(gap)));
+                                }
+                            } else {
+                                before = gap.filter(|gap| *gap > 1.0).map(twips);
+                            }
                             // It stands on the line, as letters do.
                             above = Some(Above {
-                                after: style.after,
-                                extra: (height - ascent) * style.look.size,
+                                after,
+                                extra,
+                                height: 0.0,
                                 is_single: false,
                             });
-                            self.picture(&mut text, shown, own.sides)
+                            let mut format = self.picture(&mut text, shown, own.sides);
+                            format.space_before = before;
+                            format
+                        }
+                        Item::Anchor(floats) => {
+                            self.place_floats(&mut text, floats.iter().collect(), 0.0, own.sides)?;
+                            ParaFormat {
+                                space_after: Some(0),
+                                line_spacing: Some(LineSpacing::Exact(20)),
+                                ..ParaFormat::default()
+                            }
                         }
                         Item::Table(_) => continue,
                     };
@@ -555,11 +1096,60 @@ impl Builder {
             text.tabs.sort_by_key(|stop| stop.pos);
             format.tabs = Some(text.tabs.as_slice().into());
         }
+        self.more = self.correction(para, &text, sides);
         let mut out = RichText::default();
         for bit in &text.bits {
+            let note = bit.extras.note.map(|note| note as usize);
+            if let Some(inset) = bit.extras.inset {
+                self.inset(&mut out, inset);
+                let rest = bit.text.trim_start_matches(doc::OBJECT);
+                if !rest.is_empty() {
+                    out.push_str(rest, CharFormat::default());
+                }
+                continue;
+            }
+            if let Some((object, chars)) = note.and_then(|note| self.note_mark(note, false)) {
+                out.push_object(object, chars);
+                if bit.text.ends_with(' ') {
+                    out.push_str(" ", CharFormat::default());
+                }
+                continue;
+            }
             out.push_str(&bit.text, self.chars(bit, &style));
         }
+        self.more = 0;
         (out, format)
+    }
+
+    /// What the letters of a paragraph in a stand-in font need for as many
+    /// lines as it had.
+    fn correction(&mut self, para: &Para, text: &Text, sides: (f32, f32)) -> i32 {
+        let is_other = text.bits.iter().any(|bit| bit.look.is_other);
+        let is_plain = text.bits.iter().all(|bit| {
+            !bit.text.contains(['\t', LINE_BREAK])
+                && !bit.text.chars().any(is_complex)
+                && bit.extras.note.is_none()
+        });
+        let has_floats = para.lines.iter().any(|line| !line.floats.is_empty());
+        let has_room = sides.1 - sides.0 > 40.0;
+        if !is_other || !is_plain || has_floats || !has_room {
+            return 0;
+        }
+        let Some(mut rulers) = self.rulers.take() else {
+            return 0;
+        };
+        let rest = sides.1 - sides.0 - para.right - para.left;
+        // Behind a label that hangs the text starts where the other lines do.
+        let first = if para.label.is_some() && para.first < 0.0 {
+            rest
+        } else {
+            rest - para.first
+        };
+        let fit = |bit: &Bit| self.fit(&bit.look) + i32::from(bit.extras.spacing);
+        let count = para.lines.len();
+        let more = wrap::correction(&text.bits, count, (first, rest), fit, &mut rulers);
+        self.rulers = Some(rulers);
+        more
     }
 
     /// Sets the room above a paragraph, which is the larger one of what the
@@ -585,6 +1175,12 @@ impl Builder {
                 gap += above.extra;
                 self.change(|format| format.line_spacing = Some(LineSpacing::Auto(240)));
             }
+            if gap < -0.6 && above.is_single && above.height > 0.0 {
+                // Lines of their own that stand closer than the font asks for.
+                let share = (above.height + gap) / above.height;
+                let own = (share * 240.0).round().clamp(160.0, 240.0) as u32;
+                self.change(|format| format.line_spacing = Some(LineSpacing::Auto(own)));
+            }
             let gap = if gap < 1.0 { 0.0 } else { gap };
             let asked = above.after.max(before);
             if gap > asked + 0.8 {
@@ -606,8 +1202,26 @@ impl Builder {
         Some(Above {
             after: self.styles.of[&role].after,
             extra: extra(para, spacing),
+            // A large number beside small text says nothing of the lines.
+            height: if is_mixed(para) {
+                0.0
+            } else {
+                extra(para, 480)
+            },
             is_single: para.lines.len() == 1,
         })
+    }
+
+    /// Gives the room above a paragraph to the one before it: what stands
+    /// beside a paragraph is placed from the top of that room.
+    fn raise_space(&mut self, format: &mut ParaFormat, role: Role) {
+        let style = twips(self.styles.of[&role].before);
+        let before = format.space_before.unwrap_or(style);
+        if let Some(above) = self.pending.as_mut().filter(|_| before > 0) {
+            let after = &mut above.format.space_after;
+            *after = Some(after.unwrap_or(0).max(before));
+            format.space_before = Some(0);
+        }
     }
 
     /// Changes the format of the paragraph above.
@@ -617,7 +1231,71 @@ impl Builder {
         }
     }
 
+    /// A formula in a line of text.
+    fn inset(&self, text: &mut RichText, inset: Inset) {
+        let media = inset.key();
+        if !self.doc.media.contains_key(&media) {
+            return;
+        }
+        let image = Image {
+            media,
+            width: emu(inset.width),
+            height: emu(inset.height),
+            ..Image::default()
+        };
+        let down = (inset.below * 2.0).round() as i32;
+        let format = CharFormat {
+            raise: Some(-down).filter(|raise| *raise != 0),
+            ..CharFormat::default()
+        };
+        text.push_object(doc::Inline::Image(image), format);
+    }
+
+    /// Pictures side by side, with tabs between them.
+    fn row(&self, text: &mut RichText, shown: &Shown, sides: (f32, f32)) -> ParaFormat {
+        let mut tabs: Vec<TabStop> = Vec::new();
+        let mut left = 0;
+        for (index, own) in shown.beside.iter().enumerate() {
+            let known = own.picture.clone();
+            let Some(media) = known.filter(|key| self.doc.media.contains_key(key)) else {
+                continue;
+            };
+            let pos = twips(own.area.x0 - sides.0).max(0);
+            if index == 0 {
+                left = pos;
+            } else {
+                text.push_str("\t", CharFormat::default());
+                tabs.push(TabStop {
+                    pos,
+                    align: TabAlign::Left,
+                    leader: TabLeader::None,
+                });
+            }
+            let image = Image {
+                media,
+                width: emu(own.area.width()),
+                height: emu(own.area.height()),
+                description: doc::clean_text(&own.text),
+                ..Image::default()
+            };
+            let raise = ((shown.area.y1 - own.area.y1) * 2.0).round() as i32;
+            let format = CharFormat {
+                raise: Some(raise).filter(|raise| *raise > 1),
+                ..CharFormat::default()
+            };
+            text.push_object(doc::Inline::Image(image), format);
+        }
+        ParaFormat {
+            indent_left: Some(left).filter(|left| *left > 20),
+            tabs: Some(tabs.as_slice().into()).filter(|_| !tabs.is_empty()),
+            ..ParaFormat::default()
+        }
+    }
+
     fn picture(&self, text: &mut RichText, shown: &Shown, sides: (f32, f32)) -> ParaFormat {
+        if !shown.beside.is_empty() {
+            return self.row(text, shown, sides);
+        }
         let area = shown.area;
         let mut format = ParaFormat::default();
         let Some(media) = shown
@@ -649,7 +1327,40 @@ impl Builder {
         format
     }
 
-    fn table(&mut self, found: &FoundTable, sides: (f32, f32)) -> Result<BlockId, doc::DocError> {
+    /// The picture of a scanned page, where it was.
+    fn whole_page(&mut self, text: &mut RichText, shown: &Shown) -> ParaFormat {
+        let known = shown.picture.clone();
+        if let Some(media) = known.filter(|key| self.doc.media.contains_key(key)) {
+            let area = shown.area;
+            self.order += 1;
+            let image = Image {
+                media,
+                width: emu(area.width()),
+                height: emu(area.height()),
+                placement: Some(Placement {
+                    wrap: Wrap::Behind,
+                    from_x: FromX::Page,
+                    x: Place::At(emu(area.x0)),
+                    from_y: FromY::Page,
+                    y: Place::At(emu(area.y0)),
+                    distance: [0; 4],
+                    order: self.order * 1024,
+                    ..Placement::default()
+                }),
+                description: doc::clean_text(&shown.text),
+                ..Image::default()
+            };
+            text.push_object(doc::Inline::Image(image), CharFormat::default());
+        }
+        ParaFormat::default()
+    }
+
+    fn table(
+        &mut self,
+        found: &FoundTable,
+        sides: (f32, f32),
+        to: Container,
+    ) -> Result<BlockId, doc::DocError> {
         let grid = &found.grid;
         let (columns, rows) = (grid.xs.len() - 1, grid.ys.len() - 1);
         let mut slots = vec![usize::MAX; columns * rows];
@@ -698,23 +1409,48 @@ impl Builder {
             own.origin = row_markup(found, row).map(Arc::from);
             table.rows.push(own);
         }
-        let id = self.doc.append(Container::Body, Block::Table(table))?;
+        let id = self.doc.append(to, Block::Table(table))?;
         let body = self.styles.of[&Role::Body].clone();
+        let aligns = column_ends(found);
         for (cell, source) in fill {
             let to = Container::Cell(cell);
-            let Some(source) = source.filter(|index| !found.cells[*index].is_empty()) else {
+            let has_more = |index: usize| {
+                !found.cells[index].is_empty() || pictures(found, index).next().is_some()
+            };
+            let Some(source) = source.filter(|index| has_more(*index)) else {
                 self.append(to, RichText::default(), tight(&body))?;
                 continue;
             };
             let area = grid.cell_area(&grid.cells[source]);
-            let paras = cell_paragraphs(&found.cells[source], area);
+            let outside = self.background;
+            self.background = grid.cells[source].fill.unwrap_or(outside);
+            for shown in pictures(found, source) {
+                let mut text = RichText::default();
+                let mut format = self.picture(
+                    &mut text,
+                    shown,
+                    (area.x0 + found.margin, area.x1 - found.margin),
+                );
+                format.space_after = tight(&body).space_after;
+                self.append(to, text, format)?;
+            }
+            let paras = cell_paragraphs(&found.cells[source], area, found.margin);
             let mut above: Option<f32> = None;
             for (index, para) in paras.iter().enumerate() {
-                let sides = (area.x0 + 5.4, area.x1 - 5.4);
+                let sides = (area.x0 + found.margin, area.x1 - found.margin);
                 let (text, mut format) = self.para(para, Role::Body, paras.get(index + 1), sides);
+                aligns[grid.cells[source].columns.end - 1].set(&mut format, para, area, sides);
                 let tight = tight(&body);
                 format.space_after = tight.space_after;
                 let spacing = spacing_of(para, &body);
+                // A row whose only line stands closer than its font asks for.
+                let rows = &grid.cells[source].rows;
+                let height = grid.ys[rows.end] - grid.ys[rows.start];
+                let natural = extra(para, 480);
+                let is_low = rows.len() == 1
+                    && paras.len() == 1
+                    && para.lines.len() == 1
+                    && natural > height + 0.3;
                 format.line_spacing = if spacing == body.spacing {
                     tight.line_spacing
                 } else {
@@ -722,6 +1458,10 @@ impl Builder {
                 };
                 if para.lines.len() > 1 && spacing_of(para, &body) == body.spacing {
                     format.line_spacing = None;
+                }
+                if is_low {
+                    let own = (height / natural * 240.0).round().clamp(160.0, 240.0);
+                    format.line_spacing = Some(LineSpacing::Auto(own as u32));
                 }
                 let top = Item::Para(para.clone()).top();
                 if let Some(gap) = above.map(|above| top - above).filter(|gap| *gap > 1.0) {
@@ -731,6 +1471,7 @@ impl Builder {
                 above = Some(last.y + last.size * 0.26);
                 self.append(to, text, format)?;
             }
+            self.background = outside;
         }
         Ok(id)
     }
@@ -739,8 +1480,6 @@ impl Builder {
         &mut self,
         place: HeaderPlace,
         repeated: &Repeated,
-        offset: i64,
-        pages: usize,
         sides: (f32, f32),
     ) -> Result<(), doc::DocError> {
         let style = self.styles.of[&Role::Body].clone();
@@ -753,24 +1492,27 @@ impl Builder {
                 self.append(to, text, format)?;
             }
         }
-        for line in &repeated.lines {
+        for (index, line) in repeated.lines.iter().enumerate() {
+            let fields = repeated.fields.get(index).map_or(&[][..], Vec::as_slice);
+            let mut splitter = Splitter::default();
             let mut text = RichText::default();
             let mut format = tight(&style);
             let (place, tabs) = header_place(line, sides);
             format.align = (place != Align::Left).then(|| align(place));
+            format.borders = rules_of(line, line).map(Arc::new);
             format.tabs = (!tabs.is_empty()).then(|| tabs.as_slice().into());
             let mut end: Option<f32> = None;
             for chunk in &line.chunks {
                 let is_far = end.is_some_and(|end| chunk.x0 - end > chunk.size * 1.6);
+                let mut is_apart = end.is_none_or(|end| chunk.is_apart(end));
                 if is_far {
                     text.push_str("\t", CharFormat::default());
-                } else if end.is_some() {
+                } else if is_apart && end.is_some() {
                     text.push_str(" ", CharFormat::default());
                 }
                 end = Some(chunk.x1);
                 for run in &chunk.runs {
-                    let counted = |value| repeated.counted(value, offset, pages);
-                    for (part, counted) in split(run, counted) {
+                    for (part, counted) in splitter.split(run, is_apart, fields) {
                         let bit = Bit {
                             text: part,
                             look: run.look.clone(),
@@ -787,6 +1529,7 @@ impl Builder {
                             None => text.push_str(&bit.text, chars),
                         }
                     }
+                    is_apart = false;
                 }
             }
             self.append(to, text, format)?;
@@ -795,11 +1538,179 @@ impl Builder {
     }
 }
 
+/// The lines of a table of contents: at least two below one another that name
+/// a heading further down and end with a number.
+fn contents(placed: &[Placed], roles: &[Role]) -> Vec<Option<u8>> {
+    let mut headings: HashMap<String, (usize, u8)> = HashMap::new();
+    for (index, (own, role)) in placed.iter().zip(roles).enumerate() {
+        if let (Item::Para(para), Role::Heading(level)) = (&own.item, role) {
+            headings.insert(squeezed(&para.text()), (index, *level));
+        }
+    }
+    let level = |(index, own): (usize, &Placed)| {
+        let Item::Para(para) = &own.item else {
+            return None;
+        };
+        if para.lines.len() > 3 || roles[index] != Role::Body {
+            return None;
+        }
+        let text = squeezed(&para.text());
+        let name = text.trim_end_matches(|c: char| c.is_numeric());
+        let name = (name.len() < text.len()).then(|| name.trim_end_matches(['.', '…', '_']))?;
+        let (at, level) = headings.get(name)?;
+        (*at > index).then_some(*level)
+    };
+    let mut out: Vec<Option<u8>> = placed.iter().enumerate().map(level).collect();
+    for group in out.chunk_by_mut(|a, b| a.is_some() == b.is_some()) {
+        if group.len() < 2 {
+            group.fill(None);
+        }
+    }
+    out
+}
+
+/// The pictures in a cell.
+fn pictures(found: &FoundTable, cell: usize) -> impl Iterator<Item = &Shown> {
+    let own = found.shown.iter().filter(move |own| own.0 == cell);
+    own.map(|own| &own.1)
+}
+
+/// Where most texts of a column of a table end, if they do not start alike.
+#[derive(Clone, Copy)]
+enum Ends {
+    Right(f32),
+    Center(f32),
+    No,
+}
+
+impl Ends {
+    /// Sets the alignment of a paragraph in a cell whose place says little.
+    fn set(self, format: &mut ParaFormat, para: &Para, area: crate::page::Area, sides: (f32, f32)) {
+        let margin = sides.0 - area.x0;
+        if para.label.is_some() || para.lines.len() > 1 && para.align != Align::Left {
+            return;
+        }
+        let lines = || para.lines.iter();
+        let own = match self {
+            Self::Right(x) if lines().all(|line| (line.x1 - x).abs() < 0.9) => {
+                // More room than cells have is an indent.
+                let room = twips(area.x1 - x);
+                format.indent_right = Some(room - twips(margin)).filter(|room| *room > 40);
+                doc::Align::Right
+            }
+            Self::Center(x)
+                if lines().all(|line| ((line.x0 + line.x1) / 2.0 - x).abs() < 0.9)
+                    && (x - (sides.0 + sides.1) / 2.0).abs() < 4.0 =>
+            {
+                doc::Align::Center
+            }
+            _ => return,
+        };
+        format.align = Some(own);
+        (format.indent_left, format.indent_first) = (None, None);
+    }
+}
+
+fn column_ends(found: &FoundTable) -> Vec<Ends> {
+    let grid = &found.grid;
+    let mut lines: Vec<Vec<(f32, f32)>> = vec![Vec::new(); grid.xs.len() - 1];
+    for (cell, own) in grid.cells.iter().zip(&found.cells) {
+        if cell.columns.len() == 1 {
+            lines[cell.columns.start].extend(own.iter().map(|line| (line.x0, line.x1)));
+        }
+    }
+    // The place that most have in common, and how many.
+    let common = |places: &mut dyn Iterator<Item = f32>| -> (usize, f32) {
+        let mut counts: BTreeMap<i32, (usize, f32)> = BTreeMap::new();
+        for place in places {
+            let entry = counts
+                .entry((place * 2.0).round() as i32)
+                .or_insert((0, place));
+            entry.0 += 1;
+        }
+        let near = |at: i32| {
+            let around = counts.range(at - 1..=at + 1);
+            around.map(|(_, (count, _))| count).sum::<usize>()
+        };
+        let best = counts.iter().max_by_key(|(at, _)| (near(**at), **at));
+        best.map_or((0, 0.0), |(at, (_, place))| (near(*at), *place))
+    };
+    let of = |lines: &Vec<(f32, f32)>| {
+        let starts = common(&mut lines.iter().map(|line| line.0));
+        let ends = common(&mut lines.iter().map(|line| line.1));
+        let middles = common(&mut lines.iter().map(|line| (line.0 + line.1) / 2.0));
+        if lines.len() < 2 || starts.0 * 2 > lines.len() && starts.0 >= ends.0.max(middles.0) {
+            Ends::No
+        } else if ends.0 * 2 >= lines.len() && ends.0 > starts.0 && ends.0 >= middles.0 {
+            Ends::Right(ends.1)
+        } else if middles.0 * 3 >= lines.len() * 2 && middles.0 > starts.0 {
+            Ends::Center(middles.1)
+        } else {
+            Ends::No
+        }
+    };
+    lines.iter().map(of).collect()
+}
+
+/// The lines drawn above the first and below the last line of a paragraph.
+fn rules_of(first: &Line, last: &Line) -> Option<ParaBorders> {
+    let side = |rule: &Rule, space: f32| {
+        BorderSide::Line(PageBorder {
+            line: BorderLine::Single,
+            width: (rule.width * 8.0).round().clamp(2.0, 96.0) as _,
+            space: space.round().clamp(0.0, 31.0) as _,
+            color: (rule.color != 0).then_some(rule.color),
+            shadow: false,
+        })
+    };
+    let top = first.over.as_ref();
+    let top = top.map(|rule| side(rule, first.y - first.size - rule.at));
+    let bottom = last.rule.as_ref();
+    let bottom = bottom.map(|rule| side(rule, rule.at - last.y - last.size * 0.25));
+    (top.is_some() || bottom.is_some()).then(|| ParaBorders {
+        top,
+        bottom,
+        ..ParaBorders::default()
+    })
+}
+
+/// The line below a paragraph and the colour behind it.
+fn borders(format: &mut ParaFormat, para: &Para) {
+    let last = &para.lines[para.lines.len() - 1];
+    format.borders = rules_of(&para.lines[0], last).map(Arc::new);
+    if let Some(fill) = band_behind(para) {
+        format.shading = Some(Color::Rgb(fill));
+    }
+}
+
+/// The colour behind all lines of a paragraph.
+fn band_behind(para: &Para) -> Option<u32> {
+    let fill = para.lines[0].fill?;
+    let is_all = para.lines.iter().all(|line| line.fill == Some(fill));
+    is_all.then_some(fill)
+}
+
+/// Whether the last line has letters much larger than most of its text.
+fn is_mixed(para: &Para) -> bool {
+    let line = &para.lines[para.lines.len() - 1];
+    let runs = line.chunks.iter().flat_map(|chunk| &chunk.runs);
+    let largest = runs.map(|run| run.look.size).fold(0.0, f32::max);
+    largest > line.size * 1.15
+}
+
+/// The model counts the room between letters in hundredths of a point, and
+/// this crate in twips.
+fn model_spacing(twips: i32) -> i32 {
+    twips * 5
+}
+
 /// What the paragraph above leaves below it.
 #[derive(Clone, Copy)]
 struct Above {
     after: f32,
     extra: f32,
+    /// How high its last line is with single spacing.
+    height: f32,
     is_single: bool,
 }
 
@@ -880,7 +1791,7 @@ fn style_chars(style: &Style, under: Option<&Style>) -> CharFormat {
         font_east_asia: Some(FontRef::Name(look.family.to_string())),
         font_cs: Some(FontRef::Name(style.complex.to_string())),
         size,
-        size_cs: size,
+        size_cs: Some(half_points(style.complex_size)),
         bold,
         bold_cs: bold,
         italic,
@@ -909,9 +1820,14 @@ fn look_chars(look: &Look, style: &Style, text: &str) -> CharFormat {
     if has_complex && look.family != style.complex {
         out.font_cs = name();
     }
-    if half_points(look.size) != half_points(base.size) {
-        out.size = Some(half_points(look.size));
-        out.size_cs = out.size;
+    let size = half_points(look.size);
+    let is_base = size == half_points(base.size);
+    let is_complex_base = size == half_points(style.complex_size);
+    if has_plain && !is_base || has_none && !is_blank && !is_base && !is_complex_base {
+        out.size = Some(size);
+    }
+    if has_complex && !is_complex_base {
+        out.size_cs = Some(size);
     }
     if look.bold != base.bold {
         (out.bold, out.bold_cs) = (Some(look.bold), Some(look.bold));
@@ -923,6 +1839,103 @@ fn look_chars(look: &Look, style: &Style, text: &str) -> CharFormat {
         out.color = Some(color(look.color));
     }
     out
+}
+
+/// Whether a picture is a page, such as a scanned one.
+fn fills_page(shown: &Shown, page: PageSetup) -> bool {
+    let size = (page.width as f32 / 20.0) * (page.height as f32 / 20.0);
+    shown.beside.is_empty() && shown.area.width() * shown.area.height() > size * 0.5
+}
+
+/// How much further down the pages of each section may go: fonts that stand in
+/// for others never fill quite as many lines, and what is a few lines too much
+/// before a new page would get a page of its own.
+fn slack(sections: &[Section], placed: &[Placed]) -> Vec<f32> {
+    let mut out = vec![0.0; sections.len()];
+    for (from, to) in page_groups(sections) {
+        let is_own = |own: &&Placed| (from..to).contains(&own.section);
+        let lines = placed
+            .iter()
+            .filter(is_own)
+            .filter_map(|own| match &own.item {
+                Item::Para(para) => Some(&para.lines),
+                _ => None,
+            });
+        let runs = lines.flatten().flat_map(|line| &line.chunks);
+        let mut runs = runs.flat_map(|chunk| &chunk.runs);
+        if !runs.any(|run| run.look.is_other) {
+            continue;
+        }
+        // The last lines of the group, and those before pages with a start of
+        // their own.
+        let last = placed.iter().rposition(|own| is_own(&own));
+        let starts = (1..placed.len())
+            .filter(|index| is_own(&&placed[*index]) && starts_page(placed, *index));
+        let ends = starts.map(|index| index - 1).chain(last);
+        let needs = ends.map(|index| {
+            let own = &placed[index];
+            let size = match &own.item {
+                Item::Para(para) => para.lines[para.lines.len() - 1].size,
+                _ => 11.0,
+            };
+            size * 1.25 * 2.5 - own.rest.unwrap_or(0.0).max(0.0)
+        });
+        out[from..to].fill(needs.fold(0.0, f32::max));
+    }
+    out
+}
+
+/// The sections that start on one page and those that go on there, by ranges.
+fn page_groups(sections: &[Section]) -> Vec<(usize, usize)> {
+    let starts = (0..sections.len()).filter(|at| *at == 0 || !sections[*at].is_continuous);
+    let starts: Vec<usize> = starts.chain([sections.len()]).collect();
+    starts.windows(2).map(|pair| (pair[0], pair[1])).collect()
+}
+
+/// Whether large things have their places on the page that starts here, so
+/// that its text has to start there as well.
+fn starts_page(placed: &[Placed], index: usize) -> bool {
+    let (above, own) = (&placed[index - 1], &placed[index]);
+    let Item::Para(para) = &own.item else {
+        return false;
+    };
+    let mut floats = para.lines.iter().flat_map(|line| &line.floats);
+    own.page > above.page
+        && own.section == above.section
+        && floats.any(|float| {
+            let area = float.thing.area();
+            // Pictures across the whole page, not at its side.
+            float.on_page
+                && area.width() > (own.sides.1 - own.sides.0) * 1.05
+                && area.height() > 60.0
+        })
+}
+
+/// Takes the room that is missing on the last page of each group of sections
+/// from the gaps between its blocks, up to a quarter of them.
+fn tighten(placed: &mut [Placed], sections: &[Section], missing: &[f32]) {
+    const LEAST: f32 = 6.0;
+    for (from, to) in page_groups(sections) {
+        let is_own = |own: &Placed| (from..to).contains(&own.section);
+        let Some(page) = placed.iter().rfind(|own| is_own(own)).map(|own| own.page) else {
+            continue;
+        };
+        let on_page = |own: &Placed| is_own(own) && own.page == page;
+        let gaps = placed.iter().filter(|own| on_page(own));
+        let sum: f32 = gaps
+            .filter_map(|own| own.gap)
+            .filter(|gap| *gap > LEAST)
+            .sum();
+        if missing[from] <= 0.5 || sum <= 0.0 {
+            continue;
+        }
+        let share = 1.0 - (missing[from] / sum).min(0.25);
+        for own in placed.iter_mut().filter(|own| on_page(own)) {
+            own.gap = own
+                .gap
+                .map(|gap| if gap > LEAST { gap * share } else { gap });
+        }
+    }
 }
 
 /// Whether the page above ends though there was room for what comes next.
@@ -951,13 +1964,11 @@ fn breaks_early(placed: &[Placed], index: usize) -> bool {
                 need += shown.area.height() * 1.1 + 4.0;
                 break;
             }
+            Item::Anchor(_) => {}
         }
     }
-    rest > need + 24.0
+    rest > need + 8.0
 }
-
-const TABLE: &str = "<w:tblCellMar><w:left w:w=\"108\" w:type=\"dxa\"/>\
-    <w:right w:w=\"108\" w:type=\"dxa\"/></w:tblCellMar><w:tblLook w:val=\"04A0\"/>";
 
 fn table_markup(found: &FoundTable, sides: (f32, f32)) -> String {
     let borders = match found.grid.line {
@@ -987,6 +1998,8 @@ fn table_markup(found: &FoundTable, sides: (f32, f32)) -> String {
     let grid = &found.grid;
     let width: i32 = grid.xs.windows(2).map(|x| twips(x[1] - x[0]).max(1)).sum();
     let indent = twips(grid.xs[0] - sides.0);
+    // Not rounded to half points, as Word's own is none.
+    let margin = (found.margin * 20.0).round() as i32;
     let columns: String = grid
         .xs
         .windows(2)
@@ -995,7 +2008,10 @@ fn table_markup(found: &FoundTable, sides: (f32, f32)) -> String {
     format!(
         "<w:tbl><w:tblPr><w:tblW w:w=\"{width}\" w:type=\"dxa\"/>\
          <w:tblInd w:w=\"{indent}\" w:type=\"dxa\"/>{borders}\
-         <w:tblLayout w:type=\"fixed\"/>{TABLE}</w:tblPr>\
+         <w:tblLayout w:type=\"fixed\"/>\
+         <w:tblCellMar><w:left w:w=\"{margin}\" w:type=\"dxa\"/>\
+         <w:right w:w=\"{margin}\" w:type=\"dxa\"/></w:tblCellMar>\
+         <w:tblLook w:val=\"04A0\"/></w:tblPr>\
          <w:tblGrid>{columns}</w:tblGrid></w:tbl>"
     )
 }
@@ -1044,10 +2060,11 @@ fn row_markup(found: &FoundTable, row: usize) -> Option<String> {
         .map(|(a, b)| b - a);
     let text = heights.fold(8.0, f32::max);
     let mut out = String::new();
-    if found.is_ruled && height > text + 6.0 {
+    if height > text + 1.5 {
         out += &format!(
             "<w:trHeight w:val=\"{}\" w:hRule=\"atLeast\"/>",
-            twips(height)
+            // The line above a row comes on top of what Word is told.
+            twips(height - found.grid.line.map_or(0.0, |line| line.0.min(1.0)))
         );
     }
     if row == 0 && found.has_heading {

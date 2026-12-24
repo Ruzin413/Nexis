@@ -1,6 +1,8 @@
 //! The ten cases that were filmed in PowerPoint, drawn here, and the time a
 //! frame takes besides the graphics card.
 
+use std::time::Instant;
+
 use ed_slides::morph::{By, all_there};
 use ed_slides::transitions_list::key_of;
 use ed_slides::{Renderer, png::png};

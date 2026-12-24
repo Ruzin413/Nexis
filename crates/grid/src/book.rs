@@ -738,6 +738,16 @@ impl Book {
         (rows, cols)
     }
 
+    /// Puts cells into a sheet to be looked at only: no formula hears of
+    /// them. For a book that shows what is proposed.
+    pub(crate) fn lay_in(&mut self, sheet: usize, cells: Vec<(CellRef, Cell)>) {
+        if let Some(s) = self.doc.wb.sheets.get_mut(sheet) {
+            s.cells.extend(cells);
+        }
+        self.version += 1;
+        self.measure();
+    }
+
     pub(crate) fn graph(&self) -> &DependencyGraph {
         &self.graph
     }

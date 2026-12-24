@@ -95,7 +95,49 @@ pub fn paragraphs(lines: Vec<Line>, sides: (f32, f32), pitches: &Pitches) -> Vec
             out.push(paragraph(own, sides));
         }
     }
+    end_alike(&mut out, sides);
     out
+}
+
+/// Lines below one another that end at one place but start anywhere are at
+/// the right, though not at the side of the column.
+fn end_alike(paras: &mut [Para], (left, right): (f32, f32)) {
+    let is_loose = |para: &Para| {
+        let line = &para.lines[0];
+        para.lines.len() == 1
+            && para.label.is_none()
+            && matches!(para.align, Align::Left | Align::Right)
+            && line.x0 > left + (right - left) * 0.25
+            && !has_gap(line)
+    };
+    let same_end = |a: &Para, b: &Para| {
+        is_loose(a) && is_loose(b) && (a.lines[0].x1 - b.lines[0].x1).abs() < 0.8
+    };
+    for group in paras.chunk_by_mut(same_end) {
+        let starts = group.iter().map(|para| para.lines[0].x0);
+        let (least, most) = (
+            starts.clone().fold(f32::MAX, f32::min),
+            starts.fold(f32::MIN, f32::max),
+        );
+        if group.len() < 2 || most - least < 3.0 {
+            continue;
+        }
+        for para in group {
+            para.align = Align::Right;
+            (para.left, para.first) = (0.0, 0.0);
+            para.right = (right - para.lines[0].x1).max(0.0);
+        }
+    }
+}
+
+/// Whether a part of the line stands apart, as behind a tab or dots.
+fn has_gap(line: &Line) -> bool {
+    let mut pairs = line.chunks.windows(2);
+    pairs.any(|pair| pair[1].x0 - pair[0].x1 > line.size * 1.6)
+        || line.chunks.iter().any(|chunk| {
+            let mut runs = chunk.runs.iter();
+            runs.any(|run| run.text.contains(".....") || run.text.contains("_____"))
+        })
 }
 
 /// Where the lines of the paragraph that starts here have to end: before the
@@ -120,7 +162,12 @@ fn right_edge(lines: &[Line], (left, right): (f32, f32)) -> f32 {
     // The words that did not fit say how far the edge may be at most.
     let ends = lines.windows(2).map(|pair| pair[0].x1 + needed(&pair[1]));
     let most = ends.fold(f32::MAX, f32::min);
-    if count < 3 || most > right - 2.0 || most < edge || edge < left + (right - left) * 0.45 {
+    // Short lines that end long before the column does are each their own, as
+    // in an address.
+    let aside = lines[0].aside;
+    let share = if count < 6 { 0.6 } else { 0.45 };
+    let is_short = edge - aside < left + (right - aside - left) * share;
+    if count < 3 || most > right - 2.0 || most < edge || is_short {
         return right;
     }
     // Mostly the text is as far from both sides.
@@ -148,6 +195,29 @@ fn is_centered(a: &Line, b: &Line) -> bool {
     (middle(a) - middle(b)).abs() < 1.2 && (a.x0 - b.x0).abs() > 2.5
 }
 
+/// `Table 1: ...` and the like, which starts a text of its own.
+fn is_caption(text: &str) -> bool {
+    let mut words = text.split_whitespace();
+    let is_name = matches!(words.next(), Some("Table" | "Figure" | "Fig."));
+    let number = words.next().and_then(|word| word.strip_suffix([':', '.']));
+    is_name
+        && number.is_some_and(|number| {
+            number.starts_with(|c: char| c.is_ascii_digit()) && number.len() < 6
+        })
+}
+
+/// Whether it ends with a line to write on.
+fn ends_open(line: &Line) -> bool {
+    let last = line.chunks.last().and_then(|chunk| chunk.runs.last());
+    last.is_some_and(|run| run.text.trim_end().ends_with("________"))
+}
+
+/// Whether dots lead to a number at its end, as in a table of contents.
+fn ends_with_page(line: &Line) -> bool {
+    let text = line.text();
+    text.ends_with(char::is_numeric) && (text.contains(".....") || text.contains(". . . ."))
+}
+
 /// Whether line `index` belongs to the paragraph that starts at `start`.
 fn goes_on(
     lines: &[Line],
@@ -160,6 +230,18 @@ fn goes_on(
     let (above, line) = (&lines[index - 1], &lines[index]);
     if let (Some(a), Some(b)) = (above.mark(), line.mark()) {
         return a == b;
+    }
+    // Lines to write on are each their own.
+    let is_open = [above, line].iter().any(|line| ends_open(line));
+    if is_open || ends_with_page(above) || above.fill != line.fill {
+        return false;
+    }
+    // Parts far from one another, as two addresses side by side, are lines
+    // with tabs. The label of a list stands apart as well.
+    let is_number = |line: &Line| line.chunks[0].text().chars().count() <= 3;
+    let is_first = index == start + 1 && (label.is_some() || is_number(above));
+    if has_gap(line) || has_gap(above) && !is_first {
+        return false;
     }
     let next = lines.get(index + 1);
     let distance = line.y - above.y;
@@ -246,7 +328,11 @@ fn paragraph(mut lines: Vec<Line>, (left, right): (f32, f32)) -> Para {
     let body = body.or(behind).unwrap_or(first);
     let ends: Vec<f32> = lines[..count - 1].iter().map(|line| line.x1).collect();
     let edge = ends.iter().copied().fold(f32::MIN, f32::max);
-    let same_ends = ends.iter().all(|end| (end - edge).abs() < 0.7);
+    // The last letters of a line may be narrower or wider than they are drawn.
+    let far = if (edge - right).abs() < 1.5 { 1.3 } else { 0.7 };
+    let near = ends.iter().filter(|end| (**end - edge).abs() < far).count();
+    // Signs at the end of a line may stand a little further out.
+    let same_ends = near == ends.len() || near >= 4 && near * 5 >= ends.len() * 4;
     let same_starts = lines[1..].iter().all(|line| (line.x0 - body).abs() < 1.5);
     let middle = |line: &Line| (line.x0 + line.x1) / 2.0;
     let center = (left + right) / 2.0;
@@ -254,7 +340,7 @@ fn paragraph(mut lines: Vec<Line>, (left, right): (f32, f32)) -> Para {
 
     let mut may_justify = false;
     let align = if count == 1 {
-        if first < left + 6.0 || label.is_some() {
+        if first < left + 6.0 || label.is_some() || has_gap(last) {
             Align::Left
         } else if (middle(last) - center).abs() < 2.0 {
             Align::Center
@@ -271,17 +357,18 @@ fn paragraph(mut lines: Vec<Line>, (left, right): (f32, f32)) -> Para {
             .any(|pair| (pair[0].x0 - pair[1].x0).abs() > 2.5)
     {
         Align::Center
-    } else if (!same_starts || (first - body).abs() > 3.0)
+    } else if (!same_starts || count == 2 && (first - body).abs() > 3.0)
         && same_ends
         && (last.x1 - edge).abs() < 1.2
         && label.is_none()
         && first > left + 6.0
+        && lines[1..].iter().all(|line| line.x0 > left + 3.0)
     {
         Align::Right
     } else if same_ends && count >= 3 {
         Align::Justify
     } else {
-        may_justify = same_ends && (edge - right).abs() < 1.2;
+        may_justify = same_ends && (edge - right).abs() < 1.5;
         Align::Left
     };
 
@@ -298,7 +385,11 @@ fn paragraph(mut lines: Vec<Line>, (left, right): (f32, f32)) -> Para {
         Align::Right => last.x0 - left,
         _ => right - from_right - last.x1,
     };
-    let pitch = (count > 1).then(|| (last.y - lines[0].y) / (count - 1) as f32);
+    // A box or dots a little off their line are none of their own.
+    let steps = lines.windows(2);
+    let steps = steps.filter(|pair| pair[1].y - pair[0].y > pair[1].size * 0.5);
+    let steps = steps.count();
+    let pitch = (steps > 0).then(|| (last.y - lines[0].y) / steps as f32);
     let is_full = room < last.size * 4.5;
     for line in &mut lines {
         line.chunks.retain(|chunk| !chunk.runs.is_empty());
@@ -336,6 +427,29 @@ impl Para {
     }
 
     /// Its number in the structure of the file.
+    /// Whether the line above ends though the next word had much room there,
+    /// in what the file says is one paragraph.
+    pub fn is_broken(&self, above: &Line, line: &Line, (left, right): (f32, f32)) -> bool {
+        let is_free = self.label.is_none() && self.lines.iter().all(|line| line.floats.is_empty());
+        let is_one = above.mark().is_some() && above.mark() == line.mark();
+        // Lines in the next column are measured from another place.
+        let is_here = [above, line]
+            .iter()
+            .all(|line| line.x0 > left - 2.0 && line.x1 < right + 2.0);
+        let width = right - self.right - left;
+        let used = if self.align == Align::Center {
+            above.x1 - above.x0
+        } else {
+            above.x1 - left
+        };
+        let rest = width - used - needed(line);
+        is_free
+            && is_one
+            && is_here
+            && !has_gap(above)
+            && rest > (width * 0.15).max(line.size * 3.0)
+    }
+
     pub fn mark(&self) -> Option<i64> {
         self.lines.iter().find_map(Line::mark)
     }
@@ -385,6 +499,9 @@ impl Para {
         let start = first.chunks.first().and_then(|chunk| chunk.runs.first());
         let same_look = look(last) == start.map(|run| (run.look.family.clone(), run.look.bold));
         let text = first.text();
+        if is_caption(&text) {
+            return false;
+        }
         let starts_small = text.chars().next().is_some_and(char::is_lowercase);
         let before = last.text();
         let ends = before.trim_end_matches(['"', '”', '’', ')']);

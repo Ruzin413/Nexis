@@ -144,7 +144,8 @@ For testing the AI chat without a key or a network:
   --ai-settings     with --fake-ai, open the AI settings when the window opens
   --startup-times   print how long each step up to the first drawn window took
   --pdf-times       print how fast the PDF FILE shows and scrolls, then quit
-  --export=PDF      write FILE as a PDF and quit, without a window";
+  --export=PDF      write FILE as a PDF and quit, without a window; a PDF FILE becomes
+                    a Word document (.docx)";
 
 pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String> {
     let mut o = Options::default();

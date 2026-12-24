@@ -42,6 +42,7 @@ use crate::cell_format::{
 };
 use crate::content::{around_json, workbook_json};
 use crate::formula::{Source, check_formula, rewrite_formula};
+use crate::names::cell_title;
 use crate::prompt::FileView;
 use crate::recalc::{Place, Settled, settle};
 
@@ -52,6 +53,8 @@ pub use design::{
 
 /// Most results of formulas in one answer.
 const MAX_TOLD: usize = 30;
+/// Replaced cells whose headings are told.
+const MAX_NAMED: usize = 30;
 /// Most cells one `set_cells` call may set.
 pub const MAX_SET_CELLS: usize = 2_000;
 /// Most cells one formatting or clearing call may change.
@@ -634,6 +637,7 @@ impl<'a> Tools<'a> {
         let mut ops = Vec::new();
         let mut formulas = Vec::new();
         let mut overwritten = Vec::new();
+        let mut replaced = Vec::new();
         let mut places = Vec::new();
         let mut looks_like_number = Vec::new();
         let mut dates = Vec::new();
@@ -695,6 +699,7 @@ impl<'a> Tools<'a> {
                 if let Some(old) = old.filter(|old| has_content(old))
                     && cell.as_ref() != Some(old)
                 {
+                    replaced.push(at);
                     overwritten.push(json!({
                         "cell": cell_name(at),
                         "old": match &old.formula {
@@ -767,6 +772,15 @@ impl<'a> Tools<'a> {
         add_results(&mut details, results);
         add_settled(&mut details, &self.scratch, &settled);
         if !overwritten.is_empty() {
+            // By their headings: a value in the wrong cell is seen at once.
+            for (old, at) in overwritten.iter_mut().zip(replaced).take(MAX_NAMED) {
+                if let Some(name) = cell_title(&self.scratch, sheet, at) {
+                    old["is"] = json!(name);
+                }
+            }
+            details["check"] = json!(
+                "Are these the cells you meant? If not, set them back and set the right ones."
+            );
             details["overwrites"] = Value::Array(overwritten);
         }
         Ok(self.proposed(id, &label, details))

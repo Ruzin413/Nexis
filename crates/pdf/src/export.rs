@@ -80,7 +80,8 @@ struct Page {
 #[derive(Default)]
 pub struct PdfExport {
     fonts: BTreeMap<FontId, FontEntry>,
-    pictures: BTreeMap<String, Picture>,
+    /// With the number pages call it by, which later pictures do not change.
+    pictures: BTreeMap<String, (usize, Picture)>,
     pages: Vec<Page>,
     properties: Properties,
     /// Whether more than the title is known.
@@ -144,7 +145,10 @@ impl PdfExport {
     /// Registers the picture that image items name `media`. A picture that
     /// was not registered is drawn as a grey box.
     pub fn add_picture(&mut self, media: impl Into<String>, picture: Picture) {
-        self.pictures.insert(media.into(), picture);
+        let media = media.into();
+        let next = self.pictures.len();
+        let number = self.pictures.get(&media).map_or(next, |(n, _)| *n);
+        self.pictures.insert(media, (number, picture));
     }
 
     pub fn set_title(&mut self, title: impl Into<String>) {
@@ -379,7 +383,7 @@ impl PdfExport {
         let used: BTreeSet<&String> = self.pages.iter().flat_map(|p| &p.pictures).collect();
         let mut picture_refs: BTreeMap<&String, (usize, u32)> = BTreeMap::new();
         let mut embedded: Vec<(&Picture, u32)> = Vec::new();
-        for (number, (media, picture)) in self.pictures.iter().enumerate() {
+        for (media, (number, picture)) in &self.pictures {
             if !used.contains(media) {
                 continue;
             }
@@ -392,7 +396,7 @@ impl PdfExport {
                 None => picture.embed(&mut file, small),
             };
             embedded.push((picture, at));
-            picture_refs.insert(media, (number, at));
+            picture_refs.insert(media, (*number, at));
         }
 
         let pages_ref = file.add_object(Object::Null);

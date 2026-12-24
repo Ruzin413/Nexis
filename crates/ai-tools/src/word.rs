@@ -10,7 +10,7 @@ use ed_ai_client::{ToolCall, ToolDefinition, ToolExecutor};
 use ed_model::doc::{
     Align, Block, BlockId, CharFormat, CharProp, Color, Container, Doc, FontRef, Fragment,
     Highlight, Inline, PAGE_BREAK, ParaFormat, ParaProp, Paragraph, Pos, RichText, StyleKind,
-    Underline,
+    Underline, script,
 };
 use ed_model::doc_ops::DocOp;
 use ed_model::history::Document;
@@ -576,6 +576,8 @@ impl<'a> WordTools<'a> {
         touched: Vec<BlockId>,
         details: Value,
     ) -> Result<Value, String> {
+        let mut ops = ops;
+        self.mark_nepali(&mut ops);
         let id = self
             .suggestions
             .propose(
@@ -610,6 +612,31 @@ impl<'a> WordTools<'a> {
             label: label.clone(),
         });
         Ok(proposed(id, &label, details))
+    }
+
+    /// Marks new Nepali text as Word does, or it shows it in a font of its
+    /// own choice.
+    fn mark_nepali(&self, ops: &mut [DocOp]) {
+        for op in ops {
+            match op {
+                DocOp::InsertText { at, text } => {
+                    let there = self.scratch.paragraph(at.block);
+                    let on = there.map_or(Some(false), |p| script::goes_on(&p.text, at.offset));
+                    // Inside a word without a mark it has none either.
+                    if let Some(on) = on {
+                        script::mark_scripts(text, on);
+                    }
+                }
+                DocOp::InsertBlocks { blocks, .. } => {
+                    for (_, block) in &mut blocks.blocks {
+                        if let Block::Paragraph(p) = block {
+                            script::mark_scripts(&mut p.text, false);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     fn paragraph(&self, id: u64) -> Result<(BlockId, &Paragraph), String> {

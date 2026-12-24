@@ -39,8 +39,17 @@ fn crc(data: &[u8]) -> u32 {
 
 /// A PNG file of pixels with red, green, blue and alpha.
 pub fn encode(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
-    let opaque = pixels.chunks_exact(4).all(|pixel| pixel[3] == 255);
-    let gray = opaque && pixels.chunks_exact(4).all(|p| p[0] == p[1] && p[1] == p[2]);
+    let opaque = pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|pixel| pixel[3] == 255);
+    let gray = opaque
+        && pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| p[0] == p[1] && p[1] == p[2]);
     let (kind, size) = match (opaque, gray) {
         (true, true) => (0, 1),
         (true, false) => (2, 3),
@@ -53,7 +62,7 @@ pub fn encode(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
         // plain areas alike.
         data.push(1);
         let mut before = [0u8; 4];
-        for pixel in line.chunks_exact(4) {
+        for pixel in line.as_chunks::<4>().0 {
             for channel in 0..size {
                 data.push(pixel[channel].wrapping_sub(before[channel]));
             }

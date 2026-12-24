@@ -19,7 +19,7 @@ use gpui::{
     WindowBounds, WindowOptions, div, point, prelude::*, px, relative, rgb, size,
 };
 
-use super::change::{Stills, layers};
+use super::change::{Part, Stills, layers};
 use super::clips::Clips;
 use super::ink::{Ink, Tool};
 use super::morphing::Player;
@@ -31,6 +31,7 @@ use super::{
     ShowNext, ShowPresenter, ShowPrev, ShowSlides, ShowStop, ShowWhite, Start, Step, UseArrow,
     UseEraser, UseHighlighter, UseLaser, UsePen, fit,
 };
+use crate::canvas::Area;
 use crate::paint::Painter;
 use crate::view::AppShaper;
 
@@ -714,10 +715,10 @@ impl ShowWindow {
                     .children(self.slide(moment, (x * (k - 1.0), y * (k - 1.0)), all, window, cx))
             }
             Effect::Pieces(key) => {
-                let (stills, k) = self.stills(number, (left, moment), k, window, cx);
+                let (stills, k) = self.stills(number, &key, (left, moment), k, window, cx);
                 let size = self.show.read(cx).play.pres.size;
                 let page = (ed_slides::px(size.width), ed_slides::px(size.height));
-                screen.children(layers(&key, k, page, number, &stills))
+                screen.children(layers(&key, k, page, number, &stills, window))
             }
         }
     }
@@ -778,6 +779,7 @@ impl ShowWindow {
     fn stills(
         &self,
         number: u64,
+        key: &str,
         (old, new): (Option<Moment>, Moment),
         k: f32,
         window: &mut Window,
@@ -796,16 +798,21 @@ impl ShowWindow {
             old.drop_from(window);
         }
         let stills = self.show.update(cx, |s, _| {
-            let mut draw = |m: Moment| {
-                let items = s.play.items(m);
+            let draw = |is_new: bool, part: Part| {
+                let m = if is_new { new } else { old? };
+                let items = s.play.items(m, part);
                 let with = (s.play.renderer.shaper(), Some(&s.play.pres.media));
                 let mut painter = self.painter.borrow_mut();
-                painter.still(&items, scale, (across, down), ed_render::Color(0xFF), with)
+                let below = ed_render::Color(if part == Part::Content { 0 } else { 0xFF });
+                let area = Area {
+                    left: 0,
+                    top: 0,
+                    width: across,
+                    height: down,
+                };
+                Some(painter.drawn_on(&items, scale, area, below, with))
             };
-            let stills = Stills {
-                old: old.and_then(&mut draw),
-                new: draw(new),
-            };
+            let stills = Stills::of(key, draw);
             if first {
                 s.play.restart_change(Instant::now());
             }

@@ -16,6 +16,7 @@ pub mod painting;
 pub mod panel;
 pub mod pdf;
 pub mod review;
+mod review_places;
 pub mod rules;
 pub mod runner;
 pub mod runners;

@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use ed_model::doc::{TabAlign, TabLeader, TabStop};
+use ed_model::doc::{LINE_BREAK, TabAlign, TabLeader, TabStop};
 
 use crate::layout::{Line, Run};
 use crate::page::{Extras, Look};
@@ -99,7 +99,19 @@ impl Text {
 
     /// Adds a character to what is there, or in front of `next`.
     fn push_char(&mut self, c: char) {
-        if let Some(last) = self.bits.last_mut() {
+        // A space behind a small raised or lowered letter is as wide as all.
+        let plain = self
+            .bits
+            .last()
+            .filter(|last| c == ' ' && last.extras.rise != 0);
+        let plain = plain.and_then(|_| self.bits.iter().rfind(|bit| bit.extras.rise == 0));
+        if let Some(look) = plain.map(|bit| bit.look.clone()) {
+            self.bits.push(Bit {
+                text: c.into(),
+                look,
+                extras: Extras::default(),
+            });
+        } else if let Some(last) = self.bits.last_mut() {
             last.text.push(c);
         }
     }
@@ -115,7 +127,12 @@ impl Text {
         for (index, line) in para.lines.iter().enumerate() {
             let is_wide = para.align == Align::Justify && index + 1 < count;
             if index > 0 {
-                out.next_line(&para.lines[index - 1], line, words);
+                let above = &para.lines[index - 1];
+                if para.is_broken(above, line, sides) {
+                    out.push_char(LINE_BREAK);
+                } else {
+                    out.next_line(above, line, words);
+                }
             }
             let mut end = 0.0;
             for (at, chunk) in line.chunks.iter().enumerate() {
@@ -133,10 +150,21 @@ impl Text {
                     }
                 }
                 chunk.runs.iter().for_each(|run| out.push(run));
-                end = chunk.x1;
+                end = chunk.x1.max(end);
+            }
+        }
+        // Lines that are filled by moving letters apart say nothing.
+        let mut spacings = out.bits.iter().map(|bit| bit.extras.spacing);
+        let first = spacings.next();
+        if para.align == Align::Justify || spacings.any(|own| Some(own) != first) {
+            for bit in &mut out.bits {
+                bit.extras.spacing = 0;
             }
         }
         out.replace_dots(sides.1 - sides.0);
+        if count == 1 {
+            out.replace_open(para.lines[0].x1 - sides.0);
+        }
         out
     }
 
@@ -172,17 +200,21 @@ impl Text {
         if last.is_some_and(is_hyphen) {
             let before = above.text();
             let is_word = before.chars().rev().nth(1).is_some_and(char::is_alphabetic);
-            if last == Some('\u{AD}') || is_word && !words.keeps(&before, &line.text()) {
-                if let Some(last) = self.bits.last_mut() {
-                    last.text.pop();
-                }
+            let is_cut = last == Some('\u{AD}') || is_word && !words.keeps(&before, &line.text());
+            if is_cut && let Some(last) = self.bits.last_mut() {
+                last.text.pop();
             }
             if is_word || last == Some('\u{AD}') {
                 return;
             }
         }
         let is_dense = last.is_some_and(is_dense) && first.is_some_and(is_dense);
-        if !is_dense && last.is_some_and(|c| c != ' ') {
+        // A dash between two words without spaces has none here either.
+        let text = above.text();
+        let mut end = text.trim_end().chars().rev();
+        let is_dash = end.next().is_some_and(|c| matches!(c, '–' | '—'))
+            && end.next().is_some_and(char::is_alphanumeric);
+        if !is_dense && !is_dash && last.is_some_and(|c| c != ' ') {
             self.push_char(' ');
         }
     }
@@ -219,6 +251,21 @@ impl Text {
             }
         }
         self.bits.retain(|bit| !bit.text.is_empty());
+    }
+
+    /// A line to write on at the end becomes a tab that draws one.
+    fn replace_open(&mut self, end: f32) {
+        let Some(last) = self.bits.last_mut() else {
+            return;
+        };
+        let text = last.text.trim_end();
+        let rest = text.trim_end_matches('_').len();
+        if text.len() - rest < 10 {
+            return;
+        }
+        last.text.truncate(rest);
+        last.text.push('\t');
+        self.add_stop(end, TabAlign::Left, TabLeader::Underscore);
     }
 
     /// Takes the first bytes off: the label of a list.

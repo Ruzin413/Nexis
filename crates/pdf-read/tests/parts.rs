@@ -92,3 +92,51 @@ fn links_and_bookmarks_lead_to_places() {
     assert_eq!(titles, [(0, "One"), (1, "क")]);
     assert_eq!(marks[0].goal, Some(to(0, None, Some(90.0))));
 }
+
+#[test]
+fn figures_are_known_by_their_forms() {
+    let form = "<</Type/XObject/Subtype/Form/BBox[0 0 50 40]/Length 57>>\nstream\n\
+        0 0 10 10 re f 20 0 10 10 re f 0 20 10 10 re f 3 3 1 1 re \nendstream";
+    let bodies = [
+        "<</Type/Catalog/Pages 2 0 R>>",
+        "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents 4 0 R\
+         /Resources<</XObject<</X 5 0 R>>>>>>",
+        "<</Length 45>>\nstream\n0 0 5 5 re f q 2 0 0 1 10 20 cm /X Do Q      \nendstream",
+        form,
+    ];
+    let parts = parts(pdf(&bodies, "/Root 1 0 R"));
+    assert_eq!(parts.figures.len(), 1);
+    // Twice as wide, and counted from the top of the page.
+    assert_eq!(parts.figures[0].area, [10.0, 40.0, 110.0, 80.0]);
+    assert_eq!(parts.figures[0].drawn, 3);
+}
+
+#[test]
+fn what_is_shown_counts_more_than_what_is_said() {
+    let content = "/Span <</ActualText (mailto:me@home)>> BDC BT /F1 10 Tf 20 700 Td (me@home) Tj ET EMC \
+        /Span <</ActualText (Hopeful novelist: 3)>> BDC BT /F1 10 Tf 20 660 Td (Hopeful nov-) Tj \
+        0 -12 Td (elist) Tj ET EMC \
+        /Span <</ActualText (phone: )>> BDC BT /F1 10 Tf 20 600 Td (x) Tj ET EMC \
+        /Span <</ActualText (\\\\faTrophy : )>> BDC BT /F1 10 Tf 20 500 Td (y) Tj ET EMC";
+    let fonts = "/F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+    let parts = parts(page_with_fonts(content, fonts, &[]));
+    let texts: Vec<&str> = parts.text.iter().map(|t| t.run.text.as_str()).collect();
+    assert_eq!(texts, ["me@home", "Hopeful nov-", "elist", "phone: ", ""]);
+    let first = &parts.text[0].run;
+    assert_eq!(first.glyphs[2].text, 2..3);
+}
+
+#[test]
+fn transparent_text_is_pale() {
+    let form = "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents 4 0 R\
+         /Resources<</ExtGState<</G<</ca 0.5>>>>/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>>>";
+    let bodies = [
+        "<</Type/Catalog/Pages 2 0 R>>",
+        "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        form,
+        "<</Length 45>>\nstream\n/G gs BT /F1 10 Tf 20 50 Td 1 0 0 rg (a) Tj ET\nendstream",
+    ];
+    let parts = parts(pdf(&bodies, "/Root 1 0 R"));
+    assert_eq!(parts.text[0].color, [255, 128, 128]);
+}

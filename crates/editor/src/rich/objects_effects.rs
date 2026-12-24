@@ -317,8 +317,10 @@ mod tests {
                 (s.len, l.shadow.is_some(), l.glow.is_some())
             })
             .collect();
-        // Devanagari letters have three bytes.
-        assert_eq!(has, [(3, true, true), (16, false, true)]);
+        // Devanagari letters have three bytes, and a piece of their own with
+        // the space behind them.
+        let glow = |len| (len, false, true);
+        assert_eq!(has, [(3, true, true), glow(1), glow(10), glow(5)]);
         assert_eq!(e.letter_look().glow, Some(GLOW));
         assert!(e.set_letter_effect(&LetterEffect::Glow(None)));
         assert!(e.set_letter_effect(&LetterEffect::Shadow(None)));

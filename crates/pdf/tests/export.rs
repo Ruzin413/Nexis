@@ -810,6 +810,32 @@ fn pictures_are_embedded_once_with_their_alpha() {
     assert_eq!(pdf.inflated_text(mask), "AB");
 }
 
+/// A name that comes later and sorts earlier must not move the others.
+#[test]
+fn each_page_shows_its_own_picture() {
+    let mut export = PdfExport::new();
+    for (media, width) in [("b", 3), ("a", 5), ("c", 7), ("b", 3)] {
+        let pixels = vec![255; width as usize * 4];
+        export.add_picture(media, Picture::rgba(width, 1, &pixels).unwrap());
+        let items = vec![Item::Image {
+            rect: Rect::new(0.0, 0.0, 10.0, 10.0),
+            media: media.into(),
+        }];
+        let list = DisplayList { items };
+        export.add_page(100.0, 100.0, 1.0, &list, &[]).unwrap();
+    }
+    let pdf = check_pdf(&export.finish().unwrap());
+    let widths = pdf.pages().into_iter().map(|page| {
+        let page = support::body_text(page);
+        let content = pdf.inflated_text(extract_ref(&page, "/Contents ").unwrap().0);
+        let start = content.find("/Im").unwrap();
+        let name = content[start..].split_whitespace().next().unwrap();
+        let picture = extract_ref(&page, &format!("{name} ")).unwrap().0;
+        extract_int(&support::body_text(pdf.object(picture)), "/Width ").unwrap()
+    });
+    assert_eq!(widths.collect::<Vec<_>>(), [3, 5, 7, 3]);
+}
+
 #[test]
 fn jpegs_are_stored_as_they_are() {
     let jpeg = |marker: u8, components: u8| {

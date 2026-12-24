@@ -337,9 +337,38 @@ impl SlidesView {
         if let Some((i, id)) = pressed {
             self.look_at_slide(id);
             self.followed = Some(i);
+            self.follow_card(id, cx);
         }
         cx.notify();
         true
+    }
+
+    /// The bar and the chat speak of the slide that is looked at.
+    fn follow_card(&mut self, id: SlideId, cx: &mut Context<Self>) {
+        let Some(p) = &mut self.proposed else { return };
+        let is_here = |c: &DeckCard| c.slides.contains(&id);
+        if p.cards.get(p.at).is_some_and(is_here) {
+            return;
+        }
+        if let Some(at) = p.cards.iter().position(is_here) {
+            p.at = at;
+            cx.emit(ProposalAsk::Look(p.cards[at].card));
+        }
+    }
+
+    /// "Slide 3 of 5", counted as the list shows them.
+    pub(super) fn proposed_status(&self) -> Option<String> {
+        self.proposed_view()?;
+        let p = self.proposed.as_ref()?;
+        let pres = p.editor.presentation();
+        let id = p.viewing.or(self.editor.current_slide())?;
+        let n = pres.slide_index(id)? + 1;
+        let new = if p.viewing.is_some() {
+            ", proposed"
+        } else {
+            ""
+        };
+        Some(format!("Slide {n} of {}{new}", pres.slide_ids().len()))
     }
 
     fn look_at_slide(&mut self, id: SlideId) {

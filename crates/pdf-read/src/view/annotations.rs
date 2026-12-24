@@ -10,7 +10,10 @@ impl Drawer<'_> {
             let get = |key: &str| document.lookup(&dict, key).unwrap_or(Object::Null);
             let subtype = get("Subtype");
             let flags = get("F").as_int().unwrap_or(0);
-            let is_hidden = flags & (HIDDEN | NO_VIEW) != 0
+            // The frame around a link is no part of the page.
+            let is_frame = self.texts.is_some() && subtype.is_name("Link");
+            let is_hidden = is_frame
+                || flags & (HIDDEN | NO_VIEW) != 0
                 || subtype.is_name("Popup")
                 || dict.get("OC").is_some_and(|layer| self.is_off(layer));
             let Some(rect) = document.rect(&get("Rect")).filter(|_| !is_hidden) else {
