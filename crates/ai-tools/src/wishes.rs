@@ -51,6 +51,10 @@ pub struct PictureWish {
     /// leave the PC in a search.
     pub search: String,
     pub kind: PictureKind,
+    /// It shows certain real people, a building or an event: painted, their
+    /// faces would be invented.
+    #[serde(default)]
+    pub real: bool,
 }
 
 /// The pictures of one call, with one line of style for all of them.
@@ -88,6 +92,8 @@ struct One {
     search: String,
     #[serde(default)]
     kind: Value,
+    #[serde(default)]
+    real: Value,
 }
 
 fn line(text: &str) -> String {
@@ -141,6 +147,7 @@ pub(crate) fn read(
             mood: line(&p.mood),
             alt: or_shows(line(&p.alt)),
             search: search.join(" "),
+            real: p.real == Value::Bool(true) || p.real.as_str() == Some("true"),
             kind: serde_json::from_value(p.kind).unwrap_or_default(),
             shows,
         });
@@ -157,7 +164,7 @@ pub(crate) fn definition() -> ToolDefinition {
     let text = |d: &str| json!({"type": "string", "description": d});
     ToolDefinition::function(
         WANT,
-        "Ask for pictures where they help, all in one call. The user is asked where each comes from: own file, icon, free photo or painted. Never promise a picture before.",
+        "Ask for pictures where they help, all in one call, the one that adds most first: the user may take only the first ones. The user is asked where each comes from: own file, icon, free photo or painted. Never promise a picture before.",
         json!({
             "type": "object",
             "properties": {
@@ -175,6 +182,7 @@ pub(crate) fn definition() -> ToolDefinition {
                         "alt": text("For those who cannot see it."),
                         "search": text("2 to 5 general words to look for it, nothing private."),
                         "kind": {"type": "string", "enum": ["real", "idea", "symbol"]},
+                        "real": {"type": "boolean", "description": "True for certain real people, a group, building or event, such as the Beatles: these need a true photo."},
                     },
                     "required": ["shows", "search", "kind"],
                 }},
@@ -197,7 +205,7 @@ mod tests {
         let there = |p: &WishPlace| (*p != WishPlace::Block(9)).then_some(1.5);
         let args = json!({"style": "calm watercolor", "pictures": [
             {"slide": 4, "shape": 7, "shows": "Two hands\n plant a tree", "why": "step two",
-             "search": "hands planting tree seedling garden spring soil water sun", "kind": "real"},
+             "search": "hands planting tree seedling garden spring soil water sun", "kind": "real", "real": true},
             {"block": 3, "shows": "A lamp", "kind": "nonsense"},
         ]});
         let wishes = read(&call(args), &there).unwrap();
@@ -210,6 +218,7 @@ mod tests {
             shape: Some(7),
         };
         assert_eq!((&first.place, first.kind), (&slot, PictureKind::Real));
+        assert_eq!((first.real, second.real), (true, false));
         assert_eq!(first.shows, "Two hands plant a tree");
         assert_eq!(first.alt, first.shows);
         assert_eq!(first.search.split(' ').count(), 8);

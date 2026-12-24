@@ -1,7 +1,7 @@
 //! The card that asks where a picture is to come from, and brings it. The
 //! chat shows it below the conversation, Insert > Picture in a dialog.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{TryRecvError, channel};
@@ -52,11 +52,15 @@ pub struct Offer {
     pub price: Option<f64>,
     /// Dollars that may be spent on one file.
     pub limit: f64,
+    /// How many are painted to choose one from.
+    pub tries: usize,
 }
 
 pub enum DeskEvent {
     /// The user agreed to the price of these.
     Paint(Vec<u64>),
+    /// So many are to be painted for each, to choose from.
+    Tries(usize),
     /// So many dollars were spent, or came back.
     Spent(f64),
     /// All pictures are in or not wanted.
@@ -89,6 +93,23 @@ enum Arrived {
 /// A picture, if it is one, and what it cost.
 type Came = (Option<Vec<u8>>, Option<f64>);
 
+/// A picture that came, for the card, and its width by its height.
+#[derive(Clone)]
+pub(super) struct Shown {
+    pub image: Arc<Image>,
+    pub ratio: f32,
+}
+
+/// Several painted for one line.
+#[derive(Default)]
+struct Tried {
+    left: usize,
+    /// The picture, and what it cost.
+    got: Vec<(Vec<u8>, Option<f64>)>,
+    /// Why one did not come, when none did.
+    failed: Option<String>,
+}
+
 /// Where it stands now.
 #[derive(Clone)]
 enum Stands {
@@ -108,6 +129,17 @@ pub struct Desk {
     pub(super) lines: Lines,
     /// The line whose photos, icons or price are shown.
     pub(super) open: Option<u64>,
+    /// The user is asked first how many of the pictures they want; those
+    /// ticked off are in here.
+    pub(super) how_many: bool,
+    pub(super) unticked: HashSet<u64>,
+    /// What came, to be seen in the card.
+    pub(super) came: HashMap<u64, Shown>,
+    tried: HashMap<u64, Tried>,
+    /// The painted ones to choose from, by their keys in `previews`.
+    drafts: HashMap<String, (Vec<u8>, Option<f64>)>,
+    /// Who painted them.
+    painter: String,
     /// The next answer is for all that are not answered.
     pub(super) for_all: bool,
     /// Authors stand in a list at the end, not below each picture.
@@ -181,6 +213,12 @@ impl Desk {
             spent: 0.0,
             lines: Lines::default(),
             open: None,
+            how_many: false,
+            unticked: HashSet::new(),
+            came: HashMap::new(),
+            tried: HashMap::new(),
+            drafts: HashMap::new(),
+            painter: String::new(),
             for_all: false,
             list_at_end: false,
             named: Vec::new(),
@@ -203,7 +241,10 @@ impl Desk {
         // What is finished makes room for the new ones.
         if self.lines.is_over() {
             self.lines.list.clear();
+            self.came.clear();
+            self.open = None;
         }
+        let first = self.lines.list.is_empty();
         if !wishes.style.is_empty() {
             self.lines.style = wishes.style;
         }
@@ -218,7 +259,82 @@ impl Desk {
                 change: String::new(),
             });
         }
+        self.how_many = first && self.lines.list.len() > 1;
+        self.unticked.clear();
         cx.notify();
+    }
+
+    /// Those the user wants of all that were wished for; the others are not
+    /// asked about again.
+    pub(super) fn take_only(&mut self, ids: &[u64], window: &mut Window, cx: &mut Context<Self>) {
+        self.how_many = false;
+        let all: Vec<u64> = self.lines.list.iter().map(|l| l.id).collect();
+        for id in all.into_iter().filter(|id| !ids.contains(id)) {
+            self.leave_out(id, cx);
+        }
+        self.open = ids.first().copied();
+        window.focus(&self.focus, cx);
+        // Nothing is left to ask about.
+        if ids.is_empty() {
+            cx.emit(DeskEvent::Close);
+        }
+        cx.notify();
+    }
+
+    /// The user is content with the picture that came.
+    pub(super) fn keep(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(line) = self.lines.get(id) else {
+            return;
+        };
+        if let State::Done(what) = &line.state {
+            line.state = State::Kept(what.clone());
+        }
+        self.open = self.lines.after(id);
+        window.focus(&self.focus, cx);
+        self.finish_if_over(cx);
+        cx.notify();
+    }
+
+    /// Closes the card: what is in its place stays.
+    pub(super) fn close(&mut self, cx: &mut Context<Self>) {
+        self.name_authors(cx);
+        cx.emit(DeskEvent::Close);
+    }
+
+    /// The source of one picture for all others that wait, too. The user has
+    /// seen what painting them costs.
+    pub(super) fn same_for_rest(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let rest = self.lines.rest(id);
+        let source = self.lines.get(id).and_then(|l| l.source);
+        let Some(source) = source else { return };
+        for id in &rest {
+            if let Some(line) = self.lines.get(*id) {
+                line.source = Some(source);
+            }
+            self.begin(*id, cx);
+        }
+        self.keep(id, window, cx);
+        if source == Source::Painted {
+            cx.emit(DeskEvent::Paint(rest));
+        }
+    }
+
+    /// Shows where a picture stands in the file.
+    pub(super) fn show_place(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let place = self.lines.get(id).map(|l| l.wish.place.clone());
+        match place {
+            Some(WishPlace::Slide { slide, .. }) => {
+                self.pages.slides.update(cx, |v, cx| {
+                    v.show_slide(SlideId(slide), window, cx);
+                });
+            }
+            Some(WishPlace::Block(block)) => {
+                self.pages.document.update(cx, |d, cx| {
+                    d.show_block(BlockId(block), window, cx);
+                });
+            }
+            _ => {}
+        }
     }
 
     /// One picture where the user is, as Insert > Picture asks for it.
@@ -255,6 +371,7 @@ impl Desk {
             alt: String::new(),
             search: String::new(),
             kind: PictureKind::default(),
+            real: false,
         };
         let wishes = Wishes {
             style: String::new(),
@@ -280,6 +397,7 @@ impl Desk {
                 line.state = State::Ask;
             }
         }
+        self.tried.clear();
         cx.notify();
     }
 
@@ -313,8 +431,15 @@ impl Desk {
     }
 
     fn set(&mut self, id: u64, state: State) {
-        if let Some(line) = self.lines.get(id) {
-            line.state = state;
+        let Some(line) = self.lines.get(id) else {
+            return;
+        };
+        // Those not taken are thrown away.
+        if let State::Tries(keys) = std::mem::replace(&mut line.state, state) {
+            for key in &keys {
+                self.drafts.remove(key);
+                self.previews.remove(key);
+            }
         }
     }
 
@@ -491,7 +616,12 @@ impl Desk {
             }
         }
         self.early.retain(|(other, _)| *other != id);
+        self.came.remove(&id);
+        self.tried.remove(&id);
         self.set(id, State::Away);
+        if self.open == Some(id) {
+            self.open = self.lines.after(id);
+        }
         self.finish_if_over(cx);
         cx.notify();
     }
@@ -702,6 +832,8 @@ impl Desk {
     pub fn paint(&mut self, ids: &[u64], config: &Config, key: &ApiKey, cx: &mut Context<Self>) {
         let expected = self.offer.as_ref().ok().and_then(|o| o.price);
         let expected = expected.unwrap_or(0.0);
+        let tries = self.offer.as_ref().map_or(1, |o| o.tries.max(1));
+        self.painter = config.model.clone();
         for &id in ids {
             let style = self.lines.style.clone();
             let Some(line) = self.lines.get(id) else {
@@ -709,44 +841,111 @@ impl Desk {
             };
             line.state = State::Busy("Painting\u{2026}");
             let (text, ratio) = (prompt(line, &style), line.ratio);
-            // Counted when asked for, so that many at once cannot pass the
-            // limit together.
-            cx.emit(DeskEvent::Spent(expected));
-            let (config, key) = (config.clone(), key.clone());
-            let (name, model) = (config.provider.name.clone(), config.model.clone());
-            self.away(
-                cx,
-                move |stop| -> Result<Came, Error> {
-                    let painted = paint(&config, &key, &text, ratio, stop)?;
-                    Ok((fitting::fitting(painted.bytes), painted.cost))
-                },
-                move |this, painted: Result<Came, Error>, cx| {
-                    let real = match &painted {
-                        Ok((_, cost)) => cost.unwrap_or(expected),
-                        // It may have been painted all the same.
-                        Err(Error::Cancelled) => expected,
-                        Err(_) => 0.0,
-                    };
-                    cx.emit(DeskEvent::Spent(real - expected));
-                    match painted {
-                        Ok((Some(bytes), cost)) => {
-                            let cost = cost.map(|c| format!(", {}", dollars(c)));
-                            let new = Arrived::Picture {
-                                bytes,
-                                credit: None,
-                                about: None,
-                                what: format!("Painted by {model}{}", cost.unwrap_or_default()),
-                            };
-                            this.arrive(id, new, cx);
-                        }
-                        Ok((None, _)) => this.set(id, State::Failed(NO_PICTURE.into())),
-                        Err(Error::Cancelled) => {}
-                        Err(e) => this.set(id, State::Failed(why(&e, &name))),
-                    }
+            self.tried.insert(
+                id,
+                Tried {
+                    left: tries,
+                    ..Tried::default()
                 },
             );
+            for n in 0..tries {
+                // The same words twice may bring the same picture twice.
+                let text = match n {
+                    0 => text.clone(),
+                    n => format!("{text} Another view, number {}.", n + 1),
+                };
+                // Counted when asked for, so that many at once cannot pass the
+                // limit together.
+                cx.emit(DeskEvent::Spent(expected));
+                let (config, key) = (config.clone(), key.clone());
+                let name = config.provider.name.clone();
+                self.away(
+                    cx,
+                    move |stop| -> Result<Came, Error> {
+                        let painted = paint(&config, &key, &text, ratio, stop)?;
+                        Ok((fitting::fitting(painted.bytes), painted.cost))
+                    },
+                    move |this, painted: Result<Came, Error>, cx| {
+                        let real = match &painted {
+                            Ok((_, cost)) => cost.unwrap_or(expected),
+                            // It may have been painted all the same.
+                            Err(Error::Cancelled) => expected,
+                            Err(_) => 0.0,
+                        };
+                        cx.emit(DeskEvent::Spent(real - expected));
+                        let came = match painted {
+                            Ok((Some(bytes), cost)) => Ok((bytes, cost)),
+                            Ok((None, _)) => Err(NO_PICTURE.to_owned()),
+                            Err(Error::Cancelled) => return,
+                            Err(e) => Err(why(&e, &name)),
+                        };
+                        this.one_painted(id, came, cx);
+                    },
+                );
+            }
         }
         cx.notify();
+    }
+
+    /// One of those painted for a line came, or did not.
+    fn one_painted(
+        &mut self,
+        id: u64,
+        came: Result<(Vec<u8>, Option<f64>), String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tried) = self.tried.get_mut(&id) else {
+            return;
+        };
+        tried.left = tried.left.saturating_sub(1);
+        match came {
+            Ok(one) => tried.got.push(one),
+            Err(why) => tried.failed = Some(why),
+        }
+        if tried.left > 0 {
+            return;
+        }
+        let Some(mut tried) = self.tried.remove(&id) else {
+            return;
+        };
+        if tried.got.len() < 2 {
+            return match tried.got.pop() {
+                Some((bytes, cost)) => self.take_painted(id, bytes, cost, cx),
+                None => self.set(id, State::Failed(tried.failed.unwrap_or_default())),
+            };
+        }
+        let mut keys = Vec::new();
+        for (n, one) in tried.got.into_iter().enumerate() {
+            let key = format!("painted {id} {n}");
+            self.previews.insert(key.clone(), shown(one.0.clone()));
+            self.drafts.insert(key.clone(), one);
+            keys.push(key);
+        }
+        self.set(id, State::Tries(keys));
+    }
+
+    /// The user took one of several; the others are thrown away.
+    pub(super) fn take_try(&mut self, id: u64, key: &str, cx: &mut Context<Self>) {
+        let taken = self.drafts.remove(key);
+        if let Some((bytes, cost)) = taken {
+            self.take_painted(id, bytes, cost, cx);
+        }
+        cx.notify();
+    }
+
+    fn take_painted(&mut self, id: u64, bytes: Vec<u8>, cost: Option<f64>, cx: &mut Context<Self>) {
+        let cost = cost
+            .map(|c| format!(", {}", dollars(c)))
+            .unwrap_or_default();
+        // Nobody shall take it for a photo.
+        let real = self.lines.get(id).is_some_and(|l| l.wish.real);
+        let new = Arrived::Picture {
+            bytes,
+            credit: real.then(|| "Painted by AI".to_owned()),
+            about: real.then(|| "painted by AI, not a photo".to_owned()),
+            what: format!("Painted by {}{cost}", self.painter),
+        };
+        self.arrive(id, new, cx);
     }
 
     /// Something came for a line: into its place, or kept until its slide
@@ -777,10 +976,29 @@ impl Desk {
             return self.set(id, State::Busy(text));
         }
         let alt = line.wish.alt.clone();
+        let picture = match &new {
+            Arrived::Picture { bytes, .. } => seen(bytes),
+            Arrived::Icon(_) => None,
+        };
+        let is_open = self.current().is_some_and(|l| l.id == id);
         match self.place(id, &place, &alt, new, cx) {
             Ok(what) => {
-                self.set(id, State::Done(what));
-                self.open = self.open.filter(|open| *open != id);
+                match picture {
+                    Some(picture) => drop(self.came.insert(id, picture)),
+                    None => drop(self.came.remove(&id)),
+                }
+                // Alone in its dialog it is what the user asked for.
+                self.set(
+                    id,
+                    match self.alone {
+                        true => State::Kept(what),
+                        false => State::Done(what),
+                    },
+                );
+                // It stays in sight until the user says it is right.
+                if is_open {
+                    self.open = Some(id);
+                }
                 self.finish_if_over(cx);
             }
             Err(text) => self.set(id, State::Failed(text)),
@@ -886,7 +1104,8 @@ impl Desk {
         if let Some(stands) = stands {
             self.stands.insert(id, stands);
         }
-        self.named.extend(credit.filter(|_| self.list_at_end));
+        let credit = credit.filter(|c| self.list_at_end && !self.named.contains(c));
+        self.named.extend(credit);
         Ok(what)
     }
 
@@ -895,6 +1114,12 @@ impl Desk {
         if !self.lines.is_over() {
             return;
         }
+        self.name_authors(cx);
+        cx.emit(DeskEvent::Over);
+    }
+
+    /// The list of authors at the end, if the user wants one.
+    fn name_authors(&mut self, cx: &mut Context<Self>) {
         let names = std::mem::take(&mut self.named);
         if !names.is_empty() {
             const TITLE: &str = "Picture credits";
@@ -912,7 +1137,6 @@ impl Desk {
                 Kind::Excel | Kind::Pdf => {}
             }
         }
-        cx.emit(DeskEvent::Over);
     }
 
     /// The page of the settings about pictures.
@@ -926,6 +1150,13 @@ impl Desk {
             cx.emit(DeskEvent::Over);
         }
     }
+}
+
+/// A picture that came, for the card.
+fn seen(bytes: &[u8]) -> Option<Shown> {
+    let ratio = fitting::ratio(bytes)?;
+    let image = shown(bytes.to_vec())?;
+    Some(Shown { image, ratio })
 }
 
 /// A picture as the window shows it.

@@ -6,14 +6,13 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ed_ai_tools::{Dressed, TemplateAbout, TemplateShelf};
+use ed_ai_tools::{TemplateAbout, TemplateShelf};
 use ed_model::doc::Media;
 use ed_model::slide_ops::SlideOp;
 use ed_model::slides::Presentation;
 use ed_pptx::PptxFile;
 use ed_slides::template::{About, TemplateId, Templates, design_ops};
 
-use super::given::{Look, Read};
 use crate::gallery::shelf::AllTemplates;
 
 /// Where a request finds templates.
@@ -23,8 +22,6 @@ pub struct Place {
     pub folder: PathBuf,
     /// The package the presentation is saved from.
     pub base: Option<Arc<PptxFile>>,
-    /// Files the user gave for the chat.
-    pub given: Vec<Arc<Read>>,
 }
 
 /// What a new design brought: from now on the presentation must be saved
@@ -85,39 +82,20 @@ impl TemplateShelf for Shelf {
     }
 
     fn dress(&self, id: &str, pres: &mut Presentation) -> Result<Vec<SlideOp>, String> {
+        let first = "The design needs the file of the presentation. Ask the user to save it first.";
+        let from = self.place.base.clone().ok_or(first)?;
+        let package = self.package().ok_or(first)?;
         let like = self.all().file(&TemplateId(id.to_owned()))?;
-        self.dress_in(&like, pres)
-    }
-
-    fn dress_like(&self, file: usize, pres: &mut Presentation) -> Result<Dressed, String> {
-        let file = file.checked_sub(1).and_then(|i| self.place.given.get(i));
-        let file = file.ok_or("There is no file with this number.")?;
-        if let Look::Slides { bytes, .. } = &file.look {
-            let ops = self.dress_in(bytes, pres)?;
-            return Ok(Dressed { ops, note: None });
-        }
-        let new = file.look.theme();
-        let mut ops = Vec::new();
-        for (id, master) in &pres.masters {
-            // Other fonts and colors in the same theme.
-            let mut theme = master.theme.clone();
-            theme.colors = new.colors;
-            theme.color_name.clone_from(&new.name);
-            theme.font_name.clone_from(&new.name);
-            theme.major.latin.clone_from(&new.major.latin);
-            theme.minor.latin.clone_from(&new.minor.latin);
-            if theme != master.theme {
-                ops.push(SlideOp::SetTheme {
-                    master: *id,
-                    theme: Box::new(theme),
-                });
-            }
-        }
-        let note = "Only its colors and fonts could be taken over, as it is no presentation.";
-        Ok(Dressed {
-            ops,
-            note: Some(note.to_owned()),
-        })
+        let new = design_ops(pres, &package, &like).map_err(|e| e.to_string())?;
+        let mut brought = self.brought.borrow_mut();
+        let mut media = brought.take().map(|b| b.media).unwrap_or_default();
+        media.extend(new.media);
+        *brought = Some(Brought {
+            from,
+            file: Arc::new(new.file),
+            media,
+        });
+        Ok(new.ops)
     }
 
     fn save(&self, about: &TemplateAbout, pres: &Presentation) -> Result<String, String> {
@@ -131,25 +109,6 @@ impl TemplateShelf for Shelf {
         };
         let saved = self.all().save(about, pres);
         saved.map(|id| id.0).map_err(|e| e.to_string())
-    }
-}
-
-impl Shelf {
-    /// The design of the presentation in the file `like`.
-    fn dress_in(&self, like: &[u8], pres: &mut Presentation) -> Result<Vec<SlideOp>, String> {
-        let first = "The design needs the file of the presentation. Ask the user to save it first.";
-        let from = self.place.base.clone().ok_or(first)?;
-        let package = self.package().ok_or(first)?;
-        let new = design_ops(pres, &package, like).map_err(|e| e.to_string())?;
-        let mut brought = self.brought.borrow_mut();
-        let mut media = brought.take().map(|b| b.media).unwrap_or_default();
-        media.extend(new.media);
-        *brought = Some(Brought {
-            from,
-            file: Arc::new(new.file),
-            media,
-        });
-        Ok(new.ops)
     }
 }
 
@@ -184,7 +143,6 @@ mod tests {
         let place = Place {
             folder: folder("none"),
             base: file.base(),
-            given: Vec::new(),
         };
         let all = Shelf::new(place.clone()).list();
         assert!(all.len() >= 20, "{}", all.len());
@@ -231,7 +189,6 @@ mod tests {
         let place = Place {
             folder: folder("kept"),
             base: file.base(),
-            given: Vec::new(),
         };
         let shelf = Shelf::new(place.clone());
         let mut list = Suggestions::new();

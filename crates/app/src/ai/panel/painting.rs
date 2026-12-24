@@ -109,6 +109,7 @@ impl Assistant {
                 model: m.name,
                 price: m.price,
                 limit: chosen.limit,
+                tries: chosen.tries,
             }),
             (None, Some((_, List::Loading(_)))) => Err("Looking for its models\u{2026}".into()),
             (None, _) => Err(format!("Choose a picture model of {}.", provider.name)),
@@ -246,6 +247,13 @@ impl Assistant {
                     self.setup.store_problem = Some(e);
                 }
             }
+            DeskEvent::Tries(n) => {
+                let mut chosen = painting::chosen(&self.setup.store);
+                chosen.tries = *n;
+                if let Err(e) = painting::choose(&mut self.setup.store, &chosen) {
+                    self.setup.store_problem = Some(e);
+                }
+            }
             DeskEvent::Over => {}
             DeskEvent::Close if !alone => self.painting.cards[place(kind)] = None,
             DeskEvent::Close => {}
@@ -260,7 +268,8 @@ impl Assistant {
             return;
         };
         let spent = self.painting.spent[place(kind)];
-        let fits = |o: &Offer| within(o.limit, spent, ids.len(), o.price);
+        let count = ids.len() * chosen.tries;
+        let fits = |o: &Offer| within(o.limit, spent, count, o.price);
         if !offer.is_ok_and(|o| fits(&o)) {
             return;
         }

@@ -6,7 +6,6 @@
 mod draw;
 mod group;
 mod layouts;
-mod like;
 mod look;
 mod pages;
 mod path;
@@ -31,9 +30,8 @@ use ed_slides::template::{self, Block};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::args::{Call, plain, tool_name};
+use crate::args::{Call, plain};
 use crate::content::SMALL_CHARS;
-use crate::files::{TAKE_LAYOUT, take_layout};
 use crate::prompt::FileView;
 use crate::rewrite::{
     SHOWN_CHARS, apply_edits, checked_text, format_for, fresh_ids, occurrences, replace_found,
@@ -43,7 +41,6 @@ use crate::tools::{NoArgs, Proposal};
 use crate::word::{FindTextArgs, MAX_CHANGES, listed};
 
 pub use group::{by_slide, slides_of};
-pub use like::Dressed;
 pub use look::{MAX_SHOWN, Seen, SlideEyes};
 pub use templates::{TemplateAbout, TemplateShelf};
 
@@ -100,8 +97,6 @@ pub struct SlideTools<'a> {
     sees: bool,
     looks: usize,
     shelf: Option<&'a dyn TemplateShelf>,
-    /// How many files the user gave.
-    files: usize,
     /// Whether the tools for a design were sent, and whether they should.
     design: bool,
     design_wanted: bool,
@@ -138,7 +133,6 @@ impl<'a> SlideTools<'a> {
             sees: false,
             looks: 0,
             shelf: None,
-            files: 0,
             design: false,
             design_wanted: false,
             worked_on: Vec::new(),
@@ -162,11 +156,7 @@ impl<'a> SlideTools<'a> {
         let all = described().iter();
         let now = all.filter(|d| self.offered(d) && (self.design || !d.design));
         let needless = |d: &&Described| self.design && d.name == "design_tools";
-        let mut all: Vec<ToolDefinition> = now.filter(|d| !needless(d)).map(definition).collect();
-        if self.has_files() {
-            all.push(self.layout_definition());
-        }
-        all
+        now.filter(|d| !needless(d)).map(definition).collect()
     }
 
     /// Whether the app can do what a tool is for.
@@ -176,24 +166,6 @@ impl<'a> SlideTools<'a> {
             "list_templates" | "use_template" | "save_template" => self.shelf.is_some(),
             _ => true,
         }
-    }
-
-    /// So many files were given for this chat.
-    pub fn with_files(mut self, files: usize) -> Self {
-        self.files = files;
-        self
-    }
-
-    pub(crate) fn has_files(&self) -> bool {
-        self.files > 0 && self.shelf.is_some()
-    }
-
-    fn layout_definition(&self) -> ToolDefinition {
-        take_layout(
-            self.files,
-            "Master, layouts, background, colors and fonts come from it, and every slide goes to the layout of the same name or kind.",
-            like::matches_schema(),
-        )
     }
 
     /// Lets the model find, use and keep templates.
@@ -235,11 +207,6 @@ impl<'a> SlideTools<'a> {
 
     /// Runs one tool. Errors are messages for the model.
     pub fn call(&mut self, name: &str, arguments: &str) -> Result<Value, String> {
-        if self.has_files() && tool_name(name, &[TAKE_LAYOUT]) == TAKE_LAYOUT {
-            let known = vec![self.layout_definition()];
-            let call = Call::read(name, arguments, &[TAKE_LAYOUT], known)?;
-            return self.take_layout(call.args()?);
-        }
         let call = Call::read(name, arguments, &SLIDE_TOOL_NAMES, slide_definitions())?;
         let design = described().iter().find(|d| d.name == call.name);
         self.design_wanted |= design.is_some_and(|d| d.design);

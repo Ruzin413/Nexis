@@ -41,16 +41,14 @@ use crate::cell_format::{
     widths_schema,
 };
 use crate::content::{around_json, workbook_json};
-use crate::files::TAKE_LAYOUT;
 use crate::formula::{Source, check_formula, rewrite_formula};
 use crate::names::cell_title;
 use crate::prompt::FileView;
 use crate::recalc::{Place, Settled, settle};
 
 pub use design::{
-    ColumnMatch, DashPart, Dashboard, MakePivot, MakeTable, PartKind, PivotValueOf, PrintArgs,
-    ScenarioOf, SheetHands, SheetLayout, SheetLooks, SheetMatch, SheetSeen, SheetTask, SheetWorked,
-    TotalOf,
+    DashPart, Dashboard, MakePivot, MakeTable, PartKind, PivotValueOf, PrintArgs, ScenarioOf,
+    SheetHands, SheetLooks, SheetSeen, SheetTask, SheetWorked, TotalOf,
 };
 
 /// Most results of formulas in one answer.
@@ -183,8 +181,6 @@ pub struct Tools<'a> {
     proposals: Vec<Proposal>,
     /// The functions of the app, and whether the model sees pictures.
     hands: Option<&'a mut dyn SheetHands>,
-    /// How many files the user gave.
-    files: usize,
     sees: bool,
     looks: usize,
     /// The tools for more than cells were sent, and whether they should.
@@ -215,7 +211,6 @@ impl<'a> Tools<'a> {
             marks: Marks::default(),
             proposals: Vec::new(),
             hands: None,
-            files: 0,
             sees: false,
             looks: 0,
             design: false,
@@ -240,11 +235,6 @@ impl<'a> Tools<'a> {
         if self.hands.is_some() && tool_name(name, &[design::MORE]) == design::MORE {
             self.design_wanted = true;
             return Ok(json!({"note": "The tools are there now."}));
-        }
-        if self.has_files() && tool_name(name, &[TAKE_LAYOUT]) == TAKE_LAYOUT {
-            let known = vec![self.layout_definition()];
-            let call = Call::read(name, arguments, &[TAKE_LAYOUT], known)?;
-            return self.take_layout(call.args()?);
         }
         if let Some(hands) = &self.hands
             && design::DESIGN_TOOLS.contains(&tool_name(name, &design::DESIGN_TOOLS))

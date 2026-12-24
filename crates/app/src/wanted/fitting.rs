@@ -42,6 +42,12 @@ pub fn format(bytes: &[u8]) -> Option<ImageFormat> {
     }
 }
 
+/// Its width by its height.
+pub fn ratio(bytes: &[u8]) -> Option<f32> {
+    let (w, h) = size(bytes)?;
+    (w > 0 && h > 0).then(|| w as f32 / h as f32)
+}
+
 /// Whether it is small enough to be shown in the window.
 pub fn can_show(bytes: &[u8]) -> bool {
     size(bytes).is_some_and(|(w, h)| w.min(h) > 0 && w.max(h) <= 4_000)

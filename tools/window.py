@@ -1,10 +1,12 @@
 """Drives a window of Nexis that nobody sees, without the mouse and keyboard of
 the PC: several at once, while the user works.
 
-    python tools/window.py start <nexis.exe> [file] [--data folder] [--size 1366x760] [--clipboard folder]
+    python tools/window.py start <nexis.exe> [file] [--data folder] [--size 1366x760] [--clipboard folder] [--fake-ai=empty]
         starts it on a desktop of its own and prints its number. Without --data it
         gets a new, empty folder for its settings. With --clipboard the files in that
         folder are its clipboard: text.txt, html.bin, sheet.xml, picture.png.
+        The AI is always the practice one (--fake-ai): the user's keys and services are
+        never used. --fake-ai=empty starts without a key or a model.
     python tools/window.py <number> <step> <step> ...
         click=120,60  double=x,y  triple=x,y  right=x,y  move=x,y  wheel=x,y,-3
         drag=x,y>x,y  (each with ctrl+ or shift+ in front: shift+click=300,200)
@@ -180,7 +182,7 @@ def opened():
 
 
 def start(words):
-    exe, file, data, size, clipboard = None, None, None, (1366, 760), "own"
+    exe, file, data, size, clipboard, practice = None, None, None, (1366, 760), "own", "--fake-ai"
     words = list(words)
     while words:
         word = words.pop(0)
@@ -190,6 +192,10 @@ def start(words):
             clipboard = str(Path(words.pop(0)).resolve())
         elif word == "--size":
             size = tuple(int(n) for n in words.pop(0).split("x"))
+        elif word in ("--fake-ai", "--fake-ai=empty"):
+            practice = word
+        elif word.startswith("--"):
+            raise Failed(f"unknown option: {word}")
         elif exe is None:
             exe = Path(word).resolve()
         else:
@@ -209,7 +215,7 @@ def start(words):
     os.environ |= {"LOCALAPPDATA": str(data), "NEXIS_CLIPBOARD": clipboard, "NEXIS_SILENT": "1", "NEXIS_NAMES": str(names)}
     startup = Startup(cb=ctypes.sizeof(Startup), desktop=DESKTOP)
     process = Process()
-    line = ctypes.create_unicode_buffer(f'"{exe}"' + (f' "{file}"' if file else ""))
+    line = ctypes.create_unicode_buffer(f'"{exe}" {practice}' + (f' "{file}"' if file else ""))
     began = time.time()
     if not kernel32.CreateProcessW(None, line, None, None, False, 0, None, None, ctypes.byref(startup), ctypes.byref(process)):
         raise Failed(f"it does not start: {ctypes.get_last_error()}")
