@@ -25,7 +25,6 @@ use gpui::{Context, Entity, Subscription, Task, WeakEntity, Window};
 
 use super::convo::{CONTINUE, Conversation};
 use super::designing::{self, Making};
-use super::given;
 use super::keys::KeyStore;
 use super::limits;
 use super::pdf::PdfPages;
@@ -45,7 +44,6 @@ use crate::wanted::WantPicture;
 use ed_model::suggest::Suggestions;
 use ed_slides::template::Recipe;
 
-mod files;
 mod painting;
 
 /// How often a running request's events are read.
@@ -69,9 +67,6 @@ struct Slot {
     target: Option<(Provider, String)>,
     /// Whether this chat searches the web, when the user said so here.
     web: Option<bool>,
-    given: given::Files,
-    /// Paths of questions that were asked about already.
-    refused: Vec<PathBuf>,
 }
 
 impl Slot {
@@ -81,8 +76,6 @@ impl Slot {
             run: None,
             target: None,
             web: None,
-            given: given::Files::default(),
-            refused: Vec::new(),
         }
     }
 }
@@ -123,8 +116,6 @@ pub struct Assistant {
     files: Option<WeakEntity<Files>>,
     /// What the open files say about how the AI works on them.
     documents: [DocumentRules; 4],
-    /// Files offered by the paper clip.
-    recent: Vec<PathBuf>,
     kind: Kind,
     setup: Setup,
     /// Every service, presets first.
@@ -240,7 +231,6 @@ impl Assistant {
             cx.subscribe(shell, |this, _, event: &ShellEvent, cx| {
                 if let ShellEvent::KindChanged(kind) = *event {
                     this.kind = kind;
-                    this.send_held(cx);
                     this.refresh(cx);
                 }
             }),
@@ -255,7 +245,6 @@ impl Assistant {
             file,
             files: None,
             documents: Default::default(),
-            recent: Vec::new(),
             kind,
             setup,
             services: Vec::new(),
@@ -561,7 +550,9 @@ impl Assistant {
                     let kind = convo.kind;
                     *self.slot_of(kind) = Slot {
                         convo,
-                        ..Slot::new(kind)
+                        run: None,
+                        target: None,
+                        web: None,
                     };
                     self.resume_service(kind);
                 }
@@ -613,7 +604,6 @@ impl Assistant {
                     });
                 }
             }
-            ChatEvent::File(ask) => self.on_file(ask, window, cx),
             // A refusal is shown on the card itself.
             ChatEvent::Accept(card) => {
                 let _ = self.accept(*card, window, cx);
@@ -1226,21 +1216,6 @@ impl Assistant {
                 return;
             }
         };
-        if !retry && text != CONTINUE && self.holds(text, cx) {
-            return;
-        }
-        self.launch(text, retry, config, key, cx);
-    }
-
-    /// Sends a question; what it needs is there.
-    fn launch(
-        &mut self,
-        text: &str,
-        retry: bool,
-        config: ed_ai_client::Config,
-        key: ApiKey,
-        cx: &mut Context<Self>,
-    ) {
         // The price may have changed since the model was chosen.
         if let Some(ModelList::Loaded(list)) = self.lists.get(&self.provider.id)
             && let Some(model) = list.iter().find(|m| m.id == config.model)
@@ -1323,12 +1298,6 @@ impl Assistant {
                 self.gather_rules(self.kind);
                 let rules = self.documents[place(self.kind)].rules.to_send();
                 job.session().set_rules(rules);
-                let read = self.slot().given.ready();
-                let told = read.iter().map(|r| r.told.clone()).collect();
-                job.session().set_files(told);
-                if let Job::Word { given, .. } = &mut job {
-                    *given = read;
-                }
                 let files = self.files.as_ref().and_then(WeakEntity::upgrade);
                 if let (Job::Slides { templates, .. }, Some(files)) = (&mut job, files) {
                     *templates = files.read(cx).template_place();
@@ -1571,7 +1540,6 @@ impl Assistant {
         }
         changed |= self.companies.poll();
         changed |= self.poll_painting();
-        changed |= self.poll_files(cx);
         if let Some(login) = &mut self.sign_in
             && login.is_waiting()
         {
@@ -1596,7 +1564,6 @@ impl Assistant {
                 .any(|l| matches!(l, ModelList::Loading(_)))
             || self.companies.is_reading()
             || self.painting.is_reading()
-            || self.reads_files()
             || self.sign_in.as_ref().is_some_and(SigningIn::is_waiting);
         if !more {
             self.polling = false;
@@ -1726,7 +1693,6 @@ impl Assistant {
         let here = self.slot().web;
         state.web = web::state(&self.setup.store, &self.provider, here);
         let web = state.web.clone();
-        state.files = self.files_state();
         state.switch = if switch.len() > 1 { switch } else { Vec::new() };
         let limit = limits::chosen(&self.setup.store);
         let settings = SettingsState {

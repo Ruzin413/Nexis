@@ -15,7 +15,6 @@ use ed_model::suggest::Suggestions;
 
 use crate::address::{Range, range_name};
 use crate::args::tool_name;
-use crate::files::{GivenFile, files_message};
 use crate::maker::{TEMPLATE_PROMPT, TemplateMaker};
 use crate::pdf::{PDF_SYSTEM_PROMPT, PdfRequest, PdfSource, PdfTools, pdf_definitions, place_json};
 use crate::prompt::{
@@ -130,8 +129,6 @@ pub struct Session {
     author: String,
     /// Sent with every request, and never kept with the conversation.
     rules: Vec<DocumentRule>,
-    /// Files the user gave for this chat, treated the same way.
-    files: Vec<GivenFile>,
     /// The last answer went in circles.
     shorter: bool,
 }
@@ -143,7 +140,6 @@ impl Session {
             messages: vec![Message::system(SYSTEM_PROMPT)],
             author: author.into(),
             rules: Vec::new(),
-            files: Vec::new(),
             shorter: false,
         }
     }
@@ -176,7 +172,6 @@ impl Session {
             messages,
             author: author.into(),
             rules: Vec::new(),
-            files: Vec::new(),
             shorter: false,
         }
     }
@@ -196,7 +191,6 @@ impl Session {
             messages,
             author: author.into(),
             rules: Vec::new(),
-            files: Vec::new(),
             shorter: false,
         }
     }
@@ -204,11 +198,6 @@ impl Session {
     /// The user's rules for the document, for all requests from now on.
     pub fn set_rules(&mut self, rules: Vec<DocumentRule>) {
         self.rules = rules;
-    }
-
-    /// The files the user gave for this chat, for all requests from now on.
-    pub fn set_files(&mut self, files: Vec<GivenFile>) {
-        self.files = files;
     }
 
     /// Whether the next request asks for a short answer, after one that went
@@ -337,7 +326,6 @@ impl Session {
         if let Some(hands) = hands {
             tools = tools
                 .with_hands(hands, config.pictures)
-                .with_files(self.files.len())
                 .about(&request.text);
         }
         let definitions = tools.definitions();
@@ -525,12 +513,6 @@ impl Session {
                 let today = format!("{}-{:02}-{:02}", now.year, now.month, now.day);
                 extra.push(Message::system(web_message(prompt, &today)));
             }
-            if !self.files.is_empty() {
-                extra.push(Message::system(files_message(
-                    &self.files,
-                    tools.takes_layouts(),
-                )));
-            }
             // Last, as they win.
             if !self.rules.is_empty() {
                 extra.push(Message::system(rules_message(&self.rules)));
@@ -569,10 +551,6 @@ trait Toolbox: ToolExecutor {
     fn has_document(&self) -> bool {
         true
     }
-    /// Whether it can take over the look of a given file.
-    fn takes_layouts(&self) -> bool {
-        false
-    }
     /// Whether pictures can go into the file.
     fn takes_pictures(&self) -> bool {
         true
@@ -597,9 +575,6 @@ impl Toolbox for Tools<'_> {
 impl Toolbox for WordTools<'_> {
     fn made(&self) -> &[Proposal] {
         self.proposals()
-    }
-    fn takes_layouts(&self) -> bool {
-        self.has_files()
     }
     fn there(&self, place: &WishPlace) -> Option<f64> {
         let doc = self.scratch();

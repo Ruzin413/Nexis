@@ -21,7 +21,6 @@ use serde_json::{Map, Value, json};
 use crate::args::{Call, plain, tool_name};
 use crate::cell_format::parse_color;
 use crate::content::SMALL_CHARS;
-use crate::files::TAKE_LAYOUT;
 use crate::prompt::FileView;
 use crate::rewrite::{
     SHOWN_CHARS, TextEdit, apply_edits, checked_text, format_for, fresh_ids, occurrences,
@@ -33,8 +32,8 @@ mod design;
 mod layout;
 
 pub use design::{
-    DesignTask, LayoutTask, Line, Looks, Match, Numbers, ObjectKind, ObjectTask, PageTask,
-    PagesSeen, TableTask, WordHands, WordTask, Worked,
+    DesignTask, Line, Looks, Numbers, ObjectKind, ObjectTask, PageTask, PagesSeen, TableTask,
+    WordHands, WordTask, Worked,
 };
 
 use layout::{ListArg, Lists, line_spacing, list_like, list_props, twips};
@@ -99,8 +98,6 @@ pub struct WordTools<'a> {
     proposals: Vec<Proposal>,
     /// The functions of the app, and whether the model sees pictures.
     hands: Option<&'a mut dyn WordHands>,
-    /// How many files the user gave.
-    files: usize,
     sees: bool,
     looks: usize,
     /// The tools for the looks were sent, and whether they should.
@@ -120,7 +117,6 @@ impl<'a> WordTools<'a> {
             touched: HashSet::new(),
             proposals: Vec::new(),
             hands: None,
-            files: 0,
             sees: false,
             looks: 0,
             design: false,
@@ -144,11 +140,6 @@ impl<'a> WordTools<'a> {
         if self.hands.is_some() && tool_name(name, &[design::MORE]) == design::MORE {
             self.design_wanted = true;
             return Ok(json!({"note": "The tools are there now."}));
-        }
-        if self.files > 0 && tool_name(name, &[TAKE_LAYOUT]) == TAKE_LAYOUT {
-            let known = vec![design::layout_definition(self.files)];
-            let call = Call::read(name, arguments, &[TAKE_LAYOUT], known)?;
-            return self.design_call(call);
         }
         if let Some(hands) = &self.hands
             && design::DESIGN_TOOLS.contains(&tool_name(name, &design::DESIGN_TOOLS))

@@ -8,7 +8,6 @@ use std::thread;
 
 use super::designing::Shown;
 use super::eyes::Eyes;
-use super::given::Read;
 use super::hands::Hands;
 use super::pdf::PdfPages;
 use super::sheet_hands::SheetWork;
@@ -38,8 +37,6 @@ pub enum Job {
         session: Session,
         doc: Box<Doc>,
         request: WordRequest,
-        /// Files the user gave for this chat.
-        given: Vec<Arc<Read>>,
     },
     Slides {
         session: Session,
@@ -226,10 +223,9 @@ fn run(job: Job, config: &Config, key: &ApiKey, tx: &Sender<RunEvent>, cancel: &
             mut session,
             doc,
             request,
-            given,
         } => {
             let mut list = Suggestions::new();
-            let mut hands = Hands::with_files(given);
+            let mut hands = Hands::default();
             let before = Doc::clone(&doc);
             let result = session.run_word_with(
                 config,
