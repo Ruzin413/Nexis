@@ -190,7 +190,8 @@ fn spacing(para: &Para) -> Option<u32> {
         .chunks()
         .flat_map(|chunk| &chunk.runs)
         .skip(usize::from(para.label.is_some()))
-        .filter(|run| run.extras.rise == 0)
+        // A box to tick is higher than the letters of its line.
+        .filter(|run| run.extras.rise == 0 && !matches!(run.text.trim(), "☐" | "☒"))
         .map(|run| measures(&run.look.family).0 * run.look.size)
         .fold(1.0, f32::max);
     let spacing = pitch / height * 240.0;

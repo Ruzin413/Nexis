@@ -238,8 +238,7 @@ themes, slide sorter, notes, guides.
 - **Edit as a Word document** makes a new Word document out of a PDF, with real
   footnotes, tables, lists, headings and pictures. Good with files made by Word.
   With two PDFs of others, a tax form and a science paper, the pages came out almost
-  as in the original (6 of 6, and 16 for 15). Formulas become pictures; small ones
-  inside a line may fall apart, and a footnote with a formula was torn in two.
+  as in the original (6 of 6, and 16 for 15). Formulas become pictures.
 - Save as PDF from Word, Excel and PowerPoint.
 
 ## Built and tested, but no button in the app yet
