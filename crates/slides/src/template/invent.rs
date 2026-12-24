@@ -43,6 +43,7 @@ pub fn colors_from(color: u32) -> Vec<ColorSet> {
             text2,
             back2,
             accents,
+            given: Vec::new(),
         }
     };
     let quiet = |second: String| {
