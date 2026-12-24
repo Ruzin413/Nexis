@@ -392,6 +392,7 @@ fn run_shell(doc: Doc, options: Options) {
             let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
             let window_options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(560.0), px(420.0))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Nexis".into()),
                     ..Default::default()

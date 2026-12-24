@@ -214,9 +214,9 @@ pub(super) fn until(color: Rgb, others: &[Rgb], need: f64) -> Rgb {
         [-0.01, 0.01]
     };
     for way in ways {
-        let mut at = l;
-        while at > 0.0 && at < 1.0 {
-            at = (at + way).clamp(0.0, 1.0);
+        let steps = (if way > 0.0 { 1.0 - l } else { l } / 0.01).ceil() as u32;
+        for step in 1..=steps {
+            let at = (l + way * f64::from(step)).clamp(0.0, 1.0);
             // As a file has it, in 256 steps.
             let c = rgb(number(from_hls(h, at, s)));
             if worst(c) >= need {

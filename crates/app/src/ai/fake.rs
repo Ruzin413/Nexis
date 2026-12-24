@@ -354,6 +354,9 @@ enum Step {
 /// The next step of the script for a request body that offers tools.
 fn step(body: &str, results: &[Value]) -> Step {
     let offers = |name: &str| body.contains(&format!("\"name\":\"{name}\""));
+    if question(body).contains("show everything") {
+        return Step::Say([EVERYTHING, ""]);
+    }
     let mut steps = if offers("make_template") {
         template_from_a_sentence()
     } else if offers("design_document") && question(body).contains("design this") {
@@ -411,6 +414,16 @@ fn step(body: &str, results: &[Value]) -> Step {
 
 /// The paragraph the fake adds to a document.
 pub const NEW_PARAGRAPH: &str = "यो परीक्षणका लागि थपिएको अनुच्छेद हो। This paragraph is a test.";
+
+/// Every kind of text an answer can hold, long, to look at the chat.
+const EVERYTHING: &str = "# A title that is much longer than the panel is wide, as titles in answers can be\n\n\
+An ordinary sentence with a verylongwordthatnobodywouldeverwritebutafilenameoranaddressmaylooklikethis and `code_in_the_middle_of_a_line(argument)` and an address: https://www.example.org/a/very/long/path/to/some/page/that/goes/on?and=on&until=it&is=too&wide\n\n\
+नेपालीमा लामो वाक्य: विद्यालयको वार्षिकोत्सवका लागि तयार गरिएको कार्यक्रमको तालिका र आवश्यक सामग्रीहरूको विस्तृत विवरण यहाँ प्रस्तुत गरिएको छ।\n\n\
+- The first point, which goes on over the end of the line to see that it wraps\n  - A point below it, also a long one that has to wrap in the end\n1. Number one\n2. Number two\n\n\
+> A quotation that is long enough to need a second line in the panel\n\n\
+```\n=IF(SUMIFS(Sales[Amount],Sales[Shop],A2,Sales[Date],\">=\"&DATE(2026,1,1))>100000,\"over the goal\",\"below the goal\")\n```\n\n\
+| City | Trees |\n|---|---:|\n| Patan | 12 |\n| काठमाडौँ | 1,250 |\n\n\
+| Month | Sales | Costs | Profit | Share of the year | Remark |\n|---|---:|---:|---:|---:|---|\n| January | 120,000 | 80,000 | 40,000 | 9 % | A slow beginning after the holidays |\n| फेब्रुअरी | 150,000 | 85,000 | 65,000 | 14 % | राम्रो महिना |\n";
 
 /// What the practice model makes of a sentence about a bakery.
 pub const BAKERY: &str = r#"{"base": "about-me", "name": "Bakery in Patan",
