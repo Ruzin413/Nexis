@@ -1,12 +1,14 @@
 //! The small card at the top right that asks whether to look for new
 //! versions, offers one, and shows how far it is.
 
-use gpui::{Context, Div, EventEmitter, SharedString, Window, div, prelude::*, px, relative};
+use gpui::{
+    Context, Div, EventEmitter, Pixels, SharedString, Window, div, prelude::*, px, relative,
+};
 
 use crate::controls::{muted, small_button};
 use crate::theme::{self, rgb};
 
-/// What a request tells GitHub, for the settings and the first question.
+/// What a request tells GitHub.
 pub const SENT: &str = "At each start and once a day, Nexis then asks github.com for a small file \
     that names the newest version. Nothing about you or your files is sent, no name and no number. \
     GitHub sees the address of your internet connection, as every website does.";
@@ -77,6 +79,14 @@ impl UpdateCard {
         }
     }
 
+    /// How far it is from the top and the right of the window.
+    pub(crate) fn place(&self) -> (Pixels, Pixels) {
+        match self.offer {
+            Offer::Ask => (px(40.), px(132.)),
+            _ => (px(84.), px(16.)),
+        }
+    }
+
     fn buttons(
         buttons: impl IntoIterator<Item = (&'static str, bool, OfferEvent)>,
         cx: &mut Context<Self>,
@@ -116,9 +126,14 @@ impl Render for UpdateCard {
             .text_size(px(13.));
         match self.offer.clone() {
             Offer::None | Offer::Waits => card,
+            // One line beside the settings, where all about it is said.
             Offer::Ask => card
+                .w_auto()
+                .p_2()
+                .flex_row()
+                .items_center()
                 .child(title("Look for new versions by itself?"))
-                .child(muted(SENT))
+                .child(muted("Nothing about you is sent."))
                 .child(Self::buttons(
                     [("Yes", true, E::Look(true)), ("No", false, E::Look(false))],
                     cx,

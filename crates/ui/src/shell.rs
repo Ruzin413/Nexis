@@ -605,7 +605,8 @@ impl Shell {
         let on_start_page = self.home.is_some() && self.settings_open.is_none();
         let card = self.update.clone()?;
         let shows = card.read(cx).shows(on_start_page) && self.dialogs.read(cx).is_empty();
-        shows.then(|| deferred(div().absolute().top(px(84.)).right_4().child(card)))
+        let (top, right) = card.read(cx).place();
+        shows.then(|| deferred(div().absolute().top(top).right(right).child(card)))
     }
 
     pub fn set_notice(&mut self, notice: Option<SharedString>, cx: &mut Context<Self>) {
