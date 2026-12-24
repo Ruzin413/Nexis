@@ -3,6 +3,7 @@
 
 use std::ops::Range;
 
+use ed_model::doc::script;
 use ed_model::doc::{
     BlockId, CharFormat, CharProp, Container, OBJECT, ParaFormat, Pos, RichText, VerticalAlign,
     clean_text,
@@ -333,9 +334,8 @@ impl<S: Shaper> DocEditor<S> {
         let with = clean_text(with).replace('\n', " ");
         let (a, b) = (Pos::new(block, range.start), Pos::new(block, range.end));
         // A word of a file without a mark stays as its neighbours are.
-        let is_bare =
-            format.complex != Some(true) && super::script::goes_on(&p.text, a.offset).is_none();
-        let with = super::script::plain(&with, &format.untracked(), (!is_bare).then_some(false));
+        let is_bare = format.complex != Some(true) && script::goes_on(&p.text, a.offset).is_none();
+        let with = script::plain(&with, &format.untracked(), (!is_bare).then_some(false));
         self.replace_text_ops(a, b, with)
     }
 
@@ -491,8 +491,10 @@ mod tests {
         let whole = text(&e, b);
         let nepali = whole.find("आ").unwrap();
         let at = whole.find("Haus").unwrap();
-        // The new document says English, and Hindi for Devanagari.
-        let expected = [us(0..nepali), us(at..whole.len())];
+        // The new document says English, and what is typed in Devanagari is
+        // Nepali, with the space behind it.
+        let middle = (nepali..at, "ne-NP".to_string());
+        let expected = [us(0..nepali), middle, us(at..whole.len())];
         assert_eq!(e.proof_text(b).unwrap().languages, expected);
         e.select_range(Pos::new(b, at), Pos::new(b, at + 4));
         e.set_language("de-DE");

@@ -33,6 +33,7 @@ mod protect;
 mod refs;
 mod refs_merge;
 mod review;
+pub mod script;
 mod section;
 mod sources;
 mod tables;

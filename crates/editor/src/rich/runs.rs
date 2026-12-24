@@ -175,16 +175,7 @@ impl FontCache {
     }
 }
 
-pub fn is_devanagari(c: char) -> bool {
-    matches!(c, '\u{0900}'..='\u{097F}' | '\u{A8E0}'..='\u{A8FF}' | '\u{1CD0}'..='\u{1CFF}')
-}
-
-/// Characters that take the complex-script properties, as Office gives them
-/// to Devanagari. Spaces, digits and signs do not, not even between two such
-/// words; what joins letters goes with what precedes it.
-pub fn is_complex(c: char, previous: bool) -> bool {
-    is_devanagari(c) || previous && matches!(c, '\u{300}'..='\u{36F}' | '\u{200C}' | '\u{200D}')
-}
+pub use ed_model::doc::script::{is_complex, is_devanagari};
 
 /// `f`, where it says no more than the document's defaults, as the table's
 /// style has it: defaults are below table styles, all others above.

@@ -105,7 +105,6 @@ mod review_protect;
 mod review_tests;
 mod ruler;
 mod runs;
-mod script;
 mod setup;
 mod signs;
 #[cfg(test)]

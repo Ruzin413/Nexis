@@ -2,6 +2,7 @@
 //! the document as it is, ordered so that each operation's positions are
 //! still right after the ones before it.
 
+use ed_model::doc::script;
 use ed_model::doc::{
     Anchor, Block, BlockId, CharFormat, Container, Fragment, Inline, LINE_BREAK, OBJECT, Paragraph,
     Pos, RichText, clean_text,
@@ -11,7 +12,6 @@ use ed_text::Shaper;
 
 use super::core::Core;
 use super::runs::is_devanagari;
-use super::script;
 use super::{Motion, Selection};
 
 /// Operations and the selection after them.

@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
+use ed_model::doc::script;
 use ed_model::doc::{BlockId, OBJECT, Pos, RichText, clean_text};
 use ed_model::doc_ops::DocOp;
 use ed_text::Shaper;
@@ -14,7 +15,6 @@ use ed_text::Shaper;
 use super::core::Core;
 use super::edit::Plan;
 use super::runs::is_devanagari;
-use super::script;
 use super::{DocEditor, Selection};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -550,9 +550,12 @@ mod tests {
         assert_eq!(e.text(), "\na कुकुर and a कुकुर\nनेपाल कुकुर\nnone");
         assert_eq!(e.find_state().count, 0);
         let p = e.doc().paragraph(ids[1]).unwrap();
-        assert_eq!(p.text.spans.len(), 2);
-        assert_eq!(p.text.spans[1].format.bold, Some(true));
-        assert_eq!(p.text.spans[1].len, "कुकुर".len());
+        // The new words are marked as Nepali, the English around them is not.
+        let marks = p.text.spans.iter().map(|s| s.format.complex == Some(true));
+        assert_eq!(marks.collect::<Vec<_>>(), [false, true, false, true]);
+        let bold = p.text.spans.iter().map(|s| s.format.bold == Some(true));
+        assert_eq!(bold.collect::<Vec<_>>(), [false, false, false, true]);
+        assert_eq!(p.text.spans[3].len, "कुकुर".len());
         e.undo();
         assert_eq!(*e.doc(), before);
         assert_eq!(e.find_state().count, 3);

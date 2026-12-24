@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use ed_model::doc::script;
 use ed_model::doc::{
     Block, BlockId, CharFormat, CharProp, Container, Doc, Fragment, Inline, OBJECT, ParaFormat,
     Paragraph, Pos, RichText, StyleKind, Table,
@@ -11,7 +12,6 @@ use ed_model::doc_ops::DocOp;
 use ed_text::Shaper;
 
 use super::core::Core;
-use super::script;
 use super::styles::char_props;
 
 /// `r` as it can be pasted into `doc`: without the styles that it lacks,

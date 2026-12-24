@@ -3,12 +3,21 @@
 //! such, and else shows its letters in a font of its own choice. Text is
 //! marked when it comes into a document, never when it is only opened.
 
-use ed_model::doc::{CharFormat, RichText};
-
-use super::runs::is_devanagari;
+use super::{CharFormat, RichText};
 
 /// The language of new Nepali text, for proofing.
-pub(crate) const NEPALI: &str = "ne-NP";
+pub const NEPALI: &str = "ne-NP";
+
+pub fn is_devanagari(c: char) -> bool {
+    matches!(c, '\u{0900}'..='\u{097F}' | '\u{A8E0}'..='\u{A8FF}' | '\u{1CD0}'..='\u{1CFF}')
+}
+
+/// Characters that take the complex-script properties in text without a mark,
+/// as Office gives them to Devanagari. Spaces, digits and signs do not, not
+/// even between two such words; what joins letters goes with what precedes it.
+pub fn is_complex(c: char, previous: bool) -> bool {
+    is_devanagari(c) || previous && matches!(c, '\u{300}'..='\u{36F}' | '\u{200C}' | '\u{200D}')
+}
 
 /// Whether a letter is complex script. Spaces, digits and signs go with what
 /// precedes them, as Word has it: `None`.
@@ -21,7 +30,7 @@ fn kind(c: char) -> Option<bool> {
 }
 
 /// Marks a format as that of Nepali text, or takes the mark away.
-pub(crate) fn mark(format: &mut CharFormat, complex: bool) {
+pub fn mark(format: &mut CharFormat, complex: bool) {
     if complex {
         format.complex = Some(true);
         format.language_cs.get_or_insert_with(|| NEPALI.into());
@@ -36,7 +45,7 @@ pub(crate) fn mark(format: &mut CharFormat, complex: bool) {
 /// Cuts new text where its script changes, and marks the Nepali pieces: with
 /// the spaces, digits and signs in them, a sentence is one piece. What has a
 /// mark keeps it. `before` says whether the text goes on in Nepali text.
-pub(crate) fn mark_scripts(text: &mut RichText, before: bool) {
+pub fn mark_scripts(text: &mut RichText, before: bool) {
     // Most text has none.
     if !before && !text.text.chars().any(is_devanagari) {
         return;
@@ -76,7 +85,7 @@ pub(crate) fn mark_scripts(text: &mut RichText, before: bool) {
 }
 
 /// Text put in at a place of a paragraph, in the format of what is there.
-pub(crate) fn plain(piece: &str, format: &CharFormat, goes_on: Option<bool>) -> RichText {
+pub fn plain(piece: &str, format: &CharFormat, goes_on: Option<bool>) -> RichText {
     let mut format = format.clone();
     mark(&mut format, false);
     let Some(before) = goes_on else {
@@ -97,7 +106,7 @@ pub(crate) fn plain(piece: &str, format: &CharFormat, goes_on: Option<bool>) -> 
 /// Whether text put in at `offset` of a paragraph goes on in Nepali text:
 /// `None` inside a word that has no mark, as in many files, for a word is not
 /// to be cut in two.
-pub(crate) fn goes_on(text: &RichText, offset: usize) -> Option<bool> {
+pub fn goes_on(text: &RichText, offset: usize) -> Option<bool> {
     let (before, after) = text.text.split_at_checked(offset)?;
     let has_mark = |at: usize| {
         let format = text.format_at(at);
