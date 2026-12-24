@@ -10,7 +10,7 @@ use std::time::Duration;
 use ed_grid::{Book, SheetEvent, SheetView};
 use ed_store::{DocId, Store};
 use ed_ui::home::RecoveryRow;
-use ed_ui::settings::{About, Preferences, SettingsEvent};
+use ed_ui::settings::{About, Preferences, Settings, SettingsEvent};
 use ed_ui::theme;
 use ed_ui::{FileCommand, Kind, Password, Shell, ShellEvent};
 use gpui::{
@@ -48,6 +48,7 @@ mod print;
 mod reuse;
 mod several;
 mod to_word;
+mod updating;
 
 /// The name of a workbook that was never saved.
 const UNTITLED: &str = "Book1";
@@ -152,6 +153,8 @@ pub struct Files {
     /// the user works in.
     windows: Vec<several::Open>,
     keys: Option<Subscription>,
+    /// Nothing in a Nexis made by hand, which has no newer ones.
+    updates: Option<Entity<crate::updates::Updates>>,
 }
 
 impl Files {
@@ -233,13 +236,14 @@ impl Files {
             _tick: tick,
             windows: Vec::new(),
             keys: None,
+            updates: None,
         };
         let (shell, print) = (this.shell.clone(), this.print.clone());
         let templates = this.templates.clone();
         this.add_window_with(shell, print, templates, print_leaves, window, cx);
         settings.update(cx, |s, cx| {
             s.set_preferences(this.prefs.clone(), cx);
-            s.set_about(about(), cx);
+            s.set_about(about(false), cx);
         });
         this.apply_look(window, cx);
         this.renew_blank_word(cx);
@@ -379,6 +383,10 @@ impl Files {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // After an update everything is as it was before.
+        if file.is_none() && self.reopen(window, cx) {
+            return;
+        }
         // Work to recover is offered on the start page, and a file that made
         // Nexis crash must not do so again at every start.
         let last = self.prefs.open_last && on_start_page && self.left.is_empty() && !self.crashed;
@@ -403,6 +411,7 @@ impl Files {
                     ed_ui::outside::open_file(&file, cx);
                 }
             }
+            SettingsEvent::LookForUpdate => self.look_now(cx),
             SettingsEvent::Spelling => crate::view::spell_dialogs::open_options(0, window, cx),
             SettingsEvent::Close => {}
         }
@@ -421,7 +430,11 @@ impl Files {
         if (&prefs.font, prefs.size) != (&self.prefs.font, self.prefs.size) {
             crate::view::design_default::letters_changed(&prefs);
         }
+        let looks = prefs.look_for_updates != self.prefs.look_for_updates;
         self.prefs = prefs;
+        if looks {
+            self.follow_updates(cx);
+        }
         self.apply_look(window, cx);
         self.renew_blank_word(cx);
         if !self.prefs.copies {
@@ -1674,9 +1687,11 @@ async fn pick_folder(this: &WeakEntity<Files>, cx: &mut AsyncWindowContext) {
 /// full texts.
 const LICENCES: &str = include_str!("../../licences.txt");
 
-fn about() -> About {
+fn about(can_update: bool) -> About {
     About {
         version: env!("CARGO_PKG_VERSION").into(),
+        build: crate::updates::build_text().into(),
+        can_update,
         licences: LICENCES.lines().map(Into::into).collect(),
         has_texts: licence_texts().is_some(),
     }

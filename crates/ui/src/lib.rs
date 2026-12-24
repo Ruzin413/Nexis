@@ -36,6 +36,7 @@ pub mod shell;
 pub mod symbols;
 pub mod theme;
 pub mod units;
+pub mod updates;
 
 pub use actions::{
     BorderChoice, CellVAlign, ChartChoice, EditState, FormatCommand, FormatState, MergeChoice,

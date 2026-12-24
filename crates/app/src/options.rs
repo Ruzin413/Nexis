@@ -64,6 +64,13 @@ pub struct Options {
     pub answer: Option<PathBuf>,
     /// The model for that.
     pub model: Option<String>,
+    /// For testing: new versions come from this address of the own PC.
+    pub update_from: Option<String>,
+    /// Say which build this is, then quit. An update asks it of the new
+    /// program before that takes the place of the old one.
+    pub check: bool,
+    /// Given by a new version that did not start to the one before it.
+    pub went_back: bool,
 }
 
 /// Given by Nexis to itself when it starts again after a failed start.
@@ -115,6 +122,9 @@ impl Default for Options {
             export: None,
             answer: None,
             model: None,
+            update_from: None,
+            check: false,
+            went_back: false,
         }
     }
 }
@@ -145,7 +155,9 @@ For testing the AI chat without a key or a network:
   --startup-times   print how long each step up to the first drawn window took
   --pdf-times       print how fast the PDF FILE shows and scrolls, then quit
   --export=PDF      write FILE as a PDF and quit, without a window; a PDF FILE becomes
-                    a Word document (.docx)";
+                    a Word document (.docx)
+  --check           print the number of this build, then quit
+  --update-from=URL look for new versions at http://127.0.0.1:PORT/ instead of GitHub";
 
 pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String> {
     let mut o = Options::default();
@@ -169,6 +181,9 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String>
             || arg.starts_with("--export=")
             || arg.starts_with("--answer=")
             || arg.starts_with("--model=")
+            || arg.starts_with("--update-from=")
+            || arg == "--check"
+            || arg == crate::updates::WENT_BACK
             || arg.starts_with("--crash"));
         let (name, value) = match arg.split_once('=') {
             Some((n, v)) => (n, Some(v)),
@@ -201,6 +216,11 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String>
             ("--export", Some(to)) if !to.is_empty() => o.export = Some(PathBuf::from(to)),
             ("--answer", Some(to)) if !to.is_empty() => o.answer = Some(PathBuf::from(to)),
             ("--model", Some(id)) if !id.is_empty() => o.model = Some(id.to_owned()),
+            ("--update-from", Some(from)) if from.starts_with("http://127.0.0.1:") => {
+                o.update_from = Some(from.to_owned());
+            }
+            ("--check", None) => o.check = true,
+            (crate::updates::WENT_BACK, None) => o.went_back = true,
             ("--startup-times", None) => o.startup_times = true,
             ("--crash", None) => o.crash = Some(Crash::Open),
             ("--crash", Some("edited")) => o.crash = Some(Crash::Edited),
@@ -283,6 +303,21 @@ mod tests {
     }
 
     #[test]
+    fn a_trial_of_an_update_opens_the_usual_window() {
+        let from = "http://127.0.0.1:8123/";
+        let o = p(&[
+            "--data-dir=C:\\trial",
+            &format!("--update-from={from}"),
+            "--went-back",
+        ]);
+        let o = o.unwrap();
+        assert_eq!(o.start, Start::Home);
+        assert_eq!(o.update_from.as_deref(), Some(from));
+        assert!(o.went_back && !o.check);
+        assert!(p(&["--check"]).unwrap().check);
+    }
+
+    #[test]
     fn rejects_bad_input() {
         assert!(p(&["--glyphs=svg"]).is_err());
         assert!(p(&["--glyphs"]).is_err());
@@ -291,6 +326,7 @@ mod tests {
         assert!(p(&["--size=0"]).is_err());
         assert!(p(&["a.xlsx", "b.xlsx"]).is_err());
         assert!(p(&["--data-dir="]).is_err());
+        assert!(p(&["--update-from=https://example.org/"]).is_err());
         assert!(p(&["--word", "--excel"]).is_err());
     }
 

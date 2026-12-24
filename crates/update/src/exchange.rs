@@ -22,8 +22,12 @@ const BAD: &str = "nexis-bad.exe";
 const LOCK: &str = "nexis-update.lock";
 /// In the data folder: a new program is to show that it starts.
 const NOTE: &str = "update.json";
+/// In the data folder: the build that is not to be offered again.
+const SKIP: &str = "update-skip.txt";
 /// A lock as old as this was left by a Nexis that ended.
 const LOCK_AGE: Duration = Duration::from_secs(3600);
+/// A download may wait as long as this for its Nexis to be closed.
+const NEW_AGE: Duration = Duration::from_secs(48 * 3600);
 /// How often a new program may start without showing a window.
 const TRIES: u32 = 2;
 /// How long a new program may take to say which one it is.
@@ -63,9 +67,7 @@ impl Lock {
             match File::create_new(&path) {
                 Ok(_) => return Ok(Self(path)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let made = fs::metadata(&path).and_then(|own| own.modified());
-                    let age = made.map(|at| SystemTime::now().duration_since(at));
-                    if !matches!(age, Ok(Ok(age)) if age > LOCK_AGE) {
+                    if !is_older(&path, LOCK_AGE) {
                         return Err(Error::Busy);
                     }
                     let _ = fs::remove_file(&path);
@@ -75,6 +77,15 @@ impl Lock {
         }
         Err(Error::Busy)
     }
+}
+
+/// `false` if its age cannot be told.
+fn is_older(file: &Path, than: Duration) -> bool {
+    let made = fs::metadata(file).and_then(|own| own.modified());
+    let age = made
+        .ok()
+        .and_then(|at| SystemTime::now().duration_since(at).ok());
+    age.is_some_and(|age| age > than)
 }
 
 impl Drop for Lock {
@@ -185,6 +196,9 @@ fn exchange_with(
     if build_of(program).is_some_and(|there| there >= build) {
         return Ok(());
     }
+    if !new.is_file() {
+        return Err(Error::NotThere);
+    }
     if build_of(new) != Some(build) {
         return Err(Error::DoesNotRun);
     }
@@ -235,9 +249,21 @@ pub fn starting(program: &Path, build: Option<u32>, data: &Path) -> Start {
     let old = program.with_file_name(OLD);
     let _ = fs::remove_file(data.join(NOTE));
     if old.is_file() && swap(&old, program, &program.with_file_name(BAD)).is_ok() {
+        skip(data, note.build);
         return Start::GoBack(note.build);
     }
     Start::Usual
+}
+
+/// Does not offer this build again.
+pub fn skip(data: &Path, build: u32) {
+    let _ = fs::write(data.join(SKIP), build.to_string());
+}
+
+/// The build that is not to be offered.
+pub fn skipped(data: &Path) -> Option<u32> {
+    let text = fs::read_to_string(data.join(SKIP)).ok()?;
+    text.trim().parse().ok()
 }
 
 /// The new program has shown its window.
@@ -262,7 +288,9 @@ pub fn tidy(program: &Path, data: &Path) {
         let name = name.to_string_lossy();
         let stems = [OLD, BAD, NEW].map(|own| own.trim_end_matches(".exe"));
         let is_ours = stems.iter().any(|stem| name.starts_with(stem));
-        if is_ours && name.ends_with(".exe") && file.path() != program {
+        // It may wait for its Nexis to be closed.
+        let waits = name == NEW && !is_older(&file.path(), NEW_AGE);
+        if is_ours && name.ends_with(".exe") && file.path() != program && !waits {
             let _ = fs::remove_file(file.path());
         }
     }
@@ -344,6 +372,7 @@ mod tests {
         assert_eq!(own.starts(2), Start::GoBack(2));
         assert_eq!(own.text("nexis.exe").as_deref(), Some("build 1"));
         assert_eq!(own.starts(1), Start::Usual);
+        assert_eq!(skipped(&own.data()), Some(2));
         tidy(&own.program(), &own.data());
         assert_eq!(own.text(BAD), None);
     }
@@ -360,6 +389,12 @@ mod tests {
         assert_eq!(own.starts(1), Start::Usual);
         // Files that are no programs give no build.
         assert_eq!(build_of(&new), None);
+        // One that waits is not taken away, and one that is gone is said so.
+        tidy(&own.program(), &own.data());
+        assert!(new.is_file());
+        fs::remove_file(&new).unwrap();
+        let done = exchange_with(&own.program(), &new, 2, &own.data(), |_| Some(1));
+        assert!(matches!(done, Err(Error::NotThere)));
     }
 
     #[test]

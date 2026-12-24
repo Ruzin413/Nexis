@@ -23,6 +23,7 @@ use crate::names::Named;
 use crate::pane::{self, Side};
 use crate::settings::{OpenSettings, Section, Settings, SettingsEvent};
 use crate::theme::{self, rgb};
+use crate::updates::UpdateCard;
 use ribbon::{Act, Button, Choices, Entry, Group, Tab};
 
 mod equation;
@@ -286,6 +287,7 @@ pub struct Shell {
     busy: Option<SharedString>,
     /// A message at the top of the window until dismissed.
     notice: Option<SharedString>,
+    update: Option<Entity<UpdateCard>>,
     /// What there is to say about the file of one kind, shown with it only.
     file_notices: HashMap<Kind, SharedString>,
     /// Formatting at the Word page's caret.
@@ -358,6 +360,7 @@ impl Shell {
             recoveries: Vec::new(),
             busy: None,
             notice: None,
+            update: None,
             file_notices: HashMap::new(),
             format: FormatState::default(),
             sheet_format: SheetFormat::default(),
@@ -588,6 +591,21 @@ impl Shell {
             None => self.file_notices.remove(&kind),
         };
         cx.notify();
+    }
+
+    /// The card that asks about new versions, over everything else.
+    pub fn set_update_card(&mut self, card: Entity<UpdateCard>, cx: &mut Context<Self>) {
+        cx.observe(&card, |_, _, cx| cx.notify()).detach();
+        self.update = Some(card);
+        cx.notify();
+    }
+
+    /// It lies below the buttons at the top right.
+    fn update_card(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let on_start_page = self.home.is_some() && self.settings_open.is_none();
+        let card = self.update.clone()?;
+        let shows = card.read(cx).shows(on_start_page) && self.dialogs.read(cx).is_empty();
+        shows.then(|| deferred(div().absolute().top(px(84.)).right_4().child(card)))
     }
 
     pub fn set_notice(&mut self, notice: Option<SharedString>, cx: &mut Context<Self>) {
@@ -1447,6 +1465,7 @@ impl Render for Shell {
         let root = div()
             .id("shell")
             .children(crate::names::frame())
+            .children(self.update_card(cx))
             .track_focus(&self.focus)
             .on_modifiers_changed(
                 cx.listener(|this, e, window, cx| this.ribbon_modifiers(e, window, cx)),

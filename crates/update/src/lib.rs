@@ -21,7 +21,9 @@ mod net;
 
 use thiserror::Error;
 
-pub use exchange::{Lock, Start, answer, exchange, is_installed, started_well, starting, tidy};
+pub use exchange::{
+    Lock, Start, answer, exchange, is_installed, skip, skipped, started_well, starting, tidy,
+};
 pub use latest::{Latest, Packed};
 pub use net::{Source, check, download};
 
@@ -35,21 +37,26 @@ pub struct Build {
     pub date: &'static str,
     /// Such as `somebody/nexis`.
     pub repo: &'static str,
-    /// The tag of the releases it follows.
+    /// The tag of the releases it follows; empty for a trial, which follows
+    /// none.
     pub channel: &'static str,
 }
 
 impl Build {
-    /// `None` for a program that was not made for a release: it does not look
-    /// for new versions.
+    /// `None` for a program that was not made on GitHub.
     pub fn this() -> Option<Self> {
         Some(Self {
             number: option_env!("NEXIS_BUILD")?.parse().ok()?,
             commit: option_env!("NEXIS_COMMIT")?,
             date: option_env!("NEXIS_DATE")?,
             repo: option_env!("NEXIS_REPO")?,
-            channel: option_env!("NEXIS_CHANNEL").filter(|own| !own.is_empty())?,
+            channel: option_env!("NEXIS_CHANNEL").unwrap_or_default(),
         })
+    }
+
+    /// Where its new versions come from.
+    pub fn source(&self) -> Option<Source> {
+        Source::github(self.repo, self.channel)
     }
 }
 

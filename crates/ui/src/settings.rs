@@ -72,6 +72,9 @@ pub struct Preferences {
     pub folder: Option<PathBuf>,
     /// Where the user's own templates are; `None` is where Office has them.
     pub templates: Option<PathBuf>,
+    /// Whether Nexis looks for new versions by itself; `None` until the user
+    /// has said it.
+    pub look_for_updates: Option<bool>,
 }
 
 impl Default for Preferences {
@@ -87,6 +90,7 @@ impl Default for Preferences {
             copy_secs: 0,
             folder: None,
             templates: None,
+            look_for_updates: None,
         }
     }
 }
@@ -95,6 +99,10 @@ impl Default for Preferences {
 #[derive(Clone, Debug, Default)]
 pub struct About {
     pub version: SharedString,
+    /// Such as "build 1234, 24 December 2026"; empty for one made by hand.
+    pub build: SharedString,
+    /// There is a place to look for newer ones.
+    pub can_update: bool,
     /// The software inside, one line each: name, version and licence.
     pub licences: Vec<SharedString>,
     /// The full texts are there to open.
@@ -107,6 +115,8 @@ pub enum SettingsEvent {
     PickFolder,
     /// Open the full licence texts.
     LicenceTexts,
+    /// Look for a new version now.
+    LookForUpdate,
     /// Open what is set for spelling and corrections.
     Spelling,
     Close,
@@ -135,6 +145,8 @@ pub struct Settings {
     section: Section,
     now: Preferences,
     about: About,
+    /// What came of looking for a new version.
+    update_line: SharedString,
     ai: Entity<AiSettings>,
     /// The list of fonts, while it is open.
     fonts: Option<(Entity<FontPicker>, [Subscription; 2])>,
@@ -155,6 +167,7 @@ impl Settings {
             section: Section::General,
             now: Preferences::default(),
             about: About::default(),
+            update_line: SharedString::default(),
             ai: cx.new(AiSettings::new),
             fonts: None,
         }
@@ -171,6 +184,11 @@ impl Settings {
     pub fn set_preferences(&mut self, now: Preferences, cx: &mut Context<Self>) {
         units::set_lengths(now.unit);
         self.now = now;
+        cx.notify();
+    }
+
+    pub fn set_update_line(&mut self, line: SharedString, cx: &mut Context<Self>) {
+        self.update_line = line;
         cx.notify();
     }
 
@@ -275,6 +293,33 @@ impl Settings {
                             "Without this, pages stay white like paper. Dark pages change only what you see: files, prints and PDFs keep their colors. Spreadsheets and slides stay light for now.",
                         ))
                     }),
+            )
+            .when(self.about.can_update, |d| d.child(self.updates(cx)))
+    }
+
+    /// New versions of Nexis.
+    fn updates(&self, cx: &mut Context<Self>) -> Div {
+        let on = self.now.look_for_updates == Some(true);
+        setting("New versions")
+            .child(
+                check("look-for-updates", "Look for new versions by itself", on).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.change(|p| p.look_for_updates = Some(!on), cx)
+                    }),
+                ),
+            )
+            .child(muted(crate::updates::SENT))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        small_button("look-now", "Look now", false).on_click(
+                            cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::LookForUpdate)),
+                        ),
+                    )
+                    .child(muted(self.update_line.clone())),
             )
     }
 
@@ -477,7 +522,10 @@ impl Settings {
                             .flex()
                             .flex_col()
                             .child(heading("Nexis").text_size(px(20.)))
-                            .child(muted(format!("Version {}", about.version))),
+                            .child(muted(match about.build.is_empty() {
+                                true => format!("Version {}", about.version),
+                                false => format!("Version {}, {}", about.version, about.build),
+                            })),
                     ),
             )
             .child(

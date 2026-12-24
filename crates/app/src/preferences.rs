@@ -64,6 +64,7 @@ pub fn load(store: &Store) -> Preferences {
             .as_str()
             .map(PathBuf::from)
             .filter(|f| f.is_absolute()),
+        look_for_updates: saved["look_for_updates"].as_bool(),
     }
 }
 
@@ -80,6 +81,7 @@ pub fn save(store: &mut Store, p: &Preferences) -> Result<(), String> {
         "copy_secs": p.copy_secs,
         "folder": p.folder.as_ref().map(|f| f.to_string_lossy()),
         "templates": p.templates.as_ref().map(|f| f.to_string_lossy()),
+        "look_for_updates": p.look_for_updates,
     });
     store.set_setting(KEY, &value).map_err(|e| {
         format!("The settings could not be saved, so they last until Nexis closes: {e}")
@@ -142,6 +144,7 @@ mod tests {
             copy_secs: 300,
             folder: Some(PathBuf::from("C:\\काम\\Letters")),
             templates: Some(PathBuf::from("C:\\काम\\Templates")),
+            look_for_updates: Some(false),
         };
         save(&mut store, &chosen).unwrap();
         assert_eq!(load(&store), chosen);

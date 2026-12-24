@@ -15,6 +15,14 @@ pub(super) struct Open {
 }
 
 impl Open {
+    pub(super) fn shell(&self) -> &Entity<Shell> {
+        &self.shell
+    }
+
+    pub(super) fn keep(&mut self, subscription: Subscription) {
+        self._subscriptions.push(subscription);
+    }
+
     pub(super) fn templates(&self) -> &Entity<Gallery> {
         &self.templates
     }
@@ -37,6 +45,7 @@ impl Files {
         let assistant = self.assistant.downgrade();
         templates.update(cx, |t, _| t.know_assistant(assistant));
         self.add_window_with(shell, print, templates, leaves, window, cx);
+        self.show_updates(window, cx);
         self.one_or_more(cx);
         // Keys go to the window they are pressed in, before anything else.
         let this = cx.weak_entity();

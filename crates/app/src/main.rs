@@ -29,6 +29,7 @@ mod sheet;
 mod show;
 mod startup;
 mod stress;
+mod updates;
 mod view;
 #[cfg(test)]
 mod walk;
@@ -118,6 +119,10 @@ fn main() {
             crash::bad_options(&e);
         }
     };
+    if options.check {
+        println!("{}", ed_update::answer(own_build()));
+        return;
+    }
     if options.startup_times {
         startup::measure();
     }
@@ -150,6 +155,8 @@ fn main() {
         }
         std::process::exit(i32::from(done.is_err()));
     }
+    let bare = options.start == Start::Bare;
+    let started = updates::starting(data_dir(&options).filter(|_| !bare));
     crash::install(data_dir(&options).as_deref(), options.attempt);
     crash::wait_before(options.attempt);
     if options.crash == Some(Crash::Start)
@@ -157,7 +164,6 @@ fn main() {
     {
         panic!("failed to initialize graphics: {}", "asked for by --crash");
     }
-    let bare = options.start == Start::Bare;
     let font_size = options
         .font_size
         .unwrap_or(if bare { BARE_FONT_SIZE } else { PAGE_FONT_SIZE });
@@ -186,7 +192,7 @@ fn main() {
     if bare {
         run_bare(doc, options);
     } else {
-        run_shell(doc, options);
+        run_shell(doc, options, started);
     }
 }
 
@@ -216,6 +222,11 @@ fn word_document(text: &str) -> ed_model::doc::Doc {
 /// The folder for settings, chats, recent files and recovery copies:
 /// `--data-dir`, or nothing (memory only) with `--fake-ai`, or the user's
 /// app data folder.
+/// Counted by GitHub; 0 for a program made by hand.
+fn own_build() -> u32 {
+    ed_update::Build::this().map_or(0, |build| build.number)
+}
+
 fn data_dir(options: &Options) -> Option<std::path::PathBuf> {
     match (&options.data_dir, &options.fake_ai) {
         (Some(dir), _) => Some(dir.clone()),
@@ -346,7 +357,7 @@ pub fn app_id() -> Option<String> {
 }
 
 /// The start page, ribbon and chat, with the document on the Word page.
-fn run_shell(doc: Doc, options: Options) {
+fn run_shell(doc: Doc, options: Options, started: updates::Start) {
     // The stores open while the graphics card gets ready. The first one
     // reads the whole file to look for damage, which takes time once it
     // holds big recovery copies.
@@ -392,6 +403,7 @@ fn run_shell(doc: Doc, options: Options) {
             // The slide show has a window of its own; the app ends with the last.
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
+                    updates::at_close(cx);
                     cx.quit();
                 }
             })
@@ -418,6 +430,8 @@ fn run_shell(doc: Doc, options: Options) {
                 let build = move |(ai_store, file_setup): ((_, _), files::Setup),
                                   window: &mut gpui::Window,
                                   cx: &mut App| {
+                    let updates = updates::Updates::new(&options, data_dir(&options), cx);
+                    let went_back = options.went_back;
                     let setup = ai_setup(&options, ai_store);
                     startup::step("stores opened");
                     // The shell begins with them.
@@ -449,8 +463,16 @@ fn run_shell(doc: Doc, options: Options) {
                         pdf.update(cx, |pdf, _| pdf.measure());
                     }
                     files.update(cx, |files, cx| {
+                        if let Some(updates) = updates {
+                            files.set_updates(updates, window, cx);
+                        }
                         files.start(open, kind.is_none(), window, cx)
                     });
+                    if went_back {
+                        let news = Some(updates::WENT_BACK_TEXT.into());
+                        shell.update(cx, |shell, cx| shell.set_notice(news, cx));
+                    }
+                    window.on_next_frame(move |_, cx| started.went_well(cx));
                     shell.update(cx, |shell, _| shell.keep(files.into()));
                     if let Some(text) = &ask {
                         let chat = shell.read(cx).chat();

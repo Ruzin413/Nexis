@@ -194,6 +194,9 @@ static class Setup
         }
         if (!CanReplace(Program)) return 3;
         foreach (string file in new[] { Program, Licences, Uninstaller }) DeletePatiently(file);
+        // What an update may have left: see crates/update.
+        foreach (string kind in new[] { "nexis-new*.exe", "nexis-old*.exe", "nexis-bad*.exe", "nexis-update.lock" })
+            foreach (string file in Directory.GetFiles(Folder, kind)) DeletePatiently(file);
         if (File.Exists(Shortcut)) File.Delete(Shortcut);
         RemoveOpenWith();
         Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, false);

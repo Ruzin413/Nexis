@@ -161,7 +161,8 @@ fn damaged_downloads_are_thrown_away() {
     let good = program();
     let mut other = good.clone();
     other[400_000] ^= 1;
-    let cut = packed(&good)[..200_000].to_vec();
+    let mut cut = packed(&good);
+    cut.truncate(cut.len() / 2);
     let is_damaged = |error| matches!(error, Error::Damaged);
     assert!(is_damaged(broken("other", &good, packed(&other), None)));
     assert!(is_damaged(broken("cut", &good, cut.clone(), None)));
